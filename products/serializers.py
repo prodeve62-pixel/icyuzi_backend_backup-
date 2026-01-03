@@ -1,0 +1,112 @@
+from rest_framework import serializers
+from .models import Category, Product, ProductImage
+
+class CategorySerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = Category
+        fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image']
+    
+    def get_name(self, obj):
+        return obj.name_en
+
+class ProductImageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProductImage
+        fields = ['id', 'image', 'is_main']
+
+class ProductSerializer(serializers.ModelSerializer):
+    vendor = serializers.StringRelatedField(read_only=True)
+    vendor_id = serializers.IntegerField(source='vendor.id', read_only=True)
+    category_slug = serializers.CharField(source='category.slug', read_only=True)
+    category_name_en = serializers.CharField(source='category.name_en', read_only=True)
+    category_name_rw = serializers.CharField(source='category.name_rw', read_only=True)
+    images = ProductImageSerializer(many=True, read_only=True)
+    uploaded_images = serializers.ListField(
+        child=serializers.ImageField(max_length=1000000, allow_empty_file=False, use_url=False),
+        write_only=True,
+        required=False
+    )
+
+    class Meta:
+        model = Product
+        fields = [
+            'id', 'vendor', 'vendor_id', 'category', 'category_slug', 'category_name_en', 'category_name_rw',
+            'name_en', 'name_rw', 'description_en', 'description_rw',
+            'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images'
+        ]
+        read_only_fields = ['vendor', 'vendor_id', 'created_at']
+
+    def validate_name_en(self, value):
+        if not value or not value.strip():
+            raise serializers.ValidationError('Product name (English) is required.')
+        return value
+
+    def validate_name_rw(self, value):
+        if not value or not value.strip():
+            raise serializers.ValidationError('Product name (Kinyarwanda) is required.')
+        return value
+
+    def validate_price(self, value):
+        if value is None or value <= 0:
+            raise serializers.ValidationError('Price must be greater than 0.')
+        return value
+
+    def validate_stock(self, value):
+        if value is None or value < 0:
+            raise serializers.ValidationError('Stock cannot be negative.')
+        return value
+
+    def validate_category(self, value):
+        if not value:
+            raise serializers.ValidationError('Category is required.')
+        return value
+
+    def create(self, validated_data):
+        uploaded_images = validated_data.pop('uploaded_images', [])
+        user = self.context['request'].user
+        
+        # Ensure user is a vendor
+        if not user.is_authenticated or user.role not in ['VENDOR', 'ADMIN']:
+            raise serializers.ValidationError({'detail': 'Only vendors can create products'})
+        
+        # Ensure category is provided
+        category = validated_data.get('category')
+        if not category:
+            raise serializers.ValidationError({'category': 'Category is required'})
+        
+        try:
+            product = Product.objects.create(vendor=user, **validated_data)
+        except Exception as e:
+            raise serializers.ValidationError({'detail': str(e)})
+        
+        # Create ProductImage objects for each uploaded image
+        for idx, image in enumerate(uploaded_images):
+            is_main = idx == 0  # First image is main
+            ProductImage.objects.create(product=product, image=image, is_main=is_main)
+            
+        return product
+
+    def update(self, instance, validated_data):
+        uploaded_images = validated_data.pop('uploaded_images', [])
+        user = self.context['request'].user
+        
+        # Ensure user is the vendor or admin
+        if instance.vendor != user and user.role != 'ADMIN':
+            raise serializers.ValidationError({'detail': 'You can only edit your own products'})
+        
+        # Update basic fields
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+        
+        # Add new images if provided
+        for idx, image in enumerate(uploaded_images):
+            is_main = False
+            # If no existing images, first new image is main
+            if not instance.images.exists() and idx == 0:
+                is_main = True
+            ProductImage.objects.create(product=instance, image=image, is_main=is_main)
+        
+        return instance
