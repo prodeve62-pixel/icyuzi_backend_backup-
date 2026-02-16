@@ -175,3 +175,10 @@ AUTHENTICATION_BACKENDS = [
     'django.contrib.auth.backends.ModelBackend',
 ]
 
+# CSRF Settings
+CSRF_TRUSTED_ORIGINS = [
+    "http://localhost:3000",
+    "https://icyuzi-frontend.vercel.app",
+    "https://icyuzi-backend-production.up.railway.app",
+]
+
