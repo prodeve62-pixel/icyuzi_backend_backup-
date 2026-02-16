@@ -137,7 +137,8 @@ AUTH_USER_MODEL = 'users.User'
 # CORS Settings
 CORS_ALLOW_ALL_ORIGINS = True  # For development
 CORS_ALLOWED_ORIGINS = [
-    "https://icyuzi-backend-production.up.railway.app/",  # Your Vercel Domain
+    "https://icyuzi-backend-production.up.railway.app",  # Your Vercel Domain
+    "https://icyuzi-frontend.vercel.app",
     "http://localhost:3000",  # For local testing
 ]
 
