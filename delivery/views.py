@@ -1,0 +1,443 @@
+from rest_framework import viewsets, status, views
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.db.models import Q
+from datetime import timedelta
+
+from .models import DeliveryDriver, Delivery, DriverLocation, DeliveryRating
+from .serializers import (
+    DeliveryDriverSerializer, DeliverySerializer, DeliveryRequestSerializer,
+    NearbyDriversSerializer, UpdateDriverLocationSerializer,
+    UpdateDeliveryStatusSerializer, DeliveryRatingSerializer
+)
+from .permissions import (
+    IsVendor, IsVIPStandardOrHigher, IsVIPPremium, IsDeliveryDriver,
+    get_vip_tier, get_search_radius
+)
+from orders.models import Order
+from users.models import VendorProfile
+
+
+class DeliveryDriverViewSet(viewsets.ModelViewSet):
+    """
+    ViewSet for managing delivery drivers
+    """
+    queryset = DeliveryDriver.objects.filter(is_active=True)
+    serializer_class = DeliveryDriverSerializer
+    permission_classes = [IsDeliveryDriver]
+
+    @action(detail=False, methods=['post'])
+    def update_location(self, request):
+        """
+        Update driver's current location
+        """
+        serializer = UpdateDriverLocationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        
+        driver = request.user.delivery_driver
+        driver.update_location(
+            latitude=serializer.validated_data['latitude'],
+            longitude=serializer.validated_data['longitude']
+        )
+        
+        # Create location history record
+        DriverLocation.objects.create(
+            driver=driver,
+            latitude=serializer.validated_data['latitude'],
+            longitude=serializer.validated_data['longitude']
+        )
+        
+        return Response({'message': 'Location updated successfully'})
+
+    @action(detail=False, methods=['get'])
+    def available_drivers(self, request):
+        """
+        Get nearby available drivers based on coordinates
+        Optional params: latitude, longitude, radius_km
+        """
+        latitude = request.query_params.get('latitude')
+        longitude = request.query_params.get('longitude')
+        radius_km = float(request.query_params.get('radius_km', 5))
+
+        if not latitude or not longitude:
+            return Response(
+                {'error': 'latitude and longitude parameters required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        available_drivers = DeliveryDriver.objects.filter(
+            current_status='AVAILABLE',
+            is_active=True
+        )
+
+        nearby_drivers = []
+        for driver in available_drivers:
+            if driver.latitude and driver.longitude:
+                distance = driver.get_distance_to(float(latitude), float(longitude))
+                if distance and distance <= radius_km:
+                    nearby_drivers.append({
+                        'driver': driver,
+                        'distance': distance
+                    })
+
+        # Sort by distance
+        nearby_drivers.sort(key=lambda x: x['distance'])
+
+        # Add distance to driver object for serialization
+        for item in nearby_drivers:
+            item['driver']._distance = item['distance']
+
+        serializer = DeliveryDriverSerializer(
+            [item['driver'] for item in nearby_drivers],
+            many=True,
+            context={'request': request}
+        )
+
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['post'])
+    def accept_delivery(self, request):
+        """
+        Driver accepts a delivery assignment
+        """
+        delivery_id = request.data.get('delivery_id')
+        if not delivery_id:
+            return Response(
+                {'error': 'delivery_id required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        delivery = get_object_or_404(Delivery, id=delivery_id, status='REQUESTED')
+        driver = request.user.delivery_driver
+
+        # Assign driver to delivery
+        delivery.assign_driver(driver)
+
+        # Calculate estimated pickup time (10 minutes from now based on distance)
+        if delivery.estimated_distance:
+            pickup_minutes = max(10, int(float(delivery.estimated_distance) * 2))
+        else:
+            pickup_minutes = 15
+
+        delivery.estimated_pickup_time = timezone.now() + timedelta(minutes=pickup_minutes)
+        delivery.estimated_delivery_time = delivery.estimated_pickup_time + timedelta(minutes=20)
+        delivery.save()
+
+        serializer = DeliverySerializer(delivery)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class DeliveryViewSet(viewsets.ModelViewSet):
+    """
+    ViewSet for managing deliveries
+    """
+    serializer_class = DeliverySerializer
+    permission_classes = [IsAuthenticated, IsVendor, IsVIPStandardOrHigher]
+
+    def get_queryset(self):
+        """
+        Return deliveries for the current vendor
+        """
+        user = self.request.user
+        if hasattr(user, 'vendor_profile'):
+            return Delivery.objects.filter(vendor=user.vendor_profile)
+        return Delivery.objects.none()
+
+    @action(detail=False, methods=['post'])
+    def request_delivery(self, request):
+        """
+        Vendor requests delivery for an order
+        """
+        serializer = DeliveryRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        order = get_object_or_404(Order, id=serializer.validated_data['order_id'])
+        vendor = request.user.vendor_profile
+
+        # Check if delivery already exists for this order
+        if Delivery.objects.filter(order=order).exists():
+            return Response(
+                {'error': 'Delivery already requested for this order'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Get vendor's location
+        vendor_location = VendorProfile.objects.filter(id=vendor.id).first()
+        
+        # Get VIP tier and search radius
+        vip_tier = get_vip_tier(request.user)
+        search_radius = get_search_radius(vip_tier)
+
+        # Create delivery record
+        delivery = Delivery.objects.create(
+            order=order,
+            vendor=vendor,
+            pickup_address=vendor.address,
+            delivery_address=order.shipping_address,
+            delivery_latitude=serializer.validated_data['delivery_latitude'],
+            delivery_longitude=serializer.validated_data['delivery_longitude'],
+            pickup_latitude=vendor.province.district.sector.code,  # Will be improved with actual coordinates
+            pickup_longitude=vendor.district.code,  # Will be improved with actual coordinates
+            status='REQUESTED',
+            search_radius_km=search_radius,
+            delivery_cost=1000  # Default in RWF
+        )
+
+        # Calculate estimated distance (using Haversine if we have coordinates)
+        if delivery.pickup_latitude and delivery.delivery_latitude:
+            delivery.estimated_distance = DeliveryDriver.haversine(
+                float(delivery.pickup_latitude),
+                float(delivery.pickup_longitude),
+                float(delivery.delivery_latitude),
+                float(delivery.delivery_longitude)
+            )
+            delivery.save()
+
+        serializer = DeliverySerializer(delivery)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'])
+    def find_nearby_drivers(self, request):
+        """
+        Find nearby available drivers for vendor's location
+        """
+        serializer = NearbyDriversSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        vendor = request.user.vendor_profile
+        vip_tier = get_vip_tier(request.user)
+        search_radius = get_search_radius(vip_tier)
+
+        # Get nearby available drivers
+        available_drivers = DeliveryDriver.objects.filter(
+            current_status='AVAILABLE',
+            is_active=True
+        )
+
+        nearby_drivers = []
+        for driver in available_drivers:
+            if driver.latitude and driver.longitude:
+                distance = driver.get_distance_to(
+                    float(serializer.validated_data['latitude']),
+                    float(serializer.validated_data['longitude'])
+                )
+                if distance and distance <= search_radius:
+                    nearby_drivers.append({
+                        'driver': driver,
+                        'distance': round(distance, 2)
+                    })
+
+        # Sort by distance
+        nearby_drivers.sort(key=lambda x: x['distance'])
+
+        response_data = []
+        for item in nearby_drivers:
+            driver_data = DeliveryDriverSerializer(item['driver']).data
+            driver_data['distance'] = item['distance']
+            response_data.append(driver_data)
+
+        return Response({
+            'count': len(response_data),
+            'vip_tier': vip_tier,
+            'search_radius_km': search_radius,
+            'drivers': response_data
+        })
+
+    @action(detail=True, methods=['post'])
+    def assign_driver(self, request, pk=None):
+        """
+        Manually assign a driver to a delivery (Premium only)
+        """
+        # Check if premium
+        if not IsVIPPremium().has_permission(request, self):
+            return Response(
+                {'error': 'This feature is only available for VIP Premium vendors'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        delivery = self.get_object()
+        driver_id = request.data.get('driver_id')
+
+        if not driver_id:
+            return Response(
+                {'error': 'driver_id required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        driver = get_object_or_404(DeliveryDriver, id=driver_id, is_active=True)
+
+        # Assign driver
+        delivery.assign_driver(driver)
+
+        serializer = DeliverySerializer(delivery)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def update_status(self, request, pk=None):
+        """
+        Update delivery status
+        """
+        delivery = self.get_object()
+
+        serializer = UpdateDeliveryStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        delivery.update_status(serializer.validated_data['status'])
+
+        serializer = DeliverySerializer(delivery)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def tracking_details(self, request, pk=None):
+        """
+        Get detailed tracking information for a delivery
+        """
+        delivery = self.get_object()
+
+        tracking_data = {
+            'delivery_id': delivery.id,
+            'status': delivery.status,
+            'driver': None,
+            'estimated_pickup': delivery.estimated_pickup_time,
+            'estimated_delivery': delivery.estimated_delivery_time,
+            'current_distance_to_driver': None,
+            'location_history': []
+        }
+
+        if delivery.driver:
+            tracking_data['driver'] = {
+                'id': delivery.driver.id,
+                'name': delivery.driver.user.get_full_name(),
+                'phone': delivery.driver.phone_number,
+                'latitude': float(delivery.driver.latitude) if delivery.driver.latitude else None,
+                'longitude': float(delivery.driver.longitude) if delivery.driver.longitude else None,
+                'vehicle': delivery.driver.vehicle_type,
+                'rating': float(delivery.driver.average_rating)
+            }
+            tracking_data['current_distance_to_driver'] = delivery.get_distance_to_driver()
+
+            # Get location history for last 30 minutes
+            history = DriverLocation.objects.filter(
+                driver=delivery.driver,
+                timestamp__gte=timezone.now() - timedelta(minutes=30)
+            ).order_by('timestamp')
+
+            tracking_data['location_history'] = [
+                {
+                    'latitude': float(loc.latitude),
+                    'longitude': float(loc.longitude),
+                    'timestamp': loc.timestamp.isoformat()
+                }
+                for loc in history
+            ]
+
+        return Response(tracking_data)
+
+
+class DeliveryRatingViewSet(viewsets.ModelViewSet):
+    """
+    ViewSet for rating deliveries and drivers
+    """
+    serializer_class = DeliveryRatingSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        """
+        Return ratings for current user (if they're the customer)
+        """
+        return DeliveryRating.objects.all()
+
+    def create(self, request, *args, **kwargs):
+        """
+        Create a rating for a delivery
+        """
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        delivery = serializer.validated_data['delivery']
+
+        # Check if delivery is actually completed
+        if delivery.status != 'DELIVERED':
+            return Response(
+                {'error': 'Can only rate completed deliveries'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Check if rating already exists
+        if DeliveryRating.objects.filter(delivery=delivery).exists():
+            return Response(
+                {'error': 'This delivery has already been rated'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+
+class DeliveryDashboardView(views.APIView):
+    """
+    Dashboard view for vendor delivery analytics (Premium only)
+    """
+    permission_classes = [IsAuthenticated, IsVendor, IsVIPPremium]
+
+    def get(self, request):
+        """
+        Get delivery dashboard analytics
+        """
+        vendor = request.user.vendor_profile
+        
+        # Get deliveries for this month
+        start_of_month = timezone.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        
+        deliveries = Delivery.objects.filter(
+            vendor=vendor,
+            created_at__gte=start_of_month
+        )
+
+        dashboard_data = {
+            'total_deliveries': deliveries.count(),
+            'completed_deliveries': deliveries.filter(status='DELIVERED').count(),
+            'pending_deliveries': deliveries.filter(status__in=['REQUESTED', 'ASSIGNED']).count(),
+            'in_transit_deliveries': deliveries.filter(status='ON_THE_WAY').count(),
+            'total_delivery_cost': sum(
+                float(d.delivery_cost) for d in deliveries
+            ),
+            'average_delivery_time': None,
+            'top_drivers': []
+        }
+
+        # Calculate average delivery time
+        completed_with_times = deliveries.filter(
+            status='DELIVERED',
+            delivered_at__isnull=False,
+            assigned_at__isnull=False
+        )
+        
+        if completed_with_times.count() > 0:
+            total_time = sum([
+                (d.delivered_at - d.assigned_at).total_seconds()
+                for d in completed_with_times
+            ])
+            average_seconds = total_time / completed_with_times.count()
+            dashboard_data['average_delivery_time'] = int(average_seconds / 60)  # In minutes
+
+        # Get top drivers by delivery count
+        from django.db.models import Count
+        top_drivers = deliveries.values('driver').annotate(
+            count=Count('id')
+        ).order_by('-count')[:5]
+
+        for driver_data in top_drivers:
+            if driver_data['driver']:
+                driver = DeliveryDriver.objects.get(id=driver_data['driver'])
+                dashboard_data['top_drivers'].append({
+                    'name': driver.user.get_full_name(),
+                    'deliveries': driver_data['count'],
+                    'rating': float(driver.average_rating)
+                })
+
+        return Response(dashboard_data)

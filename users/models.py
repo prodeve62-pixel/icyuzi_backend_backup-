@@ -1,5 +1,7 @@
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+from django.utils import timezone
+from datetime import timedelta
 
 class User(AbstractUser):
     ROLE_CHOICES = (
@@ -38,3 +40,142 @@ class VendorProfile(models.Model):
 
     def __str__(self):
         return self.shop_name
+
+    def is_within_grace_period(self):
+        """Check if vendor is still within 24-hour grace period after account creation"""
+        # Prefer vendor profile creation time if available, otherwise fall back to user.date_joined
+        created_at = getattr(self, 'created_at', None) or getattr(self.user, 'date_joined', None)
+        if not created_at:
+            return False
+
+        # Ensure we compare timezone-aware datetimes
+        from django.utils import timezone as dj_timezone
+        if created_at.tzinfo is None or created_at.tzinfo.utcoffset(created_at) is None:
+            try:
+                created_at = dj_timezone.make_aware(created_at)
+            except Exception:
+                created_at = dj_timezone.localtime(dj_timezone.now())
+
+        grace_period_end = created_at + timedelta(hours=24)
+        return dj_timezone.now() < grace_period_end
+
+    def has_active_subscription(self):
+        """Check if vendor has an active subscription"""
+        try:
+            latest_subscription = self.subscriptions.filter(
+                status='APPROVED',
+                is_active=True
+            ).order_by('-end_date').first()
+            
+            if latest_subscription and latest_subscription.end_date and latest_subscription.end_date >= timezone.now().date():
+                return True
+            return False
+        except Exception as e:
+            # Log the error but don't fail
+            print(f"Error checking active subscription for {self.shop_name}: {e}")
+            return False
+
+    def can_shop_be_visible(self):
+        """
+        Determine if vendor shop should be visible to customers
+        Returns True if:
+        - Vendor has active subscription OR
+        - Vendor is within 24-hour grace period
+        """
+        return self.has_active_subscription() or self.is_within_grace_period()
+
+    def get_subscription_status(self):
+        """
+        Get current subscription status
+        Returns: 'active', 'grace_period', 'expired'
+        """
+        try:
+            if self.has_active_subscription():
+                return 'active'
+            elif self.is_within_grace_period():
+                return 'grace_period'
+            else:
+                return 'expired'
+        except Exception as e:
+            print(f"Error getting subscription status for {self.shop_name}: {e}")
+            return 'expired'
+
+
+class VendorSubscription(models.Model):
+    """
+    Vendor subscription model for Ifatabuguzi system
+    Price: 5,000 RWF/month
+    Payment: MTN MoMo Pay - 1883967 (Diane)
+    """
+    STATUS_CHOICES = (
+        ('PENDING', 'Pending'),
+        ('APPROVED', 'Approved'),
+        ('REJECTED', 'Rejected'),
+    )
+
+    PACKAGE_CHOICES = (
+        ('BASIC', 'VIP Basic - 3,000 RWF/month'),
+        ('STANDARD', 'VIP Standard - 5,000 RWF/month'),
+        ('PREMIUM', 'VIP Premium - 10,000 RWF/month'),
+    )
+
+    vendor = models.ForeignKey(VendorProfile, on_delete=models.CASCADE, related_name='subscriptions')
+    package = models.CharField(max_length=20, choices=PACKAGE_CHOICES, default='STANDARD')
+    amount = models.DecimalField(max_digits=10, decimal_places=2, default=5000.00)
+    payment_reference = models.CharField(max_length=100, blank=True, null=True)
+    payment_phone = models.CharField(max_length=15, blank=True, null=True)
+    # Optional payer display name (person who made the payment)
+    payer_name = models.CharField(max_length=255, blank=True, null=True)
+    # Free-form payment message or note from vendor (e.g., transaction details)
+    payment_message = models.TextField(blank=True, null=True)
+    # Payment proof image uploaded by vendor (receipt / screenshot)
+    payment_proof = models.ImageField(upload_to='subscriptions/proofs/', blank=True, null=True)
+    
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='PENDING')
+    is_active = models.BooleanField(default=False)
+    
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='approved_subscriptions')
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.vendor.shop_name} - {self.status} - {self.created_at.date()}"
+
+    def approve(self, admin_user=None):
+        """Approve subscription and activate it for 30 days"""
+        self.status = 'APPROVED'
+        self.is_active = True
+        self.start_date = timezone.now().date()
+        # Set duration based on package (monthly by default)
+        duration_days = 30
+        if self.package == 'BASIC':
+            duration_days = 30
+        elif self.package == 'STANDARD':
+            duration_days = 30
+        elif self.package == 'PREMIUM':
+            duration_days = 30
+        self.end_date = self.start_date + timedelta(days=duration_days)
+        self.approved_by = admin_user
+        self.approved_at = timezone.now()
+        self.save()
+
+    def reject(self, admin_user=None):
+        """Reject subscription"""
+        self.status = 'REJECTED'
+        self.is_active = False
+        self.approved_by = admin_user
+        self.approved_at = timezone.now()
+        self.save()
+
+    def is_expired(self):
+        """Check if subscription is expired"""
+        if not self.end_date:
+            return True
+        return self.end_date < timezone.now().date()

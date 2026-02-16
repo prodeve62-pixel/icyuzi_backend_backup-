@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .models import Category, Product, ProductImage
+from users.serializers import VendorProfileSerializer
 
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
@@ -19,6 +20,11 @@ class ProductImageSerializer(serializers.ModelSerializer):
 class ProductSerializer(serializers.ModelSerializer):
     vendor = serializers.StringRelatedField(read_only=True)
     vendor_id = serializers.IntegerField(source='vendor.id', read_only=True)
+    vendor_phone = serializers.CharField(source='vendor.phone_number', read_only=True)
+    vendor_shop_name = serializers.SerializerMethodField()
+    vendor_payment_phone = serializers.SerializerMethodField()
+    vendor_whatsapp_number = serializers.SerializerMethodField()
+    vendor_profile = VendorProfileSerializer(source='vendor.vendor_profile', read_only=True)
     category_slug = serializers.CharField(source='category.slug', read_only=True)
     category_name_en = serializers.CharField(source='category.name_en', read_only=True)
     category_name_rw = serializers.CharField(source='category.name_rw', read_only=True)
@@ -32,7 +38,8 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = [
-            'id', 'vendor', 'vendor_id', 'category', 'category_slug', 'category_name_en', 'category_name_rw',
+            'id', 'vendor', 'vendor_id', 'vendor_phone', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_whatsapp_number', 'vendor_profile',
+            'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images'
         ]
@@ -62,6 +69,24 @@ class ProductSerializer(serializers.ModelSerializer):
         if not value:
             raise serializers.ValidationError('Category is required.')
         return value
+
+    def get_vendor_shop_name(self, obj):
+        try:
+            return getattr(obj.vendor.vendor_profile, 'shop_name', None)
+        except Exception:
+            return None
+
+    def get_vendor_payment_phone(self, obj):
+        try:
+            return getattr(obj.vendor.vendor_profile, 'payment_phone', None)
+        except Exception:
+            return None
+
+    def get_vendor_whatsapp_number(self, obj):
+        try:
+            return getattr(obj.vendor.vendor_profile, 'whatsapp_number', None)
+        except Exception:
+            return None
 
     def create(self, validated_data):
         uploaded_images = validated_data.pop('uploaded_images', [])

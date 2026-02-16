@@ -26,4 +26,5 @@ urlpatterns = [
     path('api/', include('orders.urls')),
     path('api/', include('locations.urls')),
     path('api/', include('cart.urls')),
+    path('api/delivery/', include('delivery.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

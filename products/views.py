@@ -7,6 +7,7 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
 from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
+from rest_framework.exceptions import PermissionDenied
 
 class IsVendorOrReadOnly(permissions.BasePermission):
     def has_permission(self, request, view):
@@ -25,7 +26,8 @@ class ShopViewSet(viewsets.ModelViewSet):
     Allows filtering by location (province, district, sector).
     Vendors can update their own shop.
     """
-    queryset = VendorProfile.objects.filter(is_approved=True).select_related('user', 'province', 'district', 'sector')
+    # Keep all vendor profiles here; visibility for public lists is handled in `get_queryset`
+    queryset = VendorProfile.objects.all().select_related('user', 'province', 'district', 'sector')
     serializer_class = VendorProfileSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ['shop_name']
@@ -39,10 +41,37 @@ class ShopViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category')
-        
-        # If not admin/vendor, only show approved shops
-        if not self.request.user.is_authenticated or self.request.user.role not in ['VENDOR', 'ADMIN']:
-            queryset = queryset.filter(is_approved=True)
+        # By default, only show shops that are visible (approved active subscription OR within 24-hour grace period)
+        # Admin users see all shops.
+        user = getattr(self.request, 'user', None)
+        if not (user and user.is_superuser):
+            from django.utils import timezone as dj_timezone
+            from datetime import timedelta
+            from django.db.models import Q
+
+            today = dj_timezone.now().date()
+            grace_cutoff = dj_timezone.now() - timedelta(hours=24)
+
+            visible_profiles = VendorProfile.objects.filter(
+                Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
+                | Q(user__date_joined__gte=grace_cutoff)
+            ).distinct()
+
+            visible_ids = list(visible_profiles.values_list('id', flat=True))
+
+            # If the request includes a user filter and it matches the current user, include their shop
+            # so vendors can still retrieve/update their own shop when filtering by ?user=<id>
+            user_id_param = self.request.query_params.get('user')
+            try:
+                if user_id_param and user and str(user.id) == str(user_id_param):
+                    own_shop_ids = list(queryset.filter(user_id=user.id).values_list('id', flat=True))
+                    for sid in own_shop_ids:
+                        if sid not in visible_ids:
+                            visible_ids.append(sid)
+            except Exception:
+                pass
+
+            queryset = queryset.filter(id__in=visible_ids) if visible_ids else queryset.none()
         
         # Filter by province
         province_id = self.request.query_params.get('province')
@@ -95,6 +124,13 @@ class ShopViewSet(viewsets.ModelViewSet):
         
         return super().partial_update(request, *args, **kwargs)
 
+    def perform_create(self, serializer):
+        # Ensure only vendors or admins can create shops and associate the shop with the current user
+        user = self.request.user
+        if not user.is_authenticated or user.role not in ['VENDOR', 'ADMIN']:
+            raise PermissionDenied('Only vendor accounts can create a shop')
+        serializer.save(user=user)
+
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -110,7 +146,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     Public can list/retrieve active products.
     Filter by category, vendor/shop, etc.
     """
-    queryset = Product.objects.filter(is_active=True).select_related('vendor', 'category')
+    queryset = Product.objects.filter(is_active=True).select_related('vendor', 'vendor__vendor_profile', 'category')
     serializer_class = ProductSerializer
     permission_classes = [IsVendorOrReadOnly]
     parser_classes = (MultiPartParser, FormParser)
@@ -118,33 +154,63 @@ class ProductViewSet(viewsets.ModelViewSet):
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
 
     def get_queryset(self):
-        queryset = Product.objects.select_related('vendor', 'category')
-        user = self.request.user
-        
-        # Filter by vendor (shop)
-        vendor_id = self.request.query_params.get('vendor')
-        
-        # If vendor param is 'me', return only current user's products (for dashboard)
-        if vendor_id == 'me' and user.is_authenticated:
-            queryset = queryset.filter(vendor=user)
-            # Vendors see their own products (active or inactive)
+        try:
+            queryset = Product.objects.select_related('vendor', 'vendor__vendor_profile', 'category')
+            user = getattr(self.request, 'user', None)
+
+            # Filter by vendor (shop)
+            vendor_id = self.request.query_params.get('vendor')
+
+            # If vendor param is 'me', return only current user's products (for dashboard)
+            if vendor_id == 'me' and user and user.is_authenticated:
+                queryset = queryset.filter(vendor=user)
+                # Vendors see their own products (active or inactive)
+                return queryset
+
+            if vendor_id:
+                queryset = queryset.filter(vendor_id=vendor_id)
+
+            # Filter by category
+            category_slug = self.request.query_params.get('category')
+            if category_slug:
+                queryset = queryset.filter(category__slug=category_slug)
+
+            # Vendors see all their products + all active public products
+            if user and user.is_authenticated and user.role == 'VENDOR':
+                queryset = queryset.filter(models.Q(is_active=True) | models.Q(vendor=user))
+                return queryset
+
+            # Everyone else sees only active products from vendors with visible shops
+            queryset = queryset.filter(is_active=True)
+
+            # Filter products to only show those from vendors with active subscription or grace period.
+            from django.utils import timezone as dj_timezone
+            from datetime import timedelta
+
+            today = dj_timezone.now().date()
+            grace_cutoff = dj_timezone.now() - timedelta(hours=24)
+
+            visible_profiles = VendorProfile.objects.filter(
+                models.Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
+                | models.Q(user__date_joined__gte=grace_cutoff)
+            ).select_related('user').distinct()
+
+            visible_vendor_user_ids = list(visible_profiles.values_list('user_id', flat=True))
+            if visible_vendor_user_ids:
+                queryset = queryset.filter(vendor_id__in=visible_vendor_user_ids)
+
             return queryset
-        
-        if vendor_id:
-            queryset = queryset.filter(vendor_id=vendor_id)
-        
-        # Filter by category
-        category_slug = self.request.query_params.get('category')
-        if category_slug:
-            queryset = queryset.filter(category__slug=category_slug)
-        
-        # Vendors see all their products + all active public products
-        if user.is_authenticated and user.role == 'VENDOR':
-            queryset = queryset.filter(models.Q(is_active=True) | models.Q(vendor=user))
-            return queryset
-        
-        # Everyone else sees only active products
-        return queryset.filter(is_active=True)
+        except Exception:
+            # Log traceback for debugging and return empty queryset to avoid 500
+            import traceback
+            tb = traceback.format_exc()
+            try:
+                with open('backend_error_tracebacks.log', 'a', encoding='utf-8') as f:
+                    f.write('\n--- ProductViewSet.get_queryset exception ---\n')
+                    f.write(tb)
+            except Exception:
+                pass
+            return Product.objects.none()
     
     def perform_create(self, serializer):
         # Don't pass vendor here; the serializer.create() method handles it

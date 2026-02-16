@@ -1,12 +1,23 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
+from rest_framework.decorators import action
 from django.db.models import Q
-from .models import Order, OrderItem
-from .serializers import OrderSerializer
+from .models import Order, OrderItem, OrderMessage
+from .serializers import OrderSerializer, OrderMessageSerializer
+
+class AllowAnyUnauthenticatedCreatePermission(permissions.BasePermission):
+    """Allow unauthenticated users to create orders (guest checkout), but authenticate for other operations"""
+    
+    def has_permission(self, request, view):
+        # Allow unauthenticated users to create orders
+        if view.action == 'create' and request.method == 'POST':
+            return True
+        # Require authentication for other actions
+        return request.user and request.user.is_authenticated
 
 class OrderViewSet(viewsets.ModelViewSet):
     serializer_class = OrderSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [AllowAnyUnauthenticatedCreatePermission]
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -15,6 +26,10 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+        if not user.is_authenticated:
+            # Unauthenticated users can only see their own guest orders (if they have a reference)
+            return Order.objects.none()
+        
         if user.role == 'ADMIN':
             return Order.objects.all()
         elif user.role == 'VENDOR':
@@ -34,3 +49,40 @@ class OrderViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         self.perform_create(serializer)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])
+    def guest_order(self, request):
+        """Retrieve guest order by reference ID (temporary endpoint)"""
+        reference_id = request.query_params.get('ref')
+        if not reference_id:
+            return Response({'detail': 'Reference ID required'}, status=status.HTTP_400_BAD_REQUEST)
+        
+        # In a real app, you would use a guest order reference system
+        return Response({'detail': 'Order confirmation'}, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def send_message(self, request, pk=None):
+        """Send a message to customer about an order"""
+        order = self.get_object()
+        message_text = request.data.get('message', '').strip()
+        
+        if not message_text:
+            return Response({'detail': 'Message cannot be empty'}, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Create message
+        message = OrderMessage.objects.create(
+            order=order,
+            sender=request.user,
+            message=message_text
+        )
+        
+        serializer = OrderMessageSerializer(message)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
+    def messages(self, request, pk=None):
+        """Get all messages for an order"""
+        order = self.get_object()
+        messages = OrderMessage.objects.filter(order=order)
+        serializer = OrderMessageSerializer(messages, many=True)
+        return Response(serializer.data)

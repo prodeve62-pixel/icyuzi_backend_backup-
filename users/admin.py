@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, VendorProfile
+from .models import User, VendorProfile, VendorSubscription
 
 class VendorProfileInline(admin.StackedInline):
     model = VendorProfile
@@ -11,6 +11,44 @@ class CustomUserAdmin(UserAdmin):
     inlines = (VendorProfileInline,)
     list_display = ('username', 'email', 'role', 'is_verified', 'is_staff')
     list_filter = ('role', 'is_verified', 'is_staff')
+
+
+@admin.register(VendorSubscription)
+class VendorSubscriptionAdmin(admin.ModelAdmin):
+    list_display = ('vendor', 'amount', 'status', 'start_date', 'end_date', 'created_at', 'is_active')
+    list_filter = ('status', 'is_active', 'created_at')
+    search_fields = ('vendor__shop_name', 'payment_reference')
+    readonly_fields = ('created_at', 'updated_at', 'approved_by', 'approved_at')
+    
+    fieldsets = (
+        ('Subscription Info', {
+            'fields': ('vendor', 'package', 'amount', 'status', 'is_active')
+        }),
+        ('Payment Details', {
+            'fields': ('payment_reference', 'payment_phone', 'payer_name', 'payment_message', 'payment_proof')
+        }),
+        ('Dates', {
+            'fields': ('start_date', 'end_date', 'created_at', 'updated_at')
+        }),
+        ('Approval Info', {
+            'fields': ('approved_by', 'approved_at')
+        }),
+    )
+    
+    actions = ['approve_subscriptions', 'reject_subscriptions']
+    
+    def approve_subscriptions(self, request, queryset):
+        for subscription in queryset.filter(status='PENDING'):
+            subscription.approve(admin_user=request.user)
+        self.message_user(request, f'{queryset.count()} subscriptions approved successfully.')
+    approve_subscriptions.short_description = "Approve selected subscriptions"
+    
+    def reject_subscriptions(self, request, queryset):
+        for subscription in queryset.filter(status='PENDING'):
+            subscription.reject(admin_user=request.user)
+        self.message_user(request, f'{queryset.count()} subscriptions rejected.')
+    reject_subscriptions.short_description = "Reject selected subscriptions"
+
 
 admin.site.register(User, CustomUserAdmin)
 admin.site.register(VendorProfile)

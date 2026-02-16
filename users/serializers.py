@@ -1,23 +1,61 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import VendorProfile
+from .models import VendorProfile, VendorSubscription
 
 User = get_user_model()
 
+
+class VendorSubscriptionSerializer(serializers.ModelSerializer):
+    vendor_name = serializers.CharField(source='vendor.shop_name', read_only=True)
+    is_expired = serializers.SerializerMethodField()
+    days_remaining = serializers.SerializerMethodField()
+    package = serializers.CharField()
+    user = serializers.IntegerField(source='vendor.user.id', read_only=True)
+    user_email = serializers.CharField(source='vendor.user.email', read_only=True)
+
+    class Meta:
+        model = VendorSubscription
+        fields = [
+            'package',
+            'id', 'vendor', 'vendor_name', 'amount', 'payment_reference', 'payment_phone',
+            'payer_name', 'payment_message', 'payment_proof',
+            'user', 'user_email',
+            'status', 'is_active', 'start_date', 'end_date',
+            'created_at', 'updated_at', 'approved_at',
+            'is_expired', 'days_remaining'
+        ]
+        read_only_fields = ['id', 'status', 'is_active', 'start_date', 'end_date', 'approved_at']
+
+    def get_is_expired(self, obj):
+        return obj.is_expired()
+
+    def get_days_remaining(self, obj):
+        if obj.end_date and not obj.is_expired():
+            from django.utils import timezone
+            delta = obj.end_date - timezone.now().date()
+            return delta.days
+        return 0
+
+
 class VendorProfileSerializer(serializers.ModelSerializer):
-    province_name_en = serializers.CharField(source='province.name_en', read_only=True)
-    province_name_rw = serializers.CharField(source='province.name_rw', read_only=True)
-    district_name_en = serializers.CharField(source='district.name_en', read_only=True)
-    district_name_rw = serializers.CharField(source='district.name_rw', read_only=True)
-    sector_name_en = serializers.CharField(source='sector.name_en', read_only=True)
-    sector_name_rw = serializers.CharField(source='sector.name_rw', read_only=True)
-    category_name_en = serializers.CharField(source='category.name_en', read_only=True)
-    category_name_rw = serializers.CharField(source='category.name_rw', read_only=True)
+    province_name_en = serializers.SerializerMethodField()
+    province_name_rw = serializers.SerializerMethodField()
+    district_name_en = serializers.SerializerMethodField()
+    district_name_rw = serializers.SerializerMethodField()
+    sector_name_en = serializers.SerializerMethodField()
+    sector_name_rw = serializers.SerializerMethodField()
+    category_name_en = serializers.SerializerMethodField()
+    category_name_rw = serializers.SerializerMethodField()
+    subscription_status = serializers.SerializerMethodField()
+    latest_subscription = serializers.SerializerMethodField()
+    owner_name = serializers.SerializerMethodField()
+    username = serializers.CharField(source='user.username', read_only=True)
+    email = serializers.CharField(source='user.email', read_only=True)
 
     class Meta:
         model = VendorProfile
         fields = [
-            'id', 'user_id',
+            'id', 'user_id', 'username', 'email', 'owner_name',
             'shop_name', 'profile_image', 'cover_image', 'payment_phone', 'whatsapp_number',
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'subscription_expiry',
@@ -25,17 +63,83 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
             'district_name_en', 'district_name_rw',
-            'sector_name_en', 'sector_name_rw'
+            'sector_name_en', 'sector_name_rw',
+            'subscription_status', 'latest_subscription'
         ]
         read_only_fields = ['id', 'user_id', 'is_approved', 'subscription_expiry']
 
+    def get_subscription_status(self, obj):
+        """Returns: active, grace_period, or expired"""
+        return obj.get_subscription_status()
+
+    def get_owner_name(self, obj):
+        """Get full name of the vendor owner"""
+        user = obj.user
+        full_name = f"{user.first_name} {user.last_name}".strip()
+        return full_name if full_name else user.username
+
+    def get_latest_subscription(self, obj):
+        """Get latest subscription details"""
+        latest = obj.subscriptions.filter(status='APPROVED').order_by('-created_at').first()
+        if latest:
+            return VendorSubscriptionSerializer(latest).data
+        return None
+
+    def get_province_name_en(self, obj):
+        return getattr(obj.province, 'name_en', None) if obj.province else None
+
+    def get_province_name_rw(self, obj):
+        return getattr(obj.province, 'name_rw', None) if obj.province else None
+
+    def get_district_name_en(self, obj):
+        return getattr(obj.district, 'name_en', None) if obj.district else None
+
+    def get_district_name_rw(self, obj):
+        return getattr(obj.district, 'name_rw', None) if obj.district else None
+
+    def get_sector_name_en(self, obj):
+        return getattr(obj.sector, 'name_en', None) if obj.sector else None
+
+    def get_sector_name_rw(self, obj):
+        return getattr(obj.sector, 'name_rw', None) if obj.sector else None
+
+    def get_category_name_en(self, obj):
+        return getattr(obj.category, 'name_en', None) if obj.category else None
+
+    def get_category_name_rw(self, obj):
+        return getattr(obj.category, 'name_rw', None) if obj.category else None
+
 class UserSerializer(serializers.ModelSerializer):
-    vendor_profile = VendorProfileSerializer(read_only=True)
+    vendor_profile = serializers.SerializerMethodField()
     
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'role', 'phone_number', 'is_verified', 'vendor_profile']
-        read_only_fields = ['role', 'is_verified', 'username', 'email']
+        fields = ['id', 'username', 'email', 'role', 'phone_number', 'is_verified', 'is_superuser', 'vendor_profile']
+        read_only_fields = ['role', 'is_verified', 'username', 'email', 'is_superuser']
+
+    def get_vendor_profile(self, obj):
+        try:
+            vp = obj.vendor_profile
+        except VendorProfile.DoesNotExist:
+            return None
+        try:
+            return VendorProfileSerializer(vp).data
+        except Exception:
+            # Fall back to a minimal, safe representation to avoid bubbling serialization errors
+            return {
+                'id': getattr(vp, 'id', None),
+                'shop_name': getattr(vp, 'shop_name', None),
+                'profile_image': getattr(vp, 'profile_image', None) and getattr(vp.profile_image, 'url', None),
+                'payment_phone': getattr(vp, 'payment_phone', None),
+                'address': getattr(vp, 'address', None),
+                'is_approved': getattr(vp, 'is_approved', None),
+            }
+
+    # VendorProfile nested helpers for null-safe access
+    def _safe_name(self, related_obj, attr_name='name_en'):
+        if not related_obj:
+            return None
+        return getattr(related_obj, attr_name, None)
 
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True)
@@ -58,6 +162,54 @@ class RegisterSerializer(serializers.ModelSerializer):
         )
 
         if role == 'VENDOR' and vendor_details:
-            VendorProfile.objects.create(user=user, **vendor_details)
+            # Map frontend keys to model fields and validate vendor details
+            details = dict(vendor_details)
+            # frontend sends `description` — map to `description_en`
+            if 'description' in details and 'description_en' not in details:
+                details['description_en'] = details.pop('description')
+
+            try:
+                # Validate foreign key ids (category, province, district, sector)
+                from products.models import Category
+                from locations.models import Province, District, Sector
+
+                fk_errors = {}
+
+                # Helper to resolve FK id to instance or record error
+                def resolve_fk(field_name, model, details_dict):
+                    val = details_dict.get(field_name)
+                    if val in (None, ''):
+                        return None
+                    try:
+                        # allow string or int
+                        instance = model.objects.get(pk=val)
+                        details_dict[field_name] = instance
+                        return None
+                    except model.DoesNotExist:
+                        return f"Invalid {field_name} id: {val}"
+                    except Exception as e:
+                        return str(e)
+
+                for fname, model in (('category', Category), ('province', Province), ('district', District), ('sector', Sector)):
+                    if fname in details:
+                        err = resolve_fk(fname, model, details)
+                        if err:
+                            fk_errors[fname] = [err]
+
+                if fk_errors:
+                    # cleanup user then raise structured validation error
+                    user.delete()
+                    from rest_framework import serializers as drf_serializers
+                    raise drf_serializers.ValidationError({'vendor_details': fk_errors})
+
+                VendorProfile.objects.create(user=user, **details)
+            except drf_serializers.ValidationError:
+                # pass through validation errors
+                raise
+            except Exception as e:
+                # If vendor profile creation fails, delete created user and raise validation error
+                user.delete()
+                from rest_framework import serializers as drf_serializers
+                raise drf_serializers.ValidationError({'vendor_details': str(e)})
             
         return user

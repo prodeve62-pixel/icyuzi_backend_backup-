@@ -1,5 +1,11 @@
 from django.urls import path
-from .views import RegisterView, UserProfileView
+from .views import (
+    RegisterView, UserProfileView,
+    get_subscription_status, request_subscription, get_my_subscriptions,
+    approve_subscription, reject_subscription,
+    get_all_subscriptions, get_admin_stats, get_all_vendors,
+    approve_vendor, manage_vendor
+)
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 urlpatterns = [
@@ -7,4 +13,18 @@ urlpatterns = [
     path('login/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('profile/', UserProfileView.as_view(), name='user_profile'),
     path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    
+    # Subscription endpoints
+    path('subscription/status/', get_subscription_status, name='subscription_status'),
+    path('subscription/request/', request_subscription, name='request_subscription'),
+    path('subscription/my-subscriptions/', get_my_subscriptions, name='my_subscriptions'),
+    path('subscription/<int:subscription_id>/approve/', approve_subscription, name='approve_subscription'),
+    path('subscription/<int:subscription_id>/reject/', reject_subscription, name='reject_subscription'),
+    
+    # Admin endpoints
+    path('admin/subscriptions/', get_all_subscriptions, name='admin_subscriptions'),
+    path('admin/stats/', get_admin_stats, name='admin_stats'),
+    path('admin/vendors/', get_all_vendors, name='admin_vendors'),
+    path('admin/vendors/<int:vendor_id>/approve/', approve_vendor, name='approve_vendor'),
+    path('admin/vendors/<int:vendor_id>/', manage_vendor, name='manage_vendor'),
 ]
