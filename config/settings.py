@@ -33,6 +33,7 @@ ALLOWED_HOSTS = ['*']
 # Application definition
 
 INSTALLED_APPS = [
+    'jazzmin',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -184,4 +185,12 @@ CSRF_TRUSTED_ORIGINS = [
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
 ]
+
+# Jazzmin Settings
+JAZZMIN_SETTINGS = {
+    "site_title": "Icyuzi Admin",
+    "site_header": "Icyuzi",
+    "welcome_sign": "Welcome to Icyuzi Dashboard",
+    "copyright": "Icyuzi Ltd",
+}
 
