@@ -50,6 +50,9 @@ class Command(BaseCommand):
                 data = json.loads(response.read().decode())
                 
                 for p_data in data:
+                    # SAFETY CHECK: If p_data is just a string, skip it
+                    if isinstance(p_data, str): continue
+                    
                     p_name = p_data.get('name', p_data.get('province'))
                     # Match Province
                     try:
@@ -58,6 +61,9 @@ class Command(BaseCommand):
                         continue 
 
                     for d_data in p_data.get('districts', []):
+                        # SAFETY CHECK: If district data is a string, skip it
+                        if isinstance(d_data, str): continue
+
                         d_name = d_data.get('name', d_data.get('district'))
                         # Match District
                         try:
@@ -67,7 +73,11 @@ class Command(BaseCommand):
 
                         # Create Sectors with UNIQUE CODES
                         for s_entry in d_data.get('sectors', []):
-                            s_name = s_entry if isinstance(s_entry, str) else s_entry.get('name', s_entry.get('sector'))
+                            # SAFETY CHECK: Handle both strings and objects
+                            if isinstance(s_entry, str):
+                                s_name = s_entry
+                            else:
+                                s_name = s_entry.get('name', s_entry.get('sector'))
                             
                             Sector.objects.get_or_create(
                                 name_en=s_name, 
