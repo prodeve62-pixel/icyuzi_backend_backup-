@@ -1,8 +1,9 @@
 from django.core.management.base import BaseCommand
+from django.utils.text import slugify
 from products.models import Category
 
 class Command(BaseCommand):
-    help = 'Seeds the 11 major business categories.'
+    help = 'Seeds categories using the correct name_en field'
 
     def handle(self, *args, **kwargs):
         categories = [
@@ -13,6 +14,9 @@ class Command(BaseCommand):
         ]
         
         for name in categories:
-            Category.objects.get_or_create(name=name)
+            Category.objects.get_or_create(
+                name_en=name, 
+                defaults={'slug': slugify(name)}
+            )
 
         self.stdout.write(self.style.SUCCESS(f"✅ Categories Created: {Category.objects.count()}"))

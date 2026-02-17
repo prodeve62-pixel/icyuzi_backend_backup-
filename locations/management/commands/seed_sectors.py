@@ -6,15 +6,14 @@ from django.core.management.base import BaseCommand
 from locations.models import Province, District, Sector
 
 class Command(BaseCommand):
-    help = 'Seeds Sectors with strict error handling to prevent crashes.'
+    help = 'Seeds Provinces, Districts, and Sectors safely.'
 
     def generate_code(self, prefix):
         chars = string.ascii_uppercase + string.digits
-        suffix = ''.join(random.choices(chars, k=3))
-        return f"{prefix[:3].upper()}-{suffix}"
+        return f"{prefix[:3].upper()}-{''.join(random.choices(chars, k=3))}"
 
     def handle(self, *args, **kwargs):
-        self.stdout.write("Downloading Sector data...")
+        self.stdout.write("Downloading full location data...")
         url = "https://raw.githubusercontent.com/ngabovictor/Rwanda/master/data.json"
         
         try:
@@ -24,31 +23,31 @@ class Command(BaseCommand):
             self.stdout.write(self.style.ERROR(f"Download failed: {e}"))
             return
 
-        self.stdout.write("Data downloaded. Processing...")
-
         for p_data in data:
-            # FIX: Skip if the item is not a dictionary (prevents 'str' object has no attribute 'get' error)
             if not isinstance(p_data, dict):
                 continue
             
+            # 1. Create Province (Required for Districts)
             p_name = p_data.get('name', p_data.get('province'))
-            try:
-                province = Province.objects.get(name_en__iexact=p_name)
-            except Province.DoesNotExist:
-                continue 
+            province, _ = Province.objects.get_or_create(
+                name_en=p_name,
+                defaults={'code': self.generate_code(p_name)}
+            )
 
             for d_data in p_data.get('districts', []):
                 if not isinstance(d_data, dict):
                     continue
                 
+                # 2. Create District (Required for Sectors)
                 d_name = d_data.get('name', d_data.get('district'))
-                try:
-                    district = District.objects.get(name_en__iexact=d_name, province=province)
-                except District.DoesNotExist:
-                    continue
+                district, _ = District.objects.get_or_create(
+                    name_en=d_name, 
+                    province=province,
+                    defaults={'code': self.generate_code(d_name)}
+                )
 
+                # 3. Create Sectors
                 for s_entry in d_data.get('sectors', []):
-                    # Handle both strings and objects safely
                     if isinstance(s_entry, str):
                         s_name = s_entry
                     elif isinstance(s_entry, dict):
@@ -62,4 +61,4 @@ class Command(BaseCommand):
                         defaults={'code': self.generate_code(s_name)}
                     )
 
-        self.stdout.write(self.style.SUCCESS(f"✅ FIXED! Total Sectors: {Sector.objects.count()}"))
+        self.stdout.write(self.style.SUCCESS(f"✅ DONE! P: {Province.objects.count()}, D: {District.objects.count()}, S: {Sector.objects.count()}"))
