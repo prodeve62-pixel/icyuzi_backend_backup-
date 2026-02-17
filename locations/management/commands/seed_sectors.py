@@ -4,16 +4,20 @@ from django.core.management.base import BaseCommand
 from locations.models import Province, District, Sector
 
 class Command(BaseCommand):
-    help = 'Seeds Rwanda Locations (Hardcoded Data) - Full 416 Sectors'
+    help = 'Wipes bad data and Seeds exactly 416 Rwanda Sectors'
 
     def generate_code(self, prefix):
-        """Generates unique code like KIG-X92"""
         chars = string.ascii_uppercase + string.digits
         suffix = ''.join(random.choices(chars, k=3))
         return f"{prefix[:3].upper()}-{suffix}"
 
     def handle(self, *args, **kwargs):
-        self.stdout.write("Seeding locations from FULL HARDCODED data...")
+        self.stdout.write(self.style.WARNING("⚠️ Wiping old location data to fix duplicates..."))
+        Sector.objects.all().delete()
+        District.objects.all().delete()
+        Province.objects.all().delete()
+        
+        self.stdout.write("Seeding fresh Rwanda data...")
 
         RWANDA_DATA = {
             # 1️⃣ Kigali City (3 Districts)
@@ -92,6 +96,4 @@ class Command(BaseCommand):
                         defaults={'code': self.generate_code(sect_name)}
                     )
 
-        # Final Verification
-        total_sectors = Sector.objects.count()
-        self.stdout.write(self.style.SUCCESS(f"✅ DONE! Database contains {total_sectors} Sectors (Should be approx 416)."))
+        self.stdout.write(self.style.SUCCESS(f"✅ DONE! Created {Province.objects.count()} Provinces, {District.objects.count()} Districts, {Sector.objects.count()} Sectors."))
