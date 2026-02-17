@@ -6,10 +6,9 @@ from django.core.management.base import BaseCommand
 from locations.models import Province, District, Sector
 
 class Command(BaseCommand):
-    help = 'Seeds all Rwanda Sectors with robust error handling and unique codes.'
+    help = 'Seeds Sectors with strict error handling to prevent crashes.'
 
     def generate_code(self, prefix):
-        """Generates a unique code like KIG-8X2 to avoid IntegrityError"""
         chars = string.ascii_uppercase + string.digits
         suffix = ''.join(random.choices(chars, k=3))
         return f"{prefix[:3].upper()}-{suffix}"
@@ -28,10 +27,10 @@ class Command(BaseCommand):
         self.stdout.write("Data downloaded. Processing...")
 
         for p_data in data:
-            if isinstance(p_data, str):
-                continue  # Skip bad data
+            # FIX: Skip if the item is not a dictionary (prevents 'str' object has no attribute 'get' error)
+            if not isinstance(p_data, dict):
+                continue
             
-            # Find Province
             p_name = p_data.get('name', p_data.get('province'))
             try:
                 province = Province.objects.get(name_en__iexact=p_name)
@@ -39,29 +38,28 @@ class Command(BaseCommand):
                 continue 
 
             for d_data in p_data.get('districts', []):
-                if isinstance(d_data, str):
+                if not isinstance(d_data, dict):
                     continue
                 
-                # Find District
                 d_name = d_data.get('name', d_data.get('district'))
                 try:
                     district = District.objects.get(name_en__iexact=d_name, province=province)
                 except District.DoesNotExist:
                     continue
 
-                # Add Sectors
                 for s_entry in d_data.get('sectors', []):
-                    # Handle both "SectorName" strings and {"name": "SectorName"} objects
+                    # Handle both strings and objects safely
                     if isinstance(s_entry, str):
                         s_name = s_entry
-                    else:
+                    elif isinstance(s_entry, dict):
                         s_name = s_entry.get('name', s_entry.get('sector'))
-                    
-                    # Create with Unique Code
+                    else:
+                        continue
+
                     Sector.objects.get_or_create(
                         name_en=s_name, 
                         district=district,
                         defaults={'code': self.generate_code(s_name)}
                     )
 
-        self.stdout.write(self.style.SUCCESS(f"✅ Success! Sectors populated."))
+        self.stdout.write(self.style.SUCCESS(f"✅ FIXED! Total Sectors: {Sector.objects.count()}"))
