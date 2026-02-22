@@ -34,17 +34,10 @@ class ShopViewSet(viewsets.ModelViewSet):
     search_fields = ['shop_name']
     permission_classes = [AllowAny]
 
-    def get_authenticators(self):
-        if self.action in ['list', 'retrieve']:
-            return []
-        return super().get_authenticators()
-
     def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
-            permission_classes = [AllowAny]
-        else:
-            permission_classes = [IsAuthenticated]
-        return [permission() for permission in permission_classes]
+        if self.request.method == 'GET':
+            return [AllowAny()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
         queryset = VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category')
@@ -147,13 +140,8 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
 
-    def get_authenticators(self):
-        if self.action in ['list', 'retrieve']:
-            return []
-        return super().get_authenticators()
-
     def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
+        if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
 
@@ -170,14 +158,9 @@ class ProductViewSet(viewsets.ModelViewSet):
     filter_backends = [filters.SearchFilter]
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
 
-    def get_authenticators(self):
-        if self.action in ['list', 'retrieve']:
-            return []
-        return super().get_authenticators()
-
     def get_permissions(self):
         """Allow public access to list/retrieve, require auth for create/update/delete"""
-        if self.action in ['list', 'retrieve']:
+        if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
 

@@ -12,13 +12,8 @@ class ProvinceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ProvinceSerializer
     permission_classes = [AllowAny]
 
-    def get_authenticators(self):
-        if self.action in ['list', 'retrieve']:
-            return []
-        return super().get_authenticators()
-
     def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
+        if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
 
@@ -31,13 +26,8 @@ class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = DistrictSerializer
     permission_classes = [AllowAny]
 
-    def get_authenticators(self):
-        if self.action in ['list', 'retrieve']:
-            return []
-        return super().get_authenticators()
-
     def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
+        if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
 
@@ -57,13 +47,8 @@ class SectorViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = SectorSerializer
     permission_classes = [AllowAny]
 
-    def get_authenticators(self):
-        if self.action in ['list', 'retrieve']:
-            return []
-        return super().get_authenticators()
-
     def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
+        if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
 
