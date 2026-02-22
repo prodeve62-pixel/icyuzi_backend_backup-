@@ -12,6 +12,11 @@ class ProvinceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ProvinceSerializer
     permission_classes = [AllowAny]
 
+    def get_authenticators(self):
+        if self.request.method == 'GET':
+            return []
+        return super().get_authenticators()
+
     def get_permissions(self):
         if self.request.method == 'GET':
             return [AllowAny()]
@@ -25,6 +30,11 @@ class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = District.objects.prefetch_related('sectors')
     serializer_class = DistrictSerializer
     permission_classes = [AllowAny]
+
+    def get_authenticators(self):
+        if self.request.method == 'GET':
+            return []
+        return super().get_authenticators()
 
     def get_permissions(self):
         if self.request.method == 'GET':
@@ -46,6 +56,11 @@ class SectorViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Sector.objects.all()
     serializer_class = SectorSerializer
     permission_classes = [AllowAny]
+
+    def get_authenticators(self):
+        if self.request.method == 'GET':
+            return []
+        return super().get_authenticators()
 
     def get_permissions(self):
         if self.request.method == 'GET':

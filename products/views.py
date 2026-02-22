@@ -34,6 +34,11 @@ class ShopViewSet(viewsets.ModelViewSet):
     search_fields = ['shop_name']
     permission_classes = [AllowAny]
 
+    def get_authenticators(self):
+        if self.request.method == 'GET':
+            return []
+        return super().get_authenticators()
+
     def get_permissions(self):
         if self.request.method == 'GET':
             return [AllowAny()]
@@ -140,6 +145,11 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
 
+    def get_authenticators(self):
+        if self.request.method == 'GET':
+            return []
+        return super().get_authenticators()
+
     def get_permissions(self):
         if self.request.method == 'GET':
             return [AllowAny()]
@@ -157,6 +167,11 @@ class ProductViewSet(viewsets.ModelViewSet):
     parser_classes = (MultiPartParser, FormParser)
     filter_backends = [filters.SearchFilter]
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
+
+    def get_authenticators(self):
+        if self.request.method == 'GET':
+            return []
+        return super().get_authenticators()
 
     def get_permissions(self):
         """Allow public access to list/retrieve, require auth for create/update/delete"""
