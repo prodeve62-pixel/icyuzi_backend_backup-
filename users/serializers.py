@@ -8,16 +8,20 @@ User = get_user_model()
 
 class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
     """Custom JWT serializer that accepts email OR username for login"""
+    username_field = 'email'  # Change the expected field name to 'email'
     
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Change username field to accept both username or email
-        self.fields[self.username_field] = serializers.CharField(label='Email or Username')
+        # Change the email field to accept text (not enforce email format)
+        self.fields['email'] = serializers.CharField(label='Email or Username')
     
     def validate(self, attrs):
         # Get the credential (could be email or username)
-        credential = attrs.get(self.username_field)
+        credential = attrs.get('email')  # Frontend sends 'email' field
         password = attrs.get('password')
+        
+        if not credential:
+            raise serializers.ValidationError({'email': 'This field is required.'})
         
         # Try to find user by email first
         user = User.objects.filter(email=credential).first()
@@ -27,11 +31,15 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
             user = User.objects.filter(username=credential).first()
         
         if user and user.check_password(password):
-            # Update attrs with the actual username for parent validation
-            attrs[self.username_field] = user.username
-            return super().validate(attrs)
+            # Build the response data manually
+            refresh = self.get_token(user)
+            data = {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token),
+            }
+            return data
         
-        raise serializers.ValidationError('Invalid credentials. Please try again.')
+        raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
 
 
 
