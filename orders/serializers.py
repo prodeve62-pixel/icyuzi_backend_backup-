@@ -54,6 +54,8 @@ class OrderSerializer(serializers.ModelSerializer):
     customer_name = serializers.SerializerMethodField()
     customer_email = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
+    payment_method_display = serializers.SerializerMethodField()
+    payment_status_display = serializers.SerializerMethodField()
     guest_customer = GuestCustomerSerializer(write_only=True, required=False)
 
     class Meta:
@@ -61,10 +63,18 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone', 
             'status', 'total_amount', 'shipping_cost', 'shipping_address', 
-            'payment_method', 'created_at', 'updated_at', 'order_items', 
+            'payment_method', 'payment_method_display', 'payment_status', 
+            'payment_status_display', 'payment_phone', 'payment_reference',
+            'created_at', 'updated_at', 'order_items', 
             'items', 'guest_customer'
         ]
         read_only_fields = ['customer_name', 'customer_email', 'total_amount', 'created_at', 'updated_at', 'order_items']
+
+    def get_payment_method_display(self, obj):
+        return obj.get_payment_method_display()
+    
+    def get_payment_status_display(self, obj):
+        return obj.get_payment_status_display()
 
     def get_customer_name(self, obj):
         if obj.customer:
@@ -90,6 +100,15 @@ class OrderSerializer(serializers.ModelSerializer):
         user = request.user if request and request.user.is_authenticated else None
         
         total_amount = Decimal('0')
+        
+        # Set payment_status based on payment_method
+        payment_method = validated_data.get('payment_method', 'pay_on_delivery')
+        if payment_method == 'pay_now':
+            # If paying now, mark as PAID (vendor will verify)
+            validated_data['payment_status'] = 'PAID'
+        else:
+            # Cash on delivery stays PENDING until collected
+            validated_data['payment_status'] = 'PENDING'
         
         # Create Order
         order_data = {

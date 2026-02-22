@@ -1,8 +1,20 @@
 from rest_framework import serializers
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from django.contrib.auth import get_user_model
 from .models import VendorProfile, VendorSubscription
 
 User = get_user_model()
+
+
+class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
+    """Custom JWT serializer that accepts email instead of username"""
+    username_field = 'email'
+    
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Replace username field with email
+        self.fields['email'] = serializers.EmailField()
+        del self.fields['username']
 
 
 class VendorSubscriptionSerializer(serializers.ModelSerializer):
@@ -148,6 +160,24 @@ class RegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details']
+
+    def validate_phone_number(self, value):
+        """Validate phone number is provided and in correct format"""
+        if not value:
+            raise serializers.ValidationError("Phone number is required.")
+        
+        # Clean the phone number
+        cleaned = value.replace(' ', '').replace('-', '')
+        
+        # Check if it contains only digits and optional + prefix
+        if not cleaned.replace('+', '').isdigit():
+            raise serializers.ValidationError("Phone number must contain only digits.")
+        
+        # Check Rwanda format (optional)
+        if not (cleaned.startswith('+250') or cleaned.startswith('250') or cleaned.startswith('07') or cleaned.startswith('+')):
+            raise serializers.ValidationError("Please provide a valid phone number (e.g., +250788123456 or 0788123456).")
+        
+        return value
 
     def create(self, validated_data):
         vendor_details = validated_data.pop('vendor_details', None)
