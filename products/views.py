@@ -1,5 +1,5 @@
 from rest_framework import viewsets, permissions, filters, status
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import Product, Category
@@ -32,13 +32,13 @@ class ShopViewSet(viewsets.ModelViewSet):
     serializer_class = VendorProfileSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ['shop_name']
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    permission_classes = [AllowAny]
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             permission_classes = [AllowAny]
         else:
-            permission_classes = [permissions.IsAuthenticated]
+            permission_classes = [IsAuthenticated]
         return [permission() for permission in permission_classes]
 
     def get_queryset(self):
@@ -150,7 +150,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     """
     queryset = Product.objects.filter(is_active=True).select_related('vendor', 'vendor__vendor_profile', 'category')
     serializer_class = ProductSerializer
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser)
     filter_backends = [filters.SearchFilter]
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
@@ -159,7 +159,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         """Allow public access to list/retrieve, require auth for create/update/delete"""
         if self.action in ['list', 'retrieve']:
             return [AllowAny()]
-        return [permissions.IsAuthenticated(), IsVendorOrReadOnly()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
         try:
