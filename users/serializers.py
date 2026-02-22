@@ -7,14 +7,32 @@ User = get_user_model()
 
 
 class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
-    """Custom JWT serializer that accepts email instead of username"""
-    username_field = 'email'
+    """Custom JWT serializer that accepts email OR username for login"""
     
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Replace username field with email
-        self.fields['email'] = serializers.EmailField()
-        del self.fields['username']
+        # Change username field to accept both username or email
+        self.fields[self.username_field] = serializers.CharField(label='Email or Username')
+    
+    def validate(self, attrs):
+        # Get the credential (could be email or username)
+        credential = attrs.get(self.username_field)
+        password = attrs.get('password')
+        
+        # Try to find user by email first
+        user = User.objects.filter(email=credential).first()
+        
+        # If not found by email, try username
+        if not user:
+            user = User.objects.filter(username=credential).first()
+        
+        if user and user.check_password(password):
+            # Update attrs with the actual username for parent validation
+            attrs[self.username_field] = user.username
+            return super().validate(attrs)
+        
+        raise serializers.ValidationError('Invalid credentials. Please try again.')
+
 
 
 class VendorSubscriptionSerializer(serializers.ModelSerializer):
