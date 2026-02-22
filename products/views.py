@@ -153,6 +153,12 @@ class ProductViewSet(viewsets.ModelViewSet):
     filter_backends = [filters.SearchFilter]
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
 
+    def get_permissions(self):
+        """Allow public access to list/retrieve, require auth for create/update/delete"""
+        if self.action in ['list', 'retrieve']:
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated(), IsVendorOrReadOnly()]
+
     def get_queryset(self):
         try:
             queryset = Product.objects.select_related('vendor', 'vendor__vendor_profile', 'category')
