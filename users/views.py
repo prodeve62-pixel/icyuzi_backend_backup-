@@ -11,6 +11,7 @@ from .models import VendorProfile, VendorSubscription
 class EmailTokenObtainPairView(TokenObtainPairView):
     """Custom JWT view that uses email instead of username"""
     serializer_class = EmailTokenObtainPairSerializer
+    permission_classes = [AllowAny]
 
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer

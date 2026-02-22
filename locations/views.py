@@ -1,4 +1,5 @@
-from rest_framework import viewsets, permissions
+from rest_framework import viewsets
+from rest_framework.permissions import AllowAny
 from .models import Province, District, Sector
 from .serializers import ProvinceSerializer, DistrictSerializer, SectorSerializer
 
@@ -9,7 +10,7 @@ class ProvinceViewSet(viewsets.ReadOnlyModelViewSet):
     """
     queryset = Province.objects.prefetch_related('districts__sectors')
     serializer_class = ProvinceSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [AllowAny]
 
 
 class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
@@ -18,7 +19,7 @@ class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
     """
     queryset = District.objects.prefetch_related('sectors')
     serializer_class = DistrictSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [AllowAny]
 
     def get_queryset(self):
         queryset = District.objects.prefetch_related('sectors')
@@ -34,7 +35,7 @@ class SectorViewSet(viewsets.ReadOnlyModelViewSet):
     """
     queryset = Sector.objects.all()
     serializer_class = SectorSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [AllowAny]
 
     def get_queryset(self):
         queryset = Sector.objects.all()
