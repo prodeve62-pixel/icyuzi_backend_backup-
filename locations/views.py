@@ -1,5 +1,5 @@
 from rest_framework import viewsets
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from .models import Province, District, Sector
 from .serializers import ProvinceSerializer, DistrictSerializer, SectorSerializer
 
@@ -12,6 +12,16 @@ class ProvinceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ProvinceSerializer
     permission_classes = [AllowAny]
 
+    def get_authenticators(self):
+        if self.action in ['list', 'retrieve']:
+            return []
+        return super().get_authenticators()
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
 
 class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -20,6 +30,16 @@ class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = District.objects.prefetch_related('sectors')
     serializer_class = DistrictSerializer
     permission_classes = [AllowAny]
+
+    def get_authenticators(self):
+        if self.action in ['list', 'retrieve']:
+            return []
+        return super().get_authenticators()
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [AllowAny()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
         queryset = District.objects.prefetch_related('sectors')
@@ -36,6 +56,16 @@ class SectorViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Sector.objects.all()
     serializer_class = SectorSerializer
     permission_classes = [AllowAny]
+
+    def get_authenticators(self):
+        if self.action in ['list', 'retrieve']:
+            return []
+        return super().get_authenticators()
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [AllowAny()]
+        return [IsAuthenticated()]
 
     def get_queryset(self):
         queryset = Sector.objects.all()
