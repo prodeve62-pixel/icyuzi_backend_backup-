@@ -169,7 +169,13 @@ class ProductViewSet(viewsets.ModelViewSet):
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
 
     def get_authenticators(self):
-        if self.request.method == 'GET':
+        # For vendor='me' parameter, require authentication
+        vendor_param = self.request.query_params.get('vendor')
+        if self.request.method == 'GET' and vendor_param == 'me':
+            # Require authentication for 'vendor=me' endpoint
+            return super().get_authenticators()
+        elif self.request.method == 'GET':
+            # Allow anonymous access for public listing
             return []
         return super().get_authenticators()
 
