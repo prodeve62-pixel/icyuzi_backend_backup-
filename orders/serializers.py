@@ -167,7 +167,6 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
             'status', 'total_amount', 'shipping_cost', 'shipping_address',
-            'province', 'district',
             'payment_method', 'payment_method_display', 'payment_status',
             'payment_status_display', 'payment_phone', 'payment_reference',
             'created_at', 'updated_at', 'order_items',
