@@ -26,9 +26,13 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_product_name(self, obj):
         """Get product name in English - safely handle null product"""
         try:
-            if not obj or not obj.product:
+            if not obj:
                 return 'Unknown Product'
-            return obj.product.name_en or obj.product.name_rw or 'Unknown Product'
+            if not hasattr(obj, 'product') or obj.product is None:
+                return 'Unknown Product'
+            
+            name = getattr(obj.product, 'name_en', None) or getattr(obj.product, 'name_rw', None)
+            return name or 'Unknown Product'
         except Exception as e:
             print(f"Error getting product name: {e}")
             return 'Unknown Product'
@@ -36,9 +40,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_product_name_en(self, obj):
         """Get product name in English"""
         try:
-            if not obj or not obj.product:
+            if not obj or not hasattr(obj, 'product') or obj.product is None:
                 return 'Unknown Product'
-            return obj.product.name_en or 'Unknown Product'
+            return getattr(obj.product, 'name_en', None) or 'Unknown Product'
         except Exception as e:
             print(f"Error getting product name EN: {e}")
             return 'Unknown Product'
@@ -46,9 +50,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_product_name_rw(self, obj):
         """Get product name in Kinyarwanda"""
         try:
-            if not obj or not obj.product:
+            if not obj or not hasattr(obj, 'product') or obj.product is None:
                 return 'Unknown Product'
-            return obj.product.name_rw or 'Unknown Product'
+            return getattr(obj.product, 'name_rw', None) or 'Unknown Product'
         except Exception as e:
             print(f"Error getting product name RW: {e}")
             return 'Unknown Product'
@@ -56,32 +60,42 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_product_image(self, obj):
         """Get product main image URL with absolute path"""
         try:
-            if not obj or not obj.product:
+            if not obj or not hasattr(obj, 'product') or obj.product is None:
                 return None
             
             product = obj.product
             
-            # Try to get main image first
-            main_image = product.images.filter(is_main=True).first()
-            if main_image and main_image.image:
-                try:
-                    request = self.context.get('request')
-                    if request:
-                        return request.build_absolute_uri(main_image.image.url)
-                    return main_image.image.url
-                except Exception:
-                    return None
+            # Safely check for images relationship
+            if not hasattr(product, 'images'):
+                return None
             
-            # Fall back to first image
-            first_image = product.images.first()
-            if first_image and first_image.image:
-                try:
-                    request = self.context.get('request')
-                    if request:
-                        return request.build_absolute_uri(first_image.image.url)
-                    return first_image.image.url
-                except Exception:
-                    return None
+            try:
+                # Try to get main image first
+                main_image = product.images.filter(is_main=True).first()
+                if main_image and hasattr(main_image, 'image') and main_image.image:
+                    try:
+                        request = self.context.get('request')
+                        if request:
+                            url = main_image.image.url
+                            # Use request.build_absolute_uri for proper HTTPS handling
+                            return request.build_absolute_uri(url)
+                        return getattr(main_image.image, 'url', None)
+                    except Exception:
+                        return None
+                
+                # Fall back to first image
+                first_image = product.images.first()
+                if first_image and hasattr(first_image, 'image') and first_image.image:
+                    try:
+                        request = self.context.get('request')
+                        if request:
+                            url = first_image.image.url
+                            return request.build_absolute_uri(url)
+                        return getattr(first_image.image, 'url', None)
+                    except Exception:
+                        return None
+            except Exception:
+                pass
             
             return None
         except Exception as e:
@@ -91,12 +105,20 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_vendor_shop_name(self, obj):
         """Get vendor shop name"""
         try:
-            if not obj or not obj.product or not obj.product.vendor:
+            if not obj or not hasattr(obj, 'product') or obj.product is None:
                 return 'Unknown Vendor'
             
-            vendor = obj.product.vendor
-            if hasattr(vendor, 'vendor_profile') and vendor.vendor_profile:
-                return vendor.vendor_profile.shop_name or 'Unknown Vendor'
+            product = obj.product
+            vendor = getattr(product, 'vendor', None)
+            
+            if not vendor:
+                return 'Unknown Vendor'
+            
+            vendor_profile = getattr(vendor, 'vendor_profile', None)
+            if vendor_profile:
+                shop_name = getattr(vendor_profile, 'shop_name', None)
+                return shop_name or 'Unknown Vendor'
+            
             return 'Unknown Vendor'
         except Exception as e:
             print(f"Error getting vendor shop name: {e}")
@@ -105,12 +127,20 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_vendor_payment_phone(self, obj):
         """Get vendor payment phone"""
         try:
-            if not obj or not obj.product or not obj.product.vendor:
+            if not obj or not hasattr(obj, 'product') or obj.product is None:
                 return ''
             
-            vendor = obj.product.vendor
-            if hasattr(vendor, 'vendor_profile') and vendor.vendor_profile:
-                return vendor.vendor_profile.payment_phone or ''
+            product = obj.product
+            vendor = getattr(product, 'vendor', None)
+            
+            if not vendor:
+                return ''
+            
+            vendor_profile = getattr(vendor, 'vendor_profile', None)
+            if vendor_profile:
+                payment_phone = getattr(vendor_profile, 'payment_phone', None)
+                return payment_phone or ''
+            
             return ''
         except Exception as e:
             print(f"Error getting vendor payment phone: {e}")
@@ -151,19 +181,37 @@ class OrderSerializer(serializers.ModelSerializer):
     def get_payment_method_display(self, obj):
         """Get human-readable payment method"""
         try:
-            if not obj or not obj.payment_method:
+            if not obj:
                 return 'Pay on Delivery'
-            return obj.get_payment_method_display()
+            
+            if not hasattr(obj, 'payment_method') or not obj.payment_method:
+                return 'Pay on Delivery'
+            
+            # Try to call get_*_display() method
+            method = getattr(obj, 'get_payment_method_display', None)
+            if callable(method):
+                return method()
+            
+            return obj.payment_method or 'Pay on Delivery'
         except Exception as e:
             print(f"Error getting payment method display: {e}")
             return 'Pay on Delivery'
-    
+
     def get_payment_status_display(self, obj):
         """Get human-readable payment status"""
         try:
-            if not obj or not obj.payment_status:
+            if not obj:
                 return 'Pending'
-            return obj.get_payment_status_display()
+            
+            if not hasattr(obj, 'payment_status') or not obj.payment_status:
+                return 'Pending'
+            
+            # Try to call get_*_display() method
+            method = getattr(obj, 'get_payment_status_display', None)
+            if callable(method):
+                return method()
+            
+            return obj.payment_status or 'Pending'
         except Exception as e:
             print(f"Error getting payment status display: {e}")
             return 'Pending'
@@ -175,17 +223,34 @@ class OrderSerializer(serializers.ModelSerializer):
                 return 'Guest'
             
             # Check if customer exists (authenticated user)
-            if obj.customer:
+            if hasattr(obj, 'customer') and obj.customer:
                 try:
-                    full_name = obj.customer.get_full_name()
-                    if full_name and full_name.strip():
-                        return full_name
-                    return obj.customer.username or obj.customer.email or 'Customer'
+                    # Try to get full name
+                    if hasattr(obj.customer, 'get_full_name'):
+                        full_name = obj.customer.get_full_name()
+                        if full_name and full_name.strip():
+                            return full_name
+                    
+                    # Fall back to username
+                    username = getattr(obj.customer, 'username', None)
+                    if username:
+                        return username
+                    
+                    # Fall back to email
+                    email = getattr(obj.customer, 'email', None)
+                    if email:
+                        return email
+                    
+                    return 'Customer'
                 except Exception:
                     return 'Customer'
             
             # Fall back to guest data
-            return obj.guest_name or 'Guest'
+            guest_name = getattr(obj, 'guest_name', None)
+            if guest_name and guest_name.strip():
+                return guest_name
+            
+            return 'Guest'
         except Exception as e:
             print(f"Error getting customer name: {e}")
             return 'Guest'
@@ -196,10 +261,18 @@ class OrderSerializer(serializers.ModelSerializer):
             if not obj:
                 return ''
             
-            if obj.customer and obj.customer.email:
-                return obj.customer.email
+            # Check authenticated user
+            if hasattr(obj, 'customer') and obj.customer:
+                email = getattr(obj.customer, 'email', None)
+                if email:
+                    return email
             
-            return obj.guest_email or ''
+            # Check guest email
+            guest_email = getattr(obj, 'guest_email', None)
+            if guest_email:
+                return guest_email
+            
+            return ''
         except Exception as e:
             print(f"Error getting customer email: {e}")
             return ''
@@ -210,12 +283,18 @@ class OrderSerializer(serializers.ModelSerializer):
             if not obj:
                 return ''
             
-            if obj.customer:
+            # Check authenticated user
+            if hasattr(obj, 'customer') and obj.customer:
                 phone = getattr(obj.customer, 'phone_number', None)
                 if phone:
                     return phone
             
-            return obj.guest_phone or ''
+            # Check guest phone
+            guest_phone = getattr(obj, 'guest_phone', None)
+            if guest_phone:
+                return guest_phone
+            
+            return ''
         except Exception as e:
             print(f"Error getting customer phone: {e}")
             return ''
@@ -226,32 +305,34 @@ class OrderSerializer(serializers.ModelSerializer):
             items_data = validated_data.pop('items', [])
             guest_data = validated_data.pop('guest_customer', None)
             request = self.context.get('request')
-            
+
             # Determine if this is a guest or authenticated order
-            user = request.user if request and request.user.is_authenticated else None
-            
+            user = None
+            if request and hasattr(request, 'user') and request.user and request.user.is_authenticated:
+                user = request.user
+
             total_amount = Decimal('0')
-            
+
             # Set payment_status based on payment_method
             payment_method = validated_data.get('payment_method', 'pay_on_delivery')
             if payment_method == 'pay_now':
                 validated_data['payment_status'] = 'PENDING'
             else:
                 validated_data['payment_status'] = 'PENDING'
-            
+
             # Create Order
             order_data = {
                 'total_amount': 0,
                 **validated_data
             }
-            
+
             if user:
                 order_data['customer'] = user
             elif guest_data:
                 order_data['guest_name'] = guest_data.get('name', '')
                 order_data['guest_email'] = guest_data.get('email', '')
                 order_data['guest_phone'] = guest_data.get('phone', '')
-            
+
             order = Order.objects.create(**order_data)
 
             # Create order items
@@ -259,24 +340,29 @@ class OrderSerializer(serializers.ModelSerializer):
                 product_id = item_data.get('product_id')
                 try:
                     product = Product.objects.get(id=product_id)
-                    price = product.price
+                    price = getattr(product, 'price', Decimal('0'))
                     quantity = item_data.get('quantity', 1)
-                    
+
                     OrderItem.objects.create(
                         order=order,
                         product=product,
                         quantity=quantity,
                         price=price
                     )
-                    total_amount += (price * quantity)
+                    total_amount += (Decimal(str(price)) * Decimal(str(quantity)))
                 except Product.DoesNotExist:
+                    print(f"Product {product_id} not found, skipping")
                     pass
-            
+                except Exception as e:
+                    print(f"Error creating order item: {e}")
+                    pass
+
             # Add shipping cost to total
-            total_amount += order.shipping_cost
+            shipping_cost = getattr(order, 'shipping_cost', Decimal('0'))
+            total_amount += Decimal(str(shipping_cost))
             order.total_amount = total_amount
             order.save()
-            
+
             return order
         except Exception as e:
             print(f"Error creating order: {e}")
@@ -296,10 +382,26 @@ class OrderMessageSerializer(serializers.ModelSerializer):
     def get_sender_name(self, obj):
         """Get sender name safely"""
         try:
-            if not obj or not obj.sender:
+            if not obj or not hasattr(obj, 'sender') or obj.sender is None:
                 return 'Unknown'
-            full_name = obj.sender.get_full_name()
-            return full_name if full_name and full_name.strip() else obj.sender.username
+            
+            sender = obj.sender
+            
+            # Try to get full name
+            if hasattr(sender, 'get_full_name'):
+                try:
+                    full_name = sender.get_full_name()
+                    if full_name and full_name.strip():
+                        return full_name
+                except Exception:
+                    pass
+            
+            # Fall back to username
+            username = getattr(sender, 'username', None)
+            if username:
+                return username
+            
+            return 'Unknown'
         except Exception as e:
             print(f"Error getting sender name: {e}")
             return 'Unknown'
@@ -307,9 +409,11 @@ class OrderMessageSerializer(serializers.ModelSerializer):
     def get_sender_email(self, obj):
         """Get sender email safely"""
         try:
-            if not obj or not obj.sender:
+            if not obj or not hasattr(obj, 'sender') or obj.sender is None:
                 return ''
-            return obj.sender.email or ''
+            
+            email = getattr(obj.sender, 'email', None)
+            return email or ''
         except Exception as e:
             print(f"Error getting sender email: {e}")
             return ''

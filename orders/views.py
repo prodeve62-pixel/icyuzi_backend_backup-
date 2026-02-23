@@ -45,10 +45,20 @@ class OrderViewSet(viewsets.ModelViewSet):
         serializer.save()
     
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        self.perform_create(serializer)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        """Create order with proper error handling"""
+        try:
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            self.perform_create(serializer)
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+        except Exception as e:
+            print(f"Error creating order: {e}")
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': str(e)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
     @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])
     def guest_order(self, request):
@@ -63,26 +73,40 @@ class OrderViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def send_message(self, request, pk=None):
         """Send a message to customer about an order"""
-        order = self.get_object()
-        message_text = request.data.get('message', '').strip()
-        
-        if not message_text:
-            return Response({'detail': 'Message cannot be empty'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Create message
-        message = OrderMessage.objects.create(
-            order=order,
-            sender=request.user,
-            message=message_text
-        )
-        
-        serializer = OrderMessageSerializer(message)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        try:
+            order = self.get_object()
+            message_text = request.data.get('message', '').strip()
+            
+            if not message_text:
+                return Response({'detail': 'Message cannot be empty'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            # Create message
+            message = OrderMessage.objects.create(
+                order=order,
+                sender=request.user,
+                message=message_text
+            )
+            
+            serializer = OrderMessageSerializer(message, context={'request': request})
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+        except Exception as e:
+            print(f"Error sending message: {e}")
+            return Response(
+                {'error': str(e)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
     def messages(self, request, pk=None):
         """Get all messages for an order"""
-        order = self.get_object()
-        messages = OrderMessage.objects.filter(order=order)
-        serializer = OrderMessageSerializer(messages, many=True)
-        return Response(serializer.data)
+        try:
+            order = self.get_object()
+            messages = OrderMessage.objects.filter(order=order)
+            serializer = OrderMessageSerializer(messages, many=True, context={'request': request})
+            return Response(serializer.data)
+        except Exception as e:
+            print(f"Error retrieving messages: {e}")
+            return Response(
+                {'error': str(e)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
