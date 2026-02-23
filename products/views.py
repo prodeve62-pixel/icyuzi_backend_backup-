@@ -171,13 +171,14 @@ class ProductViewSet(viewsets.ModelViewSet):
     def get_authenticators(self):
         """
         Authenticate only when needed:
+        - Use self.request.GET (Django's raw request) because DRF hasn't parsed it yet
         - If requesting vendor-specific products (?vendor=me or ?vendor=<id>), authenticate
-        - If requesting own products, authenticate
         - Public browsing (no vendor filter) does not require auth
         """
         if self.request.method == 'GET':
-            # Check if this is a vendor-specific request
-            vendor_param = self.request.query_params.get('vendor')
+            # Use self.request.GET instead of self.request.query_params
+            # because query_params doesn't exist until after DRF request parsing
+            vendor_param = self.request.GET.get('vendor')
             if vendor_param:  # Any vendor filter requires authentication
                 return super().get_authenticators()
             # Public product listing - no auth required
