@@ -145,6 +145,31 @@ else:
     # Development: Standard storage
     WHITENOISE_AUTOREFRESH = True
 
+# ============================================================================
+# PROXY & SECURITY SETTINGS FOR RAILWAY DEPLOYMENT
+# ============================================================================
+# These settings allow Django to properly recognize HTTPS requests from Railway
+# proxy, so generated URLs will use https:// instead of http://
+
+# Trust X-Forwarded-Proto header from proxy (Railway sets this to 'https')
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# Use X-Forwarded-Host header from proxy for building absolute URLs
+USE_X_FORWARDED_HOST = True
+
+# For production, enforce HTTPS
+if not DEBUG:
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+
+# ============================================================================
+# END PROXY & SECURITY SETTINGS
+# ============================================================================
+
 # Custom User Model
 AUTH_USER_MODEL = 'users.User'
 
