@@ -169,8 +169,20 @@ class ProductViewSet(viewsets.ModelViewSet):
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
 
     def get_authenticators(self):
+        """
+        Authenticate only when needed:
+        - If requesting vendor-specific products (?vendor=me or ?vendor=<id>), authenticate
+        - If requesting own products, authenticate
+        - Public browsing (no vendor filter) does not require auth
+        """
         if self.request.method == 'GET':
+            # Check if this is a vendor-specific request
+            vendor_param = self.request.query_params.get('vendor')
+            if vendor_param:  # Any vendor filter requires authentication
+                return super().get_authenticators()
+            # Public product listing - no auth required
             return []
+        # Non-GET requests always require auth
         return super().get_authenticators()
 
     def get_permissions(self):
@@ -188,10 +200,14 @@ class ProductViewSet(viewsets.ModelViewSet):
             vendor_id = self.request.query_params.get('vendor')
 
             # If vendor param is 'me', return only current user's products (for dashboard)
-            if vendor_id == 'me' and user and user.is_authenticated:
-                queryset = queryset.filter(vendor=user)
-                # Vendors see their own products (active or inactive)
-                return queryset
+            if vendor_id == 'me':
+                if user and user.is_authenticated:
+                    queryset = queryset.filter(vendor=user)
+                    # Vendors see their own products (active or inactive)
+                    return queryset
+                else:
+                    # User is not authenticated, can't use 'me'
+                    return Product.objects.none()
 
             if vendor_id:
                 queryset = queryset.filter(vendor_id=vendor_id)
