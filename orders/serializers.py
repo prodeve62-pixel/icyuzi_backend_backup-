@@ -170,10 +170,10 @@ class OrderSerializer(serializers.ModelSerializer):
             'payment_method', 'payment_method_display', 'payment_status',
             'payment_status_display', 'payment_phone', 'payment_reference',
             'created_at', 'updated_at', 'order_items',
-            'items', 'guest_customer', 'notes'
+            'items', 'guest_customer'
         ]
         read_only_fields = [
-            'customer_name', 'customer_email', 'customer_phone',
+            'id', 'customer_name', 'customer_email', 'customer_phone',
             'total_amount', 'created_at', 'updated_at', 'order_items'
         ]
 
