@@ -5,6 +5,8 @@ from products.models import Product
 
 class OrderItemSerializer(serializers.ModelSerializer):
     product_name = serializers.SerializerMethodField()
+    product_name_en = serializers.SerializerMethodField()
+    product_name_rw = serializers.SerializerMethodField()
     product_image = serializers.SerializerMethodField()
     vendor_shop_name = serializers.SerializerMethodField()
     vendor_payment_phone = serializers.SerializerMethodField()
@@ -12,33 +14,80 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = OrderItem
-        fields = ['id', 'product_id', 'product_name', 'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'quantity', 'price']
-        read_only_fields = ['price', 'product_name', 'product_image', 'vendor_shop_name', 'vendor_payment_phone']
+        fields = [
+            'id', 'product_id', 'product_name', 'product_name_en', 'product_name_rw',
+            'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'quantity', 'price'
+        ]
+        read_only_fields = [
+            'price', 'product_name', 'product_name_en', 'product_name_rw',
+            'product_image', 'vendor_shop_name', 'vendor_payment_phone'
+        ]
 
     def get_product_name(self, obj):
+        """Get product name in English"""
+        try:
+            return obj.product.name_en or obj.product.name_rw or 'Unknown Product'
+        except:
+            return 'Unknown Product'
+
+    def get_product_name_en(self, obj):
+        """Get product name in English"""
         try:
             return obj.product.name_en or 'Unknown Product'
         except:
             return 'Unknown Product'
 
-    def get_product_image(self, obj):
+    def get_product_name_rw(self, obj):
+        """Get product name in Kinyarwanda"""
         try:
-            images = obj.product.images.all()
-            if images.exists():
-                return images.first().image.url
-            return None
+            return obj.product.name_rw or 'Unknown Product'
         except:
+            return 'Unknown Product'
+
+    def get_product_image(self, obj):
+        """Get product main image URL with absolute path"""
+        try:
+            if not obj.product:
+                return None
+            
+            # Try to get main image first
+            main_image = obj.product.images.filter(is_main=True).first()
+            if main_image and main_image.image:
+                request = self.context.get('request')
+                if request:
+                    return request.build_absolute_uri(main_image.image.url)
+                return main_image.image.url
+            
+            # Fall back to first image
+            first_image = obj.product.images.first()
+            if first_image and first_image.image:
+                request = self.context.get('request')
+                if request:
+                    return request.build_absolute_uri(first_image.image.url)
+                return first_image.image.url
+            
+            return None
+        except Exception as e:
+            print(f"Error getting product image: {e}")
             return None
 
     def get_vendor_shop_name(self, obj):
+        """Get vendor shop name"""
         try:
-            return obj.product.vendor.shop_name if obj.product.vendor else 'Unknown Vendor'
+            vendor = obj.product.vendor
+            if vendor and hasattr(vendor, 'vendor_profile'):
+                return vendor.vendor_profile.shop_name
+            return 'Unknown Vendor'
         except:
             return 'Unknown Vendor'
 
     def get_vendor_payment_phone(self, obj):
+        """Get vendor payment phone"""
         try:
-            return obj.product.vendor.payment_phone if obj.product.vendor else ''
+            vendor = obj.product.vendor
+            if vendor and hasattr(vendor, 'vendor_profile'):
+                return vendor.vendor_profile.payment_phone or ''
+            return ''
         except:
             return ''
 
@@ -61,35 +110,45 @@ class OrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = Order
         fields = [
-            'id', 'customer_name', 'customer_email', 'customer_phone', 
-            'status', 'total_amount', 'shipping_cost', 'shipping_address', 
-            'payment_method', 'payment_method_display', 'payment_status', 
+            'id', 'customer_name', 'customer_email', 'customer_phone',
+            'status', 'total_amount', 'shipping_cost', 'shipping_address',
+            'province', 'district',
+            'payment_method', 'payment_method_display', 'payment_status',
             'payment_status_display', 'payment_phone', 'payment_reference',
-            'created_at', 'updated_at', 'order_items', 
-            'items', 'guest_customer'
+            'created_at', 'updated_at', 'order_items',
+            'items', 'guest_customer', 'notes'
         ]
-        read_only_fields = ['customer_name', 'customer_email', 'total_amount', 'created_at', 'updated_at', 'order_items']
+        read_only_fields = [
+            'customer_name', 'customer_email', 'customer_phone',
+            'total_amount', 'created_at', 'updated_at', 'order_items'
+        ]
 
     def get_payment_method_display(self, obj):
-        return obj.get_payment_method_display()
+        """Get human-readable payment method"""
+        return obj.get_payment_method_display() if obj.payment_method else 'Pay on Delivery'
     
     def get_payment_status_display(self, obj):
-        return obj.get_payment_status_display()
+        """Get human-readable payment status"""
+        return obj.get_payment_status_display() if obj.payment_status else 'Pending'
 
     def get_customer_name(self, obj):
+        """Get customer name from authenticated user or guest data"""
         if obj.customer:
-            return obj.customer.get_full_name() or obj.customer.username
-        return obj.guest_name
+            full_name = obj.customer.get_full_name()
+            return full_name if full_name.strip() else obj.customer.username
+        return obj.guest_name or 'Guest'
 
     def get_customer_email(self, obj):
+        """Get customer email from authenticated user or guest data"""
         if obj.customer:
             return obj.customer.email
-        return obj.guest_email
+        return obj.guest_email or ''
 
     def get_customer_phone(self, obj):
+        """Get customer phone from authenticated user or guest data"""
         if obj.customer:
             return getattr(obj.customer, 'phone_number', '') or ''
-        return obj.guest_phone
+        return obj.guest_phone or ''
 
     def create(self, validated_data):
         items_data = validated_data.pop('items', [])
