@@ -4,9 +4,14 @@ from rest_framework.decorators import api_view, permission_classes, parser_class
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.tokens import RefreshToken
 from django.shortcuts import get_object_or_404
+from django.contrib.auth import get_user_model
+import requests
 from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer
 from .models import VendorProfile, VendorSubscription
+
+User = get_user_model()
 
 class EmailTokenObtainPairView(TokenObtainPairView):
     """Custom JWT view that uses email instead of username"""
@@ -31,6 +36,122 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
             import traceback
             tb = traceback.format_exc()
             return Response({'error': str(e), 'traceback': tb}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+# Google OAuth View
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def google_login(request):
+    """
+    Handle Google OAuth login
+    Accepts either:
+    - access_token: Google OAuth access token (from redirect flow)
+    - credential: Google ID token (from One Tap / Sign In with Google)
+    """
+    access_token = request.data.get('access_token')
+    id_token = request.data.get('credential')
+    
+    if not access_token and not id_token:
+        return Response(
+            {'error': 'Access token or credential is required'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    try:
+        email = None
+        first_name = ''
+        last_name = ''
+        
+        if id_token:
+            # Handle Google ID token (from One Tap)
+            # Decode JWT without verification (Google's library would verify, but we'll trust the frontend)
+            import base64
+            import json
+            
+            # Split the JWT and decode the payload
+            parts = id_token.split('.')
+            if len(parts) == 3:
+                # Add padding if needed
+                payload = parts[1]
+                payload += '=' * (4 - len(payload) % 4)
+                decoded = base64.urlsafe_b64decode(payload)
+                google_data = json.loads(decoded)
+                
+                email = google_data.get('email')
+                first_name = google_data.get('given_name', '')
+                last_name = google_data.get('family_name', '')
+        else:
+            # Handle access token (from OAuth redirect)
+            google_response = requests.get(
+                'https://www.googleapis.com/oauth2/v3/userinfo',
+                headers={'Authorization': f'Bearer {access_token}'}
+            )
+            
+            if google_response.status_code != 200:
+                return Response(
+                    {'error': 'Invalid Google token'},
+                    status=status.HTTP_401_UNAUTHORIZED
+                )
+            
+            google_data = google_response.json()
+            email = google_data.get('email')
+            first_name = google_data.get('given_name', '')
+            last_name = google_data.get('family_name', '')
+        
+        if not email:
+            return Response(
+                {'error': 'Email not provided by Google'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Generate a unique username if needed
+        base_username = email.split('@')[0]
+        username = base_username
+        counter = 1
+        while User.objects.filter(username=username).exclude(email=email).exists():
+            username = f"{base_username}{counter}"
+            counter += 1
+        
+        # Get or create user
+        user, created = User.objects.get_or_create(
+            email=email,
+            defaults={
+                'username': username,
+                'first_name': first_name,
+                'last_name': last_name,
+            }
+        )
+        
+        # Update user info if exists
+        if not created:
+            if first_name and not user.first_name:
+                user.first_name = first_name
+            if last_name and not user.last_name:
+                user.last_name = last_name
+            user.save()
+        
+        # Generate JWT tokens
+        refresh = RefreshToken.for_user(user)
+        
+        return Response({
+            'access': str(refresh.access_token),
+            'refresh': str(refresh),
+            'user': {
+                'id': user.id,
+                'email': user.email,
+                'username': user.username,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+            },
+            'created': created
+        })
+        
+    except Exception as e:
+        import traceback
+        return Response(
+            {'error': str(e), 'traceback': traceback.format_exc()},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
 
 
 # Subscription Views

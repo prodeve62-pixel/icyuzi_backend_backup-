@@ -1,6 +1,6 @@
 from django.urls import path
 from .views import (
-    RegisterView, UserProfileView, EmailTokenObtainPairView,
+    RegisterView, UserProfileView, EmailTokenObtainPairView, google_login,
     get_subscription_status, request_subscription, get_my_subscriptions,
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_admin_stats, get_all_vendors,
@@ -11,6 +11,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 urlpatterns = [
     path('register/', RegisterView.as_view(), name='register'),
     path('login/', EmailTokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('google-login/', google_login, name='google_login'),
     path('profile/', UserProfileView.as_view(), name='user_profile'),
     path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     
