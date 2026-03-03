@@ -3,7 +3,7 @@ from .views import (
     RegisterView, UserProfileView, EmailTokenObtainPairView, google_login,
     get_subscription_status, request_subscription, get_my_subscriptions,
     approve_subscription, reject_subscription,
-    get_all_subscriptions, get_admin_stats, get_all_vendors,
+    get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, manage_vendor
 )
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -25,6 +25,7 @@ urlpatterns = [
     # Admin endpoints
     path('admin/subscriptions/', get_all_subscriptions, name='admin_subscriptions'),
     path('admin/stats/', get_admin_stats, name='admin_stats'),
+    path('admin/users/', get_all_users, name='admin_users'),
     path('admin/vendors/', get_all_vendors, name='admin_vendors'),
     path('admin/vendors/<int:vendor_id>/approve/', approve_vendor, name='approve_vendor'),
     path('admin/vendors/<int:vendor_id>/', manage_vendor, name='manage_vendor'),

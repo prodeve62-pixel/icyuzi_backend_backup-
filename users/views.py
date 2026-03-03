@@ -402,14 +402,58 @@ def get_admin_stats(request):
     pending_subscriptions = VendorSubscription.objects.filter(status='PENDING').count()
     total_products = Product.objects.count()
     total_orders = Order.objects.count() if hasattr(Order, 'objects') else 0
+    total_users = User.objects.count()
 
     return Response({
         'total_vendors': total_vendors,
         'active_subscriptions': active_subscriptions,
         'pending_subscriptions': pending_subscriptions,
         'total_products': total_products,
-        'total_orders': total_orders
+        'total_orders': total_orders,
+        'total_users': total_users
     })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_all_users(request):
+    """Admin only: Get all users"""
+    if not request.user.is_superuser:
+        return Response(
+            {'error': 'Admin access required'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+    
+    try:
+        users = User.objects.all().order_by('-date_joined')
+        user_list = []
+        for u in users:
+            # Determine role
+            role = 'CUSTOMER'
+            if u.is_superuser:
+                role = 'ADMIN'
+            elif hasattr(u, 'vendor_profile'):
+                role = 'VENDOR'
+            
+            user_list.append({
+                'id': u.id,
+                'username': u.username,
+                'email': u.email,
+                'first_name': u.first_name,
+                'last_name': u.last_name,
+                'role': role,
+                'is_active': u.is_active,
+                'is_verified': getattr(u, 'is_verified', True),
+                'date_joined': u.date_joined.isoformat() if u.date_joined else None,
+            })
+        return Response(user_list)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return Response(
+            {'error': str(e)},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
 
 
 @api_view(['GET'])
