@@ -390,28 +390,45 @@ def get_admin_stats(request):
             status=status.HTTP_403_FORBIDDEN
         )
 
-    from django.db.models import Count, Q
-    from products.models import Product
-    from orders.models import Order
+    try:
+        from products.models import Product
+        from orders.models import Order
 
-    total_vendors = VendorProfile.objects.count()
-    active_subscriptions = VendorSubscription.objects.filter(
-        status='APPROVED',
-        is_active=True
-    ).count()
-    pending_subscriptions = VendorSubscription.objects.filter(status='PENDING').count()
-    total_products = Product.objects.count()
-    total_orders = Order.objects.count() if hasattr(Order, 'objects') else 0
-    total_users = User.objects.count()
+        total_vendors = VendorProfile.objects.count()
+        active_subscriptions = VendorSubscription.objects.filter(
+            status='APPROVED',
+            is_active=True
+        ).count()
+        pending_subscriptions = VendorSubscription.objects.filter(status='PENDING').count()
+        total_products = Product.objects.count()
+        
+        try:
+            total_orders = Order.objects.count()
+        except Exception:
+            total_orders = 0
+            
+        total_users = User.objects.count()
 
-    return Response({
-        'total_vendors': total_vendors,
-        'active_subscriptions': active_subscriptions,
-        'pending_subscriptions': pending_subscriptions,
-        'total_products': total_products,
-        'total_orders': total_orders,
-        'total_users': total_users
-    })
+        return Response({
+            'total_vendors': total_vendors,
+            'active_subscriptions': active_subscriptions,
+            'pending_subscriptions': pending_subscriptions,
+            'total_products': total_products,
+            'total_orders': total_orders,
+            'total_users': total_users
+        })
+    except Exception as e:
+        import traceback
+        return Response({
+            'error': str(e),
+            'traceback': traceback.format_exc(),
+            'total_vendors': 0,
+            'active_subscriptions': 0,
+            'pending_subscriptions': 0,
+            'total_products': 0,
+            'total_orders': 0,
+            'total_users': 0
+        })
 
 
 @api_view(['GET'])
