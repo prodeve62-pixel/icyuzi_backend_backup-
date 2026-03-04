@@ -30,16 +30,17 @@ class OrderViewSet(viewsets.ModelViewSet):
             # Unauthenticated users can only see their own guest orders (if they have a reference)
             return Order.objects.none()
         
-        if user.role == 'ADMIN':
-            return Order.objects.all()
+        # Admin users (superuser or role=ADMIN) can see all orders
+        if user.is_superuser or user.role == 'ADMIN':
+            return Order.objects.all().order_by('-created_at')
         elif user.role == 'VENDOR':
             # Vendors see orders containing their products
             return Order.objects.filter(
                 order_items__product__vendor=user
-            ).distinct()
+            ).distinct().order_by('-created_at')
         else:
             # Customers see their own orders
-            return Order.objects.filter(customer=user)
+            return Order.objects.filter(customer=user).order_by('-created_at')
 
     def perform_create(self, serializer):
         serializer.save()
