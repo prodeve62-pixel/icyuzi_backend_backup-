@@ -384,6 +384,9 @@ def get_all_subscriptions(request):
 @permission_classes([IsAuthenticated])
 def get_admin_stats(request):
     """Admin only: Get platform statistics"""
+    import logging
+    logger = logging.getLogger(__name__)
+    
     if not request.user.is_superuser:
         return Response(
             {'error': 'Admin access required'},
@@ -395,28 +398,39 @@ def get_admin_stats(request):
         from orders.models import Order
 
         total_vendors = VendorProfile.objects.count()
+        logger.info(f"Total vendors: {total_vendors}")
+        
         active_subscriptions = VendorSubscription.objects.filter(
             status='APPROVED',
             is_active=True
         ).count()
+        logger.info(f"Active subscriptions: {active_subscriptions}")
+        
         pending_subscriptions = VendorSubscription.objects.filter(status='PENDING').count()
+        logger.info(f"Pending subscriptions: {pending_subscriptions}")
+        
         total_products = Product.objects.count()
+        logger.info(f"Total products: {total_products}")
         
         try:
             total_orders = Order.objects.count()
         except Exception:
             total_orders = 0
+        logger.info(f"Total orders: {total_orders}")
             
         total_users = User.objects.count()
+        logger.info(f"Total users: {total_users}")
 
-        return Response({
+        stats = {
             'total_vendors': total_vendors,
             'active_subscriptions': active_subscriptions,
             'pending_subscriptions': pending_subscriptions,
             'total_products': total_products,
             'total_orders': total_orders,
             'total_users': total_users
-        })
+        }
+        logger.info(f"Returning stats: {stats}")
+        return Response(stats)
     except Exception as e:
         import traceback
         return Response({
