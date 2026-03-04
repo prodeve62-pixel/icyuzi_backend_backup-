@@ -34,6 +34,11 @@ class ProductSerializer(serializers.ModelSerializer):
         write_only=True,
         required=False
     )
+    delete_images = serializers.ListField(
+        child=serializers.IntegerField(),
+        write_only=True,
+        required=False
+    )
 
     class Meta:
         model = Product
@@ -41,7 +46,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'id', 'vendor', 'vendor_id', 'vendor_phone', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_whatsapp_number', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
-            'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images'
+            'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images', 'delete_images'
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
@@ -115,11 +120,19 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         uploaded_images = validated_data.pop('uploaded_images', [])
+        delete_image_ids = validated_data.pop('delete_images', [])
         user = self.context['request'].user
         
         # Ensure user is the vendor or admin
         if instance.vendor != user and user.role != 'ADMIN':
             raise serializers.ValidationError({'detail': 'You can only edit your own products'})
+        
+        # Delete images that were marked for removal
+        if delete_image_ids:
+            ProductImage.objects.filter(
+                id__in=delete_image_ids,
+                product=instance
+            ).delete()
         
         # Update basic fields
         for attr, value in validated_data.items():
