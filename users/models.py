@@ -22,6 +22,7 @@ class VendorProfile(models.Model):
     profile_image = models.ImageField(upload_to='vendors/profiles/', blank=True, null=True)
     cover_image = models.ImageField(upload_to='vendors/covers/', blank=True, null=True)
     payment_phone = models.CharField(max_length=15)
+    payment_name = models.CharField(max_length=100, blank=True, null=True)  # Name on MoMo account
     whatsapp_number = models.CharField(max_length=15, blank=True, null=True)  # For direct customer contact
     address = models.TextField()
     tin_number = models.CharField(max_length=20, blank=True, null=True)
