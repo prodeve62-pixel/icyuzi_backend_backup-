@@ -4,7 +4,9 @@ from .views import (
     get_subscription_status, request_subscription, get_my_subscriptions,
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
-    approve_vendor, manage_vendor
+    approve_vendor, manage_vendor,
+    # Password reset views
+    request_password_reset, verify_reset_code, reset_password,
 )
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -14,6 +16,11 @@ urlpatterns = [
     path('google-login/', google_login, name='google_login'),
     path('profile/', UserProfileView.as_view(), name='user_profile'),
     path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    
+    # Password Reset endpoints
+    path('request-password-reset/', request_password_reset, name='request_password_reset'),
+    path('verify-reset-code/', verify_reset_code, name='verify_reset_code'),
+    path('reset-password/', reset_password, name='reset_password'),
     
     # Subscription endpoints
     path('subscription/status/', get_subscription_status, name='subscription_status'),

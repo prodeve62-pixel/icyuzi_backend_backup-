@@ -232,3 +232,15 @@ JAZZMIN_SETTINGS = {
     "copyright": "Icyuzi Ltd",
 }
 
+# Cache Configuration (for password reset tokens)
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'unique-snowflake',
+        'TIMEOUT': 900,  # 15 minutes default
+        'OPTIONS': {
+            'MAX_ENTRIES': 1000
+        }
+    }
+}
+

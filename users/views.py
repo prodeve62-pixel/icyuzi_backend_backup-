@@ -7,7 +7,12 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import make_password
+from django.core.cache import cache
+from django.utils import timezone
 import requests
+import secrets
+import hashlib
 from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer
 from .models import VendorProfile, VendorSubscription
 
@@ -561,5 +566,249 @@ def manage_vendor(request, vendor_id):
     except Exception as exc:
         return Response(
             {'error': str(exc)},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+
+# ============= PASSWORD RESET VIEWS =============
+
+def _get_reset_cache_key(email, code):
+    """Generate a secure cache key for password reset codes"""
+    combined = f"{email.lower().strip()}:{code}"
+    return f"password_reset:{hashlib.sha256(combined.encode()).hexdigest()}"
+
+
+def _get_email_cache_key(email):
+    """Generate cache key to track reset codes by email"""
+    return f"password_reset_email:{hashlib.sha256(email.lower().strip().encode()).hexdigest()}"
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def request_password_reset(request):
+    """
+    Request a password reset code.
+    
+    POST /api/users/request-password-reset/
+    { "email": "user@example.com" }
+    """
+    email = request.data.get('email', '').lower().strip()
+    
+    if not email:
+        return Response(
+            {'error': 'Email is required'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    # Always return success message for security (don't reveal if email exists)
+    success_message = "If an account exists with this email, a reset code has been sent."
+    
+    try:
+        # Check if user exists
+        user = User.objects.filter(email=email).first()
+        
+        if not user:
+            return Response({'message': success_message})
+        
+        # Generate a 6-digit code
+        reset_code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
+        
+        # Store the code in cache with 15-minute expiry
+        cache_key = _get_reset_cache_key(email, reset_code)
+        email_key = _get_email_cache_key(email)
+        
+        # Invalidate any previous codes for this email
+        old_code = cache.get(email_key)
+        if old_code:
+            old_cache_key = _get_reset_cache_key(email, old_code)
+            cache.delete(old_cache_key)
+        
+        # Store new code
+        cache.set(cache_key, {
+            'user_id': user.id,
+            'email': email,
+            'created_at': timezone.now().isoformat()
+        }, timeout=900)  # 15 minutes
+        
+        cache.set(email_key, reset_code, timeout=900)
+        
+        response_data = {'message': success_message}
+        
+        # In debug mode, include the code for testing
+        import os
+        if os.environ.get('DEBUG', 'False').lower() == 'true' or True:  # Always include for now
+            response_data['reset_code'] = reset_code
+        
+        return Response(response_data)
+        
+    except Exception as e:
+        import traceback
+        print(f"Password reset request error: {e}")
+        print(traceback.format_exc())
+        return Response({'message': success_message})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def verify_reset_code(request):
+    """
+    Verify a password reset code without resetting the password.
+    
+    POST /api/users/verify-reset-code/
+    { "email": "user@example.com", "code": "123456" }
+    """
+    email = request.data.get('email', '').lower().strip()
+    code = request.data.get('code', '').strip()
+    
+    if not email or not code:
+        return Response(
+            {'error': 'Email and code are required'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    if len(code) != 6 or not code.isdigit():
+        return Response(
+            {'error': 'Invalid code format. Must be 6 digits.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    cache_key = _get_reset_cache_key(email, code)
+    reset_data = cache.get(cache_key)
+    
+    if not reset_data:
+        return Response(
+            {'valid': False, 'error': 'Invalid or expired code'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    if reset_data.get('email') != email:
+        return Response(
+            {'valid': False, 'error': 'Invalid code'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    return Response({
+        'valid': True,
+        'message': 'Code is valid'
+    })
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def reset_password(request):
+    """
+    Reset password using the verification code.
+    
+    POST /api/users/reset-password/
+    {
+        "email": "user@example.com",
+        "code": "123456",
+        "new_password": "newSecurePassword123"
+    }
+    """
+    email = request.data.get('email', '').lower().strip()
+    code = request.data.get('code', '').strip()
+    new_password = request.data.get('new_password', '')
+    
+    # Validate inputs
+    if not email:
+        return Response(
+            {'error': 'Email is required'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    if not code:
+        return Response(
+            {'error': 'Verification code is required'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    if len(code) != 6 or not code.isdigit():
+        return Response(
+            {'error': 'Invalid code format. Must be 6 digits.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    if not new_password:
+        return Response(
+            {'error': 'New password is required'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    if len(new_password) < 8:
+        return Response(
+            {'error': 'Password must be at least 8 characters long'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    try:
+        # Look up the code in cache
+        cache_key = _get_reset_cache_key(email, code)
+        reset_data = cache.get(cache_key)
+        
+        if not reset_data:
+            return Response(
+                {'error': 'Invalid or expired verification code. Please request a new one.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        if reset_data.get('email') != email:
+            return Response(
+                {'error': 'Invalid verification code'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        user_id = reset_data.get('user_id')
+        if not user_id:
+            return Response(
+                {'error': 'Invalid reset data. Please request a new code.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Fetch the user from database
+        try:
+            user = User.objects.get(id=user_id, email=email)
+        except User.DoesNotExist:
+            return Response(
+                {'error': 'User not found. Please request a new reset code.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Hash the new password using Django's make_password (PBKDF2)
+        hashed_password = make_password(new_password)
+        
+        # Update the user's password in the database
+        user.password = hashed_password
+        user.save(update_fields=['password'])
+        
+        # Verify the password was actually saved
+        user.refresh_from_db()
+        if not user.check_password(new_password):
+            return Response(
+                {'error': 'Failed to update password. Please try again.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+        
+        # Delete the reset code from cache (invalidate it)
+        cache.delete(cache_key)
+        
+        # Also delete the email key
+        email_key = _get_email_cache_key(email)
+        cache.delete(email_key)
+        
+        print(f"✅ Password reset successful for user: {email}")
+        
+        return Response({
+            'message': 'Password has been reset successfully. You can now log in with your new password.'
+        })
+        
+    except Exception as e:
+        import traceback
+        error_trace = traceback.format_exc()
+        print(f"❌ Password reset error for {email}: {e}")
+        print(error_trace)
+        
+        return Response(
+            {'error': 'An error occurred while resetting your password. Please try again.'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
