@@ -104,8 +104,11 @@ class VendorProfile(models.Model):
 class VendorSubscription(models.Model):
     """
     Vendor subscription model for Ifatabuguzi system
-    Price: 5,000 RWF/month
-    Payment: MTN MoMo Pay - 1883967 (Diane)
+    Packages:
+      - VIP Basic: 3,000 RWF/month
+      - VIP Standard: 5,000 RWF/month
+      - VIP Premium: 10,000 RWF/month
+    Payment: MTN MoMo Pay - 641647 (Elie)
     """
     STATUS_CHOICES = (
         ('PENDING', 'Pending'),
