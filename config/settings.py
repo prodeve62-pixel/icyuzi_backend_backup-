@@ -52,8 +52,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -177,12 +177,15 @@ if not DEBUG:
 AUTH_USER_MODEL = 'users.User'
 
 # CORS Settings
-CORS_ALLOW_ALL_ORIGINS = True  # For development
 CORS_ALLOWED_ORIGINS = [
-    "https://icyuzi-backend-production.up.railway.app",  # Your Vercel Domain
+    "https://www.icyuzi.rw",
+    "https://icyuzi.rw",
+    "https://icyuzi-backend-production.up.railway.app",
     "https://icyuzi-frontend.vercel.app",
-    "http://localhost:3000",  # For local testing
+    "http://localhost:3000",
+    "http://localhost:5173",
 ]
+CORS_ALLOW_CREDENTIALS = True
 
 # If you want to allow ALL (for testing only), use this:
 # CORS_ALLOW_ALL_ORIGINS = True
@@ -219,7 +222,10 @@ AUTHENTICATION_BACKENDS = [
 
 # CSRF Settings
 CSRF_TRUSTED_ORIGINS = [
+    "https://www.icyuzi.rw",
+    "https://icyuzi.rw",
     "http://localhost:3000",
+    "http://localhost:5173",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
 ]
