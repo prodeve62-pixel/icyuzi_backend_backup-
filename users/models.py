@@ -21,9 +21,10 @@ class VendorProfile(models.Model):
     shop_name = models.CharField(max_length=100)  # English only per requirements
     profile_image = models.ImageField(upload_to='vendors/profiles/', blank=True, null=True)
     cover_image = models.ImageField(upload_to='vendors/covers/', blank=True, null=True)
-    payment_phone = models.CharField(max_length=15)
+    phone_number = models.CharField(max_length=15, blank=True, null=True)  # Standard phone for calls
+    payment_phone = models.CharField(max_length=15)  # MoMo payment number
     payment_name = models.CharField(max_length=100, blank=True, null=True)  # Name on MoMo account
-    whatsapp_number = models.CharField(max_length=15, blank=True, null=True)  # For direct customer contact
+    whatsapp_number = models.CharField(max_length=15, blank=True, null=True)  # WhatsApp number for chat
     address = models.TextField()
     tin_number = models.CharField(max_length=20, blank=True, null=True)
     description_en = models.TextField(blank=True, default='')

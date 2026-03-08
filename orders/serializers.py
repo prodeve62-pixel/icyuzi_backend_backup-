@@ -10,17 +10,19 @@ class OrderItemSerializer(serializers.ModelSerializer):
     product_image = serializers.SerializerMethodField()
     vendor_shop_name = serializers.SerializerMethodField()
     vendor_payment_phone = serializers.SerializerMethodField()
+    vendor_payment_name = serializers.SerializerMethodField()
     product_id = serializers.IntegerField(write_only=True)
 
     class Meta:
         model = OrderItem
         fields = [
             'id', 'product_id', 'product_name', 'product_name_en', 'product_name_rw',
-            'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'quantity', 'price'
+            'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name',
+            'quantity', 'price'
         ]
         read_only_fields = [
             'price', 'product_name', 'product_name_en', 'product_name_rw',
-            'product_image', 'vendor_shop_name', 'vendor_payment_phone'
+            'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name'
         ]
 
     def get_product_name(self, obj):
@@ -125,25 +127,37 @@ class OrderItemSerializer(serializers.ModelSerializer):
             return 'Unknown Vendor'
 
     def get_vendor_payment_phone(self, obj):
-        """Get vendor payment phone"""
+        """Get vendor MoMo payment phone"""
         try:
             if not obj or not hasattr(obj, 'product') or obj.product is None:
                 return ''
-            
             product = obj.product
             vendor = getattr(product, 'vendor', None)
-            
             if not vendor:
                 return ''
-            
             vendor_profile = getattr(vendor, 'vendor_profile', None)
             if vendor_profile:
-                payment_phone = getattr(vendor_profile, 'payment_phone', None)
-                return payment_phone or ''
-            
+                return getattr(vendor_profile, 'payment_phone', None) or ''
             return ''
         except Exception as e:
             print(f"Error getting vendor payment phone: {e}")
+            return ''
+
+    def get_vendor_payment_name(self, obj):
+        """Get vendor MoMo account name"""
+        try:
+            if not obj or not hasattr(obj, 'product') or obj.product is None:
+                return ''
+            product = obj.product
+            vendor = getattr(product, 'vendor', None)
+            if not vendor:
+                return ''
+            vendor_profile = getattr(vendor, 'vendor_profile', None)
+            if vendor_profile:
+                return getattr(vendor_profile, 'payment_name', None) or ''
+            return ''
+        except Exception as e:
+            print(f"Error getting vendor payment name: {e}")
             return ''
 
 class GuestCustomerSerializer(serializers.Serializer):

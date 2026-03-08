@@ -94,7 +94,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         model = VendorProfile
         fields = [
             'id', 'user_id', 'username', 'email', 'owner_name',
-            'shop_name', 'profile_image', 'cover_image', 'payment_phone', 'payment_name', 'whatsapp_number',
+            'shop_name', 'profile_image', 'cover_image',
+            'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'subscription_expiry',
             'category', 'category_name_en', 'category_name_rw',
