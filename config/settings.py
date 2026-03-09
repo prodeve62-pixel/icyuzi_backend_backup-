@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 
 from pathlib import Path
 from datetime import timedelta
+import os
 import dj_database_url
 import pymysql
 pymysql.install_as_MySQLdb()
@@ -50,6 +51,8 @@ INSTALLED_APPS = [
     'locations',
     'cart',
     'delivery',
+    'cloudinary',
+    'cloudinary_storage',
 ]
 
 MIDDLEWARE = [
@@ -139,15 +142,18 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Cloudinary for persistent media storage (set CLOUDINARY_URL env var on Railway)
+CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL')
+if CLOUDINARY_URL:
+    DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+
 # Configure storage backends
 if not DEBUG:
     # Production: Use WhiteNoise for static files
     STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
-    # Serve media files through WhiteNoise
     WHITENOISE_AUTOREFRESH = False
     WHITENOISE_USE_FINDERS = False
 else:
-    # Development: Standard storage
     WHITENOISE_AUTOREFRESH = True
 
 # ============================================================================
