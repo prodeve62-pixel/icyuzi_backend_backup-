@@ -1,0 +1,10 @@
+[build]
+builder = "nixpacks"
+
+[deploy]
+releaseCommand = "python manage.py migrate --noinput"
+startCommand = "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT"
+healthcheckPath = "/admin/login/"
+healthcheckTimeout = 300
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 10

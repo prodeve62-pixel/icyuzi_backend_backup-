@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 from pathlib import Path
 from datetime import timedelta
 import dj_database_url
+import pymysql
+pymysql.install_as_MySQLdb()
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -177,15 +179,13 @@ if not DEBUG:
 AUTH_USER_MODEL = 'users.User'
 
 # CORS Settings
-CORS_ALLOW_ALL_ORIGINS = True  # For development
 CORS_ALLOWED_ORIGINS = [
-    "https://icyuzi-backend-production.up.railway.app",  # Your Vercel Domain
+    "https://www.icyuzi.rw",
+    "https://icyuzi.rw",
     "https://icyuzi-frontend.vercel.app",
-    "http://localhost:3000",  # For local testing
+    "https://icyuzi-backend-production.up.railway.app",
+    "http://localhost:3000",
 ]
-
-# If you want to allow ALL (for testing only), use this:
-# CORS_ALLOW_ALL_ORIGINS = True
 # Languages
 LANGUAGES = [
     ('en', 'English'),
@@ -219,9 +219,11 @@ AUTHENTICATION_BACKENDS = [
 
 # CSRF Settings
 CSRF_TRUSTED_ORIGINS = [
-    "http://localhost:3000",
+    "https://www.icyuzi.rw",
+    "https://icyuzi.rw",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
+    "http://localhost:3000",
 ]
 
 # Jazzmin Settings
