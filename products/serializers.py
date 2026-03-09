@@ -24,6 +24,8 @@ class ProductSerializer(serializers.ModelSerializer):
     vendor_shop_name = serializers.SerializerMethodField()
     vendor_phone_number = serializers.SerializerMethodField()
     vendor_whatsapp_number = serializers.SerializerMethodField()
+    vendor_payment_phone = serializers.SerializerMethodField()
+    vendor_payment_name = serializers.SerializerMethodField()
     vendor_profile = VendorProfileSerializer(source='vendor.vendor_profile', read_only=True)
     category_slug = serializers.CharField(source='category.slug', read_only=True)
     category_name_en = serializers.CharField(source='category.name_en', read_only=True)
@@ -44,7 +46,8 @@ class ProductSerializer(serializers.ModelSerializer):
         model = Product
         fields = [
             'id', 'vendor', 'vendor_id', 'vendor_phone', 'vendor_shop_name',
-            'vendor_phone_number', 'vendor_whatsapp_number', 'vendor_profile',
+            'vendor_phone_number', 'vendor_whatsapp_number',
+            'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images', 'delete_images'
@@ -91,6 +94,18 @@ class ProductSerializer(serializers.ModelSerializer):
     def get_vendor_whatsapp_number(self, obj):
         try:
             return getattr(obj.vendor.vendor_profile, 'whatsapp_number', None)
+        except Exception:
+            return None
+
+    def get_vendor_payment_phone(self, obj):
+        try:
+            return getattr(obj.vendor.vendor_profile, 'payment_phone', None)
+        except Exception:
+            return None
+
+    def get_vendor_payment_name(self, obj):
+        try:
+            return getattr(obj.vendor.vendor_profile, 'payment_name', None)
         except Exception:
             return None
 
