@@ -1,19 +1,20 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
-from django.db.models import Q
+from django.db.models import Q, Sum, Count
 from .models import Order, OrderItem, OrderMessage
 from .serializers import OrderSerializer, OrderMessageSerializer
+from .emails import send_new_order_vendor_email, send_order_confirmed_customer_email
+
 
 class AllowAnyUnauthenticatedCreatePermission(permissions.BasePermission):
     """Allow unauthenticated users to create orders (guest checkout), but authenticate for other operations"""
-    
+
     def has_permission(self, request, view):
-        # Allow unauthenticated users to create orders
         if view.action == 'create' and request.method == 'POST':
             return True
-        # Require authentication for other actions
         return request.user and request.user.is_authenticated
+
 
 class OrderViewSet(viewsets.ModelViewSet):
     serializer_class = OrderSerializer
@@ -27,39 +28,153 @@ class OrderViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if not user.is_authenticated:
-            # Unauthenticated users can only see their own guest orders (if they have a reference)
             return Order.objects.none()
-        
-        # Admin users (superuser or role=ADMIN) can see all orders
+
         if user.is_superuser or user.role == 'ADMIN':
-            return Order.objects.all().order_by('-created_at')
+            qs = Order.objects.all()
         elif user.role == 'VENDOR':
-            # Vendors see orders containing their products
-            return Order.objects.filter(
+            qs = Order.objects.filter(
                 order_items__product__vendor=user
-            ).distinct().order_by('-created_at')
+            ).distinct()
         else:
-            # Customers see their own orders
-            return Order.objects.filter(customer=user).order_by('-created_at')
+            qs = Order.objects.filter(customer=user)
+
+        # Optional status filter
+        status_filter = self.request.query_params.get('status')
+        if status_filter:
+            qs = qs.filter(status=status_filter.upper())
+
+        return qs.order_by('-created_at')
 
     def perform_create(self, serializer):
         serializer.save()
-    
+
     def create(self, request, *args, **kwargs):
-        """Create order with proper error handling"""
+        """Create order with proper error handling and vendor email notification."""
         try:
             serializer = self.get_serializer(data=request.data)
             serializer.is_valid(raise_exception=True)
             self.perform_create(serializer)
+            order = serializer.instance
+            # Notify vendors asynchronously (fire-and-forget with fail_silently)
+            try:
+                send_new_order_vendor_email(order)
+            except Exception as e:
+                print(f"[Email] vendor notification error: {e}")
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except Exception as e:
             print(f"Error creating order: {e}")
             import traceback
             traceback.print_exc()
-            return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def partial_update(self, request, *args, **kwargs):
+        """Handle PATCH – send customer email when status changes to CONFIRMED."""
+        order = self.get_object()
+        old_status = order.status
+        response = super().partial_update(request, *args, **kwargs)
+        order.refresh_from_db()
+        if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
+            try:
+                send_order_confirmed_customer_email(order)
+            except Exception as e:
+                print(f"[Email] customer confirmation error: {e}")
+        return response
+
+    def update(self, request, *args, **kwargs):
+        """Handle PUT – send customer email when status changes to CONFIRMED."""
+        order = self.get_object()
+        old_status = order.status
+        response = super().update(request, *args, **kwargs)
+        order.refresh_from_db()
+        if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
+            try:
+                send_order_confirmed_customer_email(order)
+            except Exception as e:
+                print(f"[Email] customer confirmation error: {e}")
+        return response
+
+    # ------------------------------------------------------------------
+    # Vendor dashboard – summary stats
+    # ------------------------------------------------------------------
+
+    @action(detail=False, methods=['get'], url_path='vendor/dashboard',
+            permission_classes=[permissions.IsAuthenticated])
+    def vendor_dashboard(self, request):
+        """
+        GET /api/orders/vendor/dashboard/
+        Returns summary stats for the authenticated vendor (or admin).
+        """
+        user = request.user
+
+        if user.is_superuser or user.role == 'ADMIN':
+            base_qs = Order.objects.all()
+        elif user.role == 'VENDOR':
+            base_qs = Order.objects.filter(
+                order_items__product__vendor=user
+            ).distinct()
+        else:
+            return Response({'detail': 'Vendor or admin access required.'},
+                            status=status.HTTP_403_FORBIDDEN)
+
+        status_counts = base_qs.values('status').annotate(count=Count('id'))
+        counts_by_status = {row['status']: row['count'] for row in status_counts}
+
+        total_revenue = base_qs.filter(
+            status__in=['CONFIRMED', 'SHIPPED', 'DELIVERED']
+        ).aggregate(revenue=Sum('total_amount'))['revenue'] or 0
+
+        recent_orders = base_qs.order_by('-created_at')[:5]
+        recent_serialized = OrderSerializer(
+            recent_orders, many=True, context={'request': request}
+        ).data
+
+        return Response({
+            'total_orders': base_qs.count(),
+            'pending': counts_by_status.get('PENDING', 0),
+            'confirmed': counts_by_status.get('CONFIRMED', 0),
+            'shipped': counts_by_status.get('SHIPPED', 0),
+            'delivered': counts_by_status.get('DELIVERED', 0),
+            'cancelled': counts_by_status.get('CANCELLED', 0),
+            'total_revenue': total_revenue,
+            'recent_orders': recent_serialized,
+        })
+
+    # ------------------------------------------------------------------
+    # Vendor orders page – full list
+    # ------------------------------------------------------------------
+
+    @action(detail=False, methods=['get'], url_path='vendor/orders',
+            permission_classes=[permissions.IsAuthenticated])
+    def vendor_orders(self, request):
+        """
+        GET /api/orders/vendor/orders/
+        Full paginated order list for the authenticated vendor.
+        Supports ?status=PENDING|CONFIRMED|SHIPPED|DELIVERED|CANCELLED
+        """
+        user = request.user
+
+        if user.is_superuser or user.role == 'ADMIN':
+            qs = Order.objects.all()
+        elif user.role == 'VENDOR':
+            qs = Order.objects.filter(
+                order_items__product__vendor=user
+            ).distinct()
+        else:
+            return Response({'detail': 'Vendor or admin access required.'},
+                            status=status.HTTP_403_FORBIDDEN)
+
+        status_filter = request.query_params.get('status')
+        if status_filter:
+            qs = qs.filter(status=status_filter.upper())
+
+        qs = qs.order_by('-created_at')
+        serializer = OrderSerializer(qs, many=True, context={'request': request})
+        return Response(serializer.data)
+
+    # ------------------------------------------------------------------
+    # Guest order lookup
+    # ------------------------------------------------------------------
 
     @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])
     def guest_order(self, request):
@@ -67,9 +182,11 @@ class OrderViewSet(viewsets.ModelViewSet):
         reference_id = request.query_params.get('ref')
         if not reference_id:
             return Response({'detail': 'Reference ID required'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # In a real app, you would use a guest order reference system
         return Response({'detail': 'Order confirmation'}, status=status.HTTP_200_OK)
+
+    # ------------------------------------------------------------------
+    # Messaging
+    # ------------------------------------------------------------------
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def send_message(self, request, pk=None):
@@ -77,37 +194,27 @@ class OrderViewSet(viewsets.ModelViewSet):
         try:
             order = self.get_object()
             message_text = request.data.get('message', '').strip()
-            
             if not message_text:
                 return Response({'detail': 'Message cannot be empty'}, status=status.HTTP_400_BAD_REQUEST)
-            
-            # Create message
             message = OrderMessage.objects.create(
                 order=order,
                 sender=request.user,
                 message=message_text
             )
-            
             serializer = OrderMessageSerializer(message, context={'request': request})
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except Exception as e:
             print(f"Error sending message: {e}")
-            return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
     def messages(self, request, pk=None):
         """Get all messages for an order"""
         try:
             order = self.get_object()
-            messages = OrderMessage.objects.filter(order=order)
-            serializer = OrderMessageSerializer(messages, many=True, context={'request': request})
+            msgs = OrderMessage.objects.filter(order=order)
+            serializer = OrderMessageSerializer(msgs, many=True, context={'request': request})
             return Response(serializer.data)
         except Exception as e:
             print(f"Error retrieving messages: {e}")
-            return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
