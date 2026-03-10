@@ -57,8 +57,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -188,6 +188,15 @@ AUTH_USER_MODEL = 'users.User'
 CORS_ALLOWED_ORIGINS = [
     "https://www.icyuzi.rw",
     "https://icyuzi.rw",
+    "https://icyuzi-backend-production.up.railway.app",
+    "https://icyuzi-frontend.vercel.app",
+    "http://localhost:3000",
+    "http://localhost:5173",
+]
+CORS_ALLOW_CREDENTIALS = True
+
+# If you want to allow ALL (for testing only), use this:
+# CORS_ALLOW_ALL_ORIGINS = True
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
     "http://localhost:3000",
@@ -227,6 +236,8 @@ AUTHENTICATION_BACKENDS = [
 CSRF_TRUSTED_ORIGINS = [
     "https://www.icyuzi.rw",
     "https://icyuzi.rw",
+    "http://localhost:3000",
+    "http://localhost:5173",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
     "http://localhost:3000",
@@ -239,6 +250,27 @@ JAZZMIN_SETTINGS = {
     "welcome_sign": "Welcome to Icyuzi Dashboard",
     "copyright": "Icyuzi Ltd",
 }
+
+# ============================================================================
+# EMAIL CONFIGURATION
+# ============================================================================
+import os
+
+EMAIL_BACKEND = os.environ.get(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.smtp.EmailBackend'
+)
+EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp.gmail.com')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 587))
+EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True') == 'True'
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Icyuzi <noreply@icyuzi.rw>')
+FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://www.icyuzi.rw')
+
+# ============================================================================
+# END EMAIL CONFIGURATION
+# ============================================================================
 
 # Cache Configuration (for password reset tokens)
 CACHES = {
