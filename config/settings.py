@@ -42,7 +42,9 @@ INSTALLED_APPS = [
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
+    'cloudinary_storage',        # must be before django.contrib.staticfiles
     'django.contrib.staticfiles',
+    'cloudinary',
     'rest_framework',
     'corsheaders',
     'users',
@@ -51,8 +53,6 @@ INSTALLED_APPS = [
     'locations',
     'cart',
     'delivery',
-    'cloudinary',
-    'cloudinary_storage',
 ]
 
 MIDDLEWARE = [
@@ -138,19 +138,54 @@ USE_TZ = True
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# Media files
+# Media files (fallback for local dev when Cloudinary is not configured)
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
-# Cloudinary for persistent media storage (set CLOUDINARY_URL env var on Railway)
-CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL')
-if CLOUDINARY_URL:
-    DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+# ---------------------------------------------------------------------------
+# Cloudinary – persistent media storage for Railway deployments
+# Supports two configuration styles:
+#   1. Single URL:  CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
+#   2. Separate vars: CLOUDINARY_CLOUD_NAME + CLOUDINARY_API_KEY + CLOUDINARY_API_SECRET
+# ---------------------------------------------------------------------------
+import cloudinary  # noqa: E402
 
-# Configure storage backends
+_cloudinary_url = os.environ.get('CLOUDINARY_URL', '')
+_cloudinary_cloud = os.environ.get('CLOUDINARY_CLOUD_NAME', '')
+_cloudinary_key = os.environ.get('CLOUDINARY_API_KEY', '')
+_cloudinary_secret = os.environ.get('CLOUDINARY_API_SECRET', '')
+
+_use_cloudinary = bool(_cloudinary_url or (_cloudinary_cloud and _cloudinary_key and _cloudinary_secret))
+
+if _use_cloudinary:
+    if _cloudinary_cloud and not _cloudinary_url:
+        # Separate env vars: configure cloudinary explicitly
+        cloudinary.config(
+            cloud_name=_cloudinary_cloud,
+            api_key=_cloudinary_key,
+            api_secret=_cloudinary_secret,
+            secure=True,
+        )
+    _media_backend = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+else:
+    _media_backend = 'django.core.files.storage.FileSystemStorage'
+
+# Django 4.2+ / 5.x unified STORAGES dict (replaces DEFAULT_FILE_STORAGE
+# and STATICFILES_STORAGE which are deprecated in Django 4.2)
+STORAGES = {
+    'default': {
+        'BACKEND': _media_backend,
+    },
+    'staticfiles': {
+        'BACKEND': (
+            'whitenoise.storage.CompressedManifestStaticFilesStorage'
+            if not DEBUG else
+            'django.contrib.staticfiles.storage.StaticFilesStorage'
+        ),
+    },
+}
+
 if not DEBUG:
-    # Production: Use WhiteNoise for static files
-    STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
     WHITENOISE_AUTOREFRESH = False
     WHITENOISE_USE_FINDERS = False
 else:
