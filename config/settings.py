@@ -197,10 +197,6 @@ CORS_ALLOW_CREDENTIALS = True
 
 # If you want to allow ALL (for testing only), use this:
 # CORS_ALLOW_ALL_ORIGINS = True
-    "https://icyuzi-frontend.vercel.app",
-    "https://icyuzi-backend-production.up.railway.app",
-    "http://localhost:3000",
-]
 # Languages
 LANGUAGES = [
     ('en', 'English'),
