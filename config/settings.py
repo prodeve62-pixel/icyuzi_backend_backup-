@@ -12,7 +12,10 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 
 from pathlib import Path
 from datetime import timedelta
+import os
 import dj_database_url
+import pymysql
+pymysql.install_as_MySQLdb()
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -48,6 +51,8 @@ INSTALLED_APPS = [
     'locations',
     'cart',
     'delivery',
+    'cloudinary',
+    'cloudinary_storage',
 ]
 
 MIDDLEWARE = [
@@ -137,15 +142,18 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Cloudinary for persistent media storage (set CLOUDINARY_URL env var on Railway)
+CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL')
+if CLOUDINARY_URL:
+    DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+
 # Configure storage backends
 if not DEBUG:
     # Production: Use WhiteNoise for static files
     STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
-    # Serve media files through WhiteNoise
     WHITENOISE_AUTOREFRESH = False
     WHITENOISE_USE_FINDERS = False
 else:
-    # Development: Standard storage
     WHITENOISE_AUTOREFRESH = True
 
 # ============================================================================
@@ -189,6 +197,10 @@ CORS_ALLOW_CREDENTIALS = True
 
 # If you want to allow ALL (for testing only), use this:
 # CORS_ALLOW_ALL_ORIGINS = True
+    "https://icyuzi-frontend.vercel.app",
+    "https://icyuzi-backend-production.up.railway.app",
+    "http://localhost:3000",
+]
 # Languages
 LANGUAGES = [
     ('en', 'English'),
@@ -228,6 +240,7 @@ CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
+    "http://localhost:3000",
 ]
 
 # Jazzmin Settings
