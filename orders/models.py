@@ -51,7 +51,8 @@ class OrderItem(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=2) # Price at time of purchase
 
     def __str__(self):
-        return f"{self.quantity} x {self.product.name}"
+        name = getattr(self.product, 'name_en', None) or getattr(self.product, 'name_rw', None) or 'Product'
+        return f"{self.quantity} x {name}"
 class OrderMessage(models.Model):
     """Store messages between vendor and customer about orders"""
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='messages')

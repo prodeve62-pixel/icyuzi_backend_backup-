@@ -1,6 +1,7 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from django.db.models import Q, Sum, Count
 from .models import Order, OrderItem, OrderMessage
 from .serializers import OrderSerializer, OrderMessageSerializer
@@ -24,6 +25,31 @@ class OrderViewSet(viewsets.ModelViewSet):
         context = super().get_serializer_context()
         context['request'] = self.request
         return context
+
+    # ------------------------------------------------------------------
+    # Shared vendor queryset helper (avoids duplicate filtering logic)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _vendor_qs(user):
+        """
+        Return an optimised base queryset scoped to *user* as vendor/admin.
+        Returns None if the user has no vendor/admin access.
+        The queryset includes prefetch_related for efficient serialisation.
+        """
+        if user.is_superuser or user.role == 'ADMIN':
+            qs = Order.objects.all()
+        elif user.role == 'VENDOR':
+            qs = Order.objects.filter(
+                order_items__product__vendor=user
+            ).distinct()
+        else:
+            return None
+
+        return qs.select_related('customer').prefetch_related(
+            'order_items__product__images',
+            'order_items__product__vendor__vendor_profile',
+        )
 
     def get_queryset(self):
         user = self.request.user
@@ -105,15 +131,8 @@ class OrderViewSet(viewsets.ModelViewSet):
         GET /api/orders/vendor/dashboard/
         Returns summary stats for the authenticated vendor (or admin).
         """
-        user = request.user
-
-        if user.is_superuser or user.role == 'ADMIN':
-            base_qs = Order.objects.all()
-        elif user.role == 'VENDOR':
-            base_qs = Order.objects.filter(
-                order_items__product__vendor=user
-            ).distinct()
-        else:
+        base_qs = self._vendor_qs(request.user)
+        if base_qs is None:
             return Response({'detail': 'Vendor or admin access required.'},
                             status=status.HTTP_403_FORBIDDEN)
 
@@ -141,7 +160,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         })
 
     # ------------------------------------------------------------------
-    # Vendor orders page – full list
+    # Vendor orders page – paginated list
     # ------------------------------------------------------------------
 
     @action(detail=False, methods=['get'], url_path='vendor/orders',
@@ -149,18 +168,12 @@ class OrderViewSet(viewsets.ModelViewSet):
     def vendor_orders(self, request):
         """
         GET /api/orders/vendor/orders/
-        Full paginated order list for the authenticated vendor.
+        Paginated order list for the authenticated vendor.
         Supports ?status=PENDING|CONFIRMED|SHIPPED|DELIVERED|CANCELLED
+        Supports ?page=<n> (20 orders per page)
         """
-        user = request.user
-
-        if user.is_superuser or user.role == 'ADMIN':
-            qs = Order.objects.all()
-        elif user.role == 'VENDOR':
-            qs = Order.objects.filter(
-                order_items__product__vendor=user
-            ).distinct()
-        else:
+        qs = self._vendor_qs(request.user)
+        if qs is None:
             return Response({'detail': 'Vendor or admin access required.'},
                             status=status.HTTP_403_FORBIDDEN)
 
@@ -169,6 +182,14 @@ class OrderViewSet(viewsets.ModelViewSet):
             qs = qs.filter(status=status_filter.upper())
 
         qs = qs.order_by('-created_at')
+
+        paginator = PageNumberPagination()
+        paginator.page_size = 20
+        page = paginator.paginate_queryset(qs, request)
+        if page is not None:
+            serializer = OrderSerializer(page, many=True, context={'request': request})
+            return paginator.get_paginated_response(serializer.data)
+
         serializer = OrderSerializer(qs, many=True, context={'request': request})
         return Response(serializer.data)
 
