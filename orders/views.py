@@ -1,3 +1,4 @@
+import threading
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
@@ -6,6 +7,12 @@ from django.db.models import Q, Sum, Count
 from .models import Order, OrderItem, OrderMessage
 from .serializers import OrderSerializer, OrderMessageSerializer
 from .emails import send_new_order_vendor_email, send_order_confirmed_customer_email
+
+
+def _send_email_async(fn, *args):
+    """Fire-and-forget: run email function in a daemon thread."""
+    t = threading.Thread(target=fn, args=args, daemon=True)
+    t.start()
 
 
 class AllowAnyUnauthenticatedCreatePermission(permissions.BasePermission):
@@ -82,11 +89,8 @@ class OrderViewSet(viewsets.ModelViewSet):
             serializer.is_valid(raise_exception=True)
             self.perform_create(serializer)
             order = serializer.instance
-            # Notify vendors asynchronously (fire-and-forget with fail_silently)
-            try:
-                send_new_order_vendor_email(order)
-            except Exception as e:
-                print(f"[Email] vendor notification error: {e}")
+            # Notify vendors in background thread (non-blocking)
+            _send_email_async(send_new_order_vendor_email, order)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except Exception as e:
             print(f"Error creating order: {e}")
@@ -101,10 +105,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         response = super().partial_update(request, *args, **kwargs)
         order.refresh_from_db()
         if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
-            try:
-                send_order_confirmed_customer_email(order)
-            except Exception as e:
-                print(f"[Email] customer confirmation error: {e}")
+            _send_email_async(send_order_confirmed_customer_email, order)
         return response
 
     def update(self, request, *args, **kwargs):
@@ -114,10 +115,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         response = super().update(request, *args, **kwargs)
         order.refresh_from_db()
         if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
-            try:
-                send_order_confirmed_customer_email(order)
-            except Exception as e:
-                print(f"[Email] customer confirmation error: {e}")
+            _send_email_async(send_order_confirmed_customer_email, order)
         return response
 
     # ------------------------------------------------------------------
