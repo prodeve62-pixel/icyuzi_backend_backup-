@@ -1,4 +1,6 @@
 import threading
+import requests
+import os
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
@@ -13,6 +15,123 @@ def _send_email_async(fn, *args):
     """Fire-and-forget: run email function in a daemon thread."""
     t = threading.Thread(target=fn, args=args, daemon=True)
     t.start()
+
+
+def _get_customer_info_for_order(order):
+    """Return (name, email, phone) for authenticated or guest order."""
+    if order.customer:
+        name = order.customer.get_full_name() or order.customer.username or 'Customer'
+        email = order.customer.email or ''
+        phone = getattr(order.customer, 'phone_number', '') or ''
+    else:
+        name = getattr(order, 'guest_name', None) or 'Guest'
+        email = getattr(order, 'guest_email', None) or ''
+        phone = getattr(order, 'guest_phone', None) or ''
+    return name, email, phone
+
+
+def send_order_emails(order):
+    """
+    POST to the frontend /api/email endpoint for:
+      1. Customer order confirmation
+      2. Vendor new-order alert
+    Called right after an order is created.
+    """
+    app_url = os.environ.get('NEXT_PUBLIC_APP_URL', 'https://icyuzi.rw')
+    email_endpoint = f"{app_url}/api/email"
+
+    customer_name, customer_email, customer_phone = _get_customer_info_for_order(order)
+
+    order_data = {
+        "id": order.id,
+        "customer_name": customer_name,
+        "customer_email": customer_email,
+        "customer_phone": customer_phone,
+        "shipping_address": order.shipping_address or '',
+        "payment_method": order.payment_method or '',
+        "total_amount": float(order.total_amount),
+        "shipping_cost": float(order.shipping_cost or 0),
+        "created_at": order.created_at.isoformat(),
+        "order_items": [
+            {
+                "product_name": item.product.name_en if item.product else "Product",
+                "quantity": item.quantity,
+                "price": float(item.price),
+            }
+            for item in order.order_items.select_related('product').all()
+        ],
+    }
+
+    # 1. Customer order confirmation
+    if customer_email:
+        try:
+            requests.post(
+                email_endpoint,
+                json={"type": "order_confirmation", "email": customer_email, "data": {"order": order_data}},
+                timeout=10,
+            )
+        except Exception as e:
+            print(f"[Email] Customer order confirmation failed: {e}")
+
+    # 2. Vendor new-order alert
+    try:
+        first_item = order.order_items.select_related('product__vendor__vendor_profile').first()
+        if first_item and first_item.product and first_item.product.vendor:
+            vendor = first_item.product.vendor
+            vendor_email_addr = vendor.email
+            vendor_profile = getattr(vendor, 'vendor_profile', None)
+            shop_name = getattr(vendor_profile, 'shop_name', '') if vendor_profile else ''
+            if vendor_email_addr:
+                requests.post(
+                    email_endpoint,
+                    json={
+                        "type": "vendor_alert",
+                        "email": vendor_email_addr,
+                        "data": {"order": order_data, "vendor": {"shop_name": shop_name}},
+                    },
+                    timeout=10,
+                )
+    except Exception as e:
+        print(f"[Email] Vendor alert failed: {e}")
+
+
+def send_status_update_email(order, new_status):
+    """
+    POST to the frontend /api/email endpoint when order status changes.
+    Fires for every status transition (not just CONFIRMED).
+    """
+    app_url = os.environ.get('NEXT_PUBLIC_APP_URL', 'https://icyuzi.rw')
+    email_endpoint = f"{app_url}/api/email"
+
+    customer_name, customer_email, _ = _get_customer_info_for_order(order)
+
+    if not customer_email:
+        return
+
+    order_data = {
+        "id": order.id,
+        "customer_name": customer_name,
+        "customer_email": customer_email,
+        "shipping_address": order.shipping_address or '',
+        "total_amount": float(order.total_amount),
+        "order_items": [
+            {
+                "product_name": item.product.name_en if item.product else "Product",
+                "quantity": item.quantity,
+                "price": float(item.price),
+            }
+            for item in order.order_items.select_related('product').all()
+        ],
+    }
+
+    try:
+        requests.post(
+            email_endpoint,
+            json={"type": "status_update", "email": customer_email, "data": {"order": order_data, "newStatus": new_status}},
+            timeout=10,
+        )
+    except Exception as e:
+        print(f"[Email] Status update email failed: {e}")
 
 
 class AllowAnyUnauthenticatedCreatePermission(permissions.BasePermission):
@@ -89,8 +208,10 @@ class OrderViewSet(viewsets.ModelViewSet):
             serializer.is_valid(raise_exception=True)
             self.perform_create(serializer)
             order = serializer.instance
-            # Notify vendors in background thread (non-blocking)
+            # Django send_mail fallback (vendor notification)
             _send_email_async(send_new_order_vendor_email, order)
+            # Frontend /api/email calls: customer confirmation + vendor alert
+            _send_email_async(send_order_emails, order)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except Exception as e:
             print(f"Error creating order: {e}")
@@ -99,23 +220,31 @@ class OrderViewSet(viewsets.ModelViewSet):
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     def partial_update(self, request, *args, **kwargs):
-        """Handle PATCH – send customer email when status changes to CONFIRMED."""
+        """Handle PATCH – send customer email on any status change."""
         order = self.get_object()
         old_status = order.status
         response = super().partial_update(request, *args, **kwargs)
         order.refresh_from_db()
-        if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
-            _send_email_async(send_order_confirmed_customer_email, order)
+        if order.status != old_status:
+            # Django send_mail fallback (CONFIRMED only)
+            if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
+                _send_email_async(send_order_confirmed_customer_email, order)
+            # Frontend /api/email for any status change
+            _send_email_async(send_status_update_email, order, order.status)
         return response
 
     def update(self, request, *args, **kwargs):
-        """Handle PUT – send customer email when status changes to CONFIRMED."""
+        """Handle PUT – send customer email on any status change."""
         order = self.get_object()
         old_status = order.status
         response = super().update(request, *args, **kwargs)
         order.refresh_from_db()
-        if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
-            _send_email_async(send_order_confirmed_customer_email, order)
+        if order.status != old_status:
+            # Django send_mail fallback (CONFIRMED only)
+            if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
+                _send_email_async(send_order_confirmed_customer_email, order)
+            # Frontend /api/email for any status change
+            _send_email_async(send_status_update_email, order, order.status)
         return response
 
     # ------------------------------------------------------------------
