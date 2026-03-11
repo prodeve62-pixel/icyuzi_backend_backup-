@@ -20,6 +20,7 @@ class ProductImageSerializer(serializers.ModelSerializer):
 class ProductSerializer(serializers.ModelSerializer):
     vendor = serializers.StringRelatedField(read_only=True)
     vendor_id = serializers.IntegerField(source='vendor.id', read_only=True)
+    vendor_email = serializers.EmailField(source='vendor.email', read_only=True)
     vendor_phone = serializers.CharField(source='vendor.phone_number', read_only=True)
     vendor_shop_name = serializers.SerializerMethodField()
     vendor_phone_number = serializers.SerializerMethodField()
@@ -45,7 +46,7 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = [
-            'id', 'vendor', 'vendor_id', 'vendor_phone', 'vendor_shop_name',
+            'id', 'vendor', 'vendor_id', 'vendor_email', 'vendor_phone', 'vendor_shop_name',
             'vendor_phone_number', 'vendor_whatsapp_number',
             'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
