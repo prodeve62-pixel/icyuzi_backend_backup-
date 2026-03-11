@@ -16,3 +16,4 @@ tzdata==2025.3
 whitenoise==6.6.0
 cloudinary==1.42.1
 django-cloudinary-storage==0.3.0
+google-auth==2.29.0
