@@ -12,16 +12,18 @@ class OrderItemSerializer(serializers.ModelSerializer):
     vendor_payment_phone = serializers.SerializerMethodField()
     vendor_payment_name = serializers.SerializerMethodField()
     product_id = serializers.IntegerField(write_only=True)
+    product = serializers.PrimaryKeyRelatedField(read_only=True)
+    unit_price = serializers.DecimalField(source='price', max_digits=10, decimal_places=2, read_only=True)
 
     class Meta:
         model = OrderItem
         fields = [
-            'id', 'product_id', 'product_name', 'product_name_en', 'product_name_rw',
+            'id', 'product', 'product_id', 'product_name', 'product_name_en', 'product_name_rw',
             'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name',
-            'quantity', 'price'
+            'quantity', 'price', 'unit_price'
         ]
         read_only_fields = [
-            'price', 'product_name', 'product_name_en', 'product_name_rw',
+            'price', 'unit_price', 'product', 'product_name', 'product_name_en', 'product_name_rw',
             'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name'
         ]
 
@@ -167,8 +169,8 @@ class GuestCustomerSerializer(serializers.Serializer):
     phone = serializers.CharField(max_length=15, required=False, allow_blank=True)
 
 class OrderSerializer(serializers.ModelSerializer):
-    order_items = OrderItemSerializer(many=True, read_only=True)
-    items = OrderItemSerializer(many=True, write_only=True)
+    items = OrderItemSerializer(source='order_items', many=True, read_only=True)
+    items_write = OrderItemSerializer(many=True, write_only=True)
     customer_name = serializers.SerializerMethodField()
     customer_email = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
@@ -183,12 +185,12 @@ class OrderSerializer(serializers.ModelSerializer):
             'status', 'total_amount', 'shipping_cost', 'shipping_address',
             'payment_method', 'payment_method_display', 'payment_status',
             'payment_status_display', 'payment_phone', 'payment_reference',
-            'created_at', 'updated_at', 'order_items',
-            'items', 'guest_customer'
+            'created_at', 'updated_at', 'items',
+            'items_write', 'guest_customer'
         ]
         read_only_fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
-            'total_amount', 'created_at', 'updated_at', 'order_items'
+            'total_amount', 'created_at', 'updated_at', 'items'
         ]
 
     def get_payment_method_display(self, obj):
@@ -315,7 +317,7 @@ class OrderSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         """Create order with items"""
         try:
-            items_data = validated_data.pop('items', [])
+            items_data = validated_data.pop('items_write', [])
             guest_data = validated_data.pop('guest_customer', None)
             request = self.context.get('request')
 
