@@ -280,7 +280,7 @@ SIMPLE_JWT = {
 # Google OAuth
 GOOGLE_CLIENT_ID = os.environ.get(
     'GOOGLE_CLIENT_ID',
-    '1098363568489-oc85c6ihqhulpn31bq3jnhfi4v2e4cqp.apps.googleusercontent.com',
+    '722820596359-8te5i63alf9ho4p79vn6gvm2gvi1a8t6.apps.googleusercontent.com',
 )
 
 AUTHENTICATION_BACKENDS = [
