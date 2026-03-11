@@ -2,6 +2,7 @@ import threading
 import requests
 import os
 from rest_framework import viewsets, permissions, status
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
@@ -222,6 +223,12 @@ class OrderViewSet(viewsets.ModelViewSet):
     def partial_update(self, request, *args, **kwargs):
         """Handle PATCH – send customer email on any status change."""
         order = self.get_object()
+        new_status = request.data.get('status')
+        if new_status == 'CANCELLED':
+            if order.customer != request.user:
+                raise PermissionDenied("Only the order owner can cancel.")
+            if order.status != 'PENDING':
+                raise ValidationError("Only PENDING orders can be cancelled.")
         old_status = order.status
         response = super().partial_update(request, *args, **kwargs)
         order.refresh_from_db()
