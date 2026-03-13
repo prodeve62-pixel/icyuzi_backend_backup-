@@ -113,18 +113,21 @@ class ProductSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         uploaded_images = validated_data.pop('uploaded_images', [])
         user = self.context['request'].user
-        
-        # Ensure user is a vendor
+
+        # Ensure user is a vendor or admin
         if not user.is_authenticated or user.role not in ['VENDOR', 'ADMIN']:
             raise serializers.ValidationError({'detail': 'Only vendors can create products'})
-        
+
         # Ensure category is provided
         category = validated_data.get('category')
         if not category:
             raise serializers.ValidationError({'category': 'Category is required'})
-        
+
+        # Admin can pass a vendor override via perform_create; default to requesting user
+        vendor = validated_data.pop('vendor', user)
+
         try:
-            product = Product.objects.create(vendor=user, **validated_data)
+            product = Product.objects.create(vendor=vendor, **validated_data)
         except Exception as e:
             raise serializers.ValidationError({'detail': str(e)})
         
