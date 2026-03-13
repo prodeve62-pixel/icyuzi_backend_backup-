@@ -6,6 +6,8 @@ from .models import Product, Category
 from .serializers import ProductSerializer, CategorySerializer
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
+from django.shortcuts import get_object_or_404
+from django.contrib.auth import get_user_model
 from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
 from rest_framework.exceptions import PermissionDenied
@@ -256,8 +258,13 @@ class ProductViewSet(viewsets.ModelViewSet):
             return Product.objects.none()
     
     def perform_create(self, serializer):
-        # Don't pass vendor here; the serializer.create() method handles it
-        serializer.save()
+        vendor_id = self.request.data.get('vendor')
+        if vendor_id and (self.request.user.is_superuser or self.request.user.role == 'ADMIN'):
+            User = get_user_model()
+            vendor_user = get_object_or_404(User, id=int(vendor_id))
+            serializer.save(vendor=vendor_user)
+        else:
+            serializer.save()
 
     def perform_update(self, serializer):
         # Don't pass vendor here; the serializer.update() method handles it
