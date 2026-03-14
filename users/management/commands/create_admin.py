@@ -11,9 +11,24 @@ class Command(BaseCommand):
         email = os.environ.get('DJANGO_SUPERUSER_EMAIL', 'admin@icyuzi.com')
         password = os.environ.get('DJANGO_SUPERUSER_PASSWORD', 'Password123!')
 
-        if not User.objects.filter(username=username).exists():
+        user = User.objects.filter(username=username).first()
+        if not user:
             self.stdout.write(f"Creating superuser '{username}'...")
-            User.objects.create_superuser(username=username, email=email, password=password)
+            user = User.objects.create_superuser(username=username, email=email, password=password)
+            user.role = 'ADMIN'
+            user.save(update_fields=['role'])
             self.stdout.write(self.style.SUCCESS(f"✅ Superuser created! Login with: {username} / {password}"))
         else:
-            self.stdout.write(self.style.WARNING(f"⚠️ Superuser '{username}' already exists. Skipping."))
+            # Ensure existing user has ADMIN role and is_superuser
+            updated = []
+            if not user.is_superuser:
+                user.is_superuser = True
+                updated.append('is_superuser')
+            if user.role != 'ADMIN':
+                user.role = 'ADMIN'
+                updated.append('role')
+            if updated:
+                user.save(update_fields=updated)
+                self.stdout.write(self.style.SUCCESS(f"✅ Updated '{username}': set {', '.join(updated)}"))
+            else:
+                self.stdout.write(self.style.WARNING(f"⚠️ Superuser '{username}' already exists with correct permissions. Skipping."))
