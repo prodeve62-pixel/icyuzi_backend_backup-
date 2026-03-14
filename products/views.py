@@ -61,7 +61,10 @@ class ShopViewSet(viewsets.ModelViewSet):
 
             visible_profiles = VendorProfile.objects.filter(
                 Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
-                | Q(user__date_joined__gte=grace_cutoff)
+                # Use VendorProfile.created_at for grace period (falls back to user.date_joined for
+                # existing rows where created_at is NULL, covering pre-migration profiles too)
+                | Q(created_at__gte=grace_cutoff)
+                | Q(created_at__isnull=True, user__date_joined__gte=grace_cutoff)
             ).distinct()
 
             visible_ids = list(visible_profiles.values_list('id', flat=True))
