@@ -60,11 +60,12 @@ class ShopViewSet(viewsets.ModelViewSet):
             grace_cutoff = dj_timezone.now() - timedelta(hours=24)
 
             visible_profiles = VendorProfile.objects.filter(
+                # Active approved subscription
                 Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
-                # Use VendorProfile.created_at for grace period (falls back to user.date_joined for
-                # existing rows where created_at is NULL, covering pre-migration profiles too)
-                | Q(created_at__gte=grace_cutoff)
-                | Q(created_at__isnull=True, user__date_joined__gte=grace_cutoff)
+                # Vendor has ever been approved (is_approved flag set by subscription approval)
+                | Q(is_approved=True)
+                # New shops within the 24-hour grace period (uses existing user.date_joined)
+                | Q(user__date_joined__gte=grace_cutoff)
             ).distinct()
 
             visible_ids = list(visible_profiles.values_list('id', flat=True))

@@ -31,7 +31,6 @@ class VendorProfile(models.Model):
     description_rw = models.TextField(blank=True, default='')
     is_approved = models.BooleanField(default=False)
     subscription_expiry = models.DateField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True, null=True)
     
     # Category field
     category = models.ForeignKey('products.Category', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
