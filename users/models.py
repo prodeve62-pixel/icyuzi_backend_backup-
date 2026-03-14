@@ -64,16 +64,12 @@ class VendorProfile(models.Model):
     def has_active_subscription(self):
         """Check if vendor has an active subscription"""
         try:
-            latest_subscription = self.subscriptions.filter(
-                status='APPROVED',
-                is_active=True
-            ).order_by('-end_date').first()
-            
-            if latest_subscription and latest_subscription.end_date and latest_subscription.end_date >= timezone.now().date():
-                return True
+            if self.subscription_expiry and self.subscription_expiry >= timezone.now().date():
+                latest = self.subscriptions.order_by('-created_at').first()
+                if latest and latest.status == 'APPROVED':
+                    return True
             return False
         except Exception as e:
-            # Log the error but don't fail
             print(f"Error checking active subscription for {self.shop_name}: {e}")
             return False
 
@@ -88,16 +84,22 @@ class VendorProfile(models.Model):
 
     def get_subscription_status(self):
         """
-        Get current subscription status
-        Returns: 'active', 'grace_period', 'expired'
+        Get current subscription status.
+        Returns: 'active', 'PENDING', 'grace_period', 'expired', 'no_subscription'
         """
         try:
-            if self.has_active_subscription():
-                return 'active'
-            elif self.is_within_grace_period():
-                return 'grace_period'
-            else:
+            latest = self.subscriptions.order_by('-created_at').first()
+            if not latest:
+                return 'no_subscription'
+            if latest.status == 'APPROVED':
+                if self.subscription_expiry and self.subscription_expiry >= timezone.now().date():
+                    return 'active'
                 return 'expired'
+            if latest.status == 'PENDING':
+                return 'PENDING'
+            if self.is_within_grace_period():
+                return 'grace_period'
+            return 'expired'
         except Exception as e:
             print(f"Error getting subscription status for {self.shop_name}: {e}")
             return 'expired'
@@ -171,10 +173,17 @@ class VendorSubscription(models.Model):
         self.approved_at = timezone.now()
         self.save()
 
-        # Also mark the vendor's shop as approved so it becomes visible
+        # Sync expiry and approval flag onto VendorProfile so get_subscription_status
+        # and the shop visibility filter both read from a single source of truth.
+        update_fields = []
         if not self.vendor.is_approved:
             self.vendor.is_approved = True
-            self.vendor.save(update_fields=['is_approved'])
+            update_fields.append('is_approved')
+        if self.end_date:
+            self.vendor.subscription_expiry = self.end_date
+            update_fields.append('subscription_expiry')
+        if update_fields:
+            self.vendor.save(update_fields=update_fields)
 
     def reject(self, admin_user=None):
         """Reject subscription"""
