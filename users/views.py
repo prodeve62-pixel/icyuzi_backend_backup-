@@ -865,11 +865,17 @@ def apply_for_vendor(request):
         user.role = 'VENDOR'
         user.save(update_fields=['role'])
 
+        # Issue fresh tokens so the frontend session reflects the new role
+        # immediately — no logout/login required.
+        refresh = RefreshToken.for_user(user)
+
         return Response(
             {
-                'message': 'Vendor application successful. Your shop is now active.',
-                'role':    user.role,
+                'message':   'Vendor application successful. Your shop is now active.',
+                'role':      user.role,
                 'shop_name': vendor_profile.shop_name,
+                'access':    str(refresh.access_token),
+                'refresh':   str(refresh),
             },
             status=status.HTTP_201_CREATED
         )
