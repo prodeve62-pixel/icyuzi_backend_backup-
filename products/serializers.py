@@ -46,6 +46,8 @@ class ProductSerializer(serializers.ModelSerializer):
         required=False
     )
     admin_vendor_id = serializers.IntegerField(write_only=True, required=False)
+    like_count = serializers.SerializerMethodField()
+    is_liked = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -56,9 +58,18 @@ class ProductSerializer(serializers.ModelSerializer):
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images', 'delete_images',
-            'admin_vendor_id'
+            'admin_vendor_id', 'like_count', 'is_liked',
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
+
+    def get_like_count(self, obj):
+        return obj.likes.count()
+
+    def get_is_liked(self, obj):
+        request = self.context.get('request')
+        if request and request.user and request.user.is_authenticated:
+            return obj.likes.filter(user=request.user).exists()
+        return False
 
     def validate_name_en(self, value):
         if not value or not value.strip():
