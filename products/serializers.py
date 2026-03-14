@@ -1,6 +1,9 @@
 from rest_framework import serializers
 from .models import Category, Product, ProductImage
 from users.serializers import VendorProfileSerializer
+from django.contrib.auth import get_user_model
+
+User = get_user_model()
 
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
@@ -42,6 +45,7 @@ class ProductSerializer(serializers.ModelSerializer):
         write_only=True,
         required=False
     )
+    admin_vendor_id = serializers.IntegerField(write_only=True, required=False)
 
     class Meta:
         model = Product
@@ -51,7 +55,8 @@ class ProductSerializer(serializers.ModelSerializer):
             'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
-            'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images', 'delete_images'
+            'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images', 'delete_images',
+            'admin_vendor_id'
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
@@ -112,30 +117,34 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         uploaded_images = validated_data.pop('uploaded_images', [])
+        admin_vendor_id = validated_data.pop('admin_vendor_id', None)
         user = self.context['request'].user
 
-        # Ensure user is a vendor or admin
         if not user.is_authenticated or user.role not in ['VENDOR', 'ADMIN']:
             raise serializers.ValidationError({'detail': 'Only vendors can create products'})
 
-        # Ensure category is provided
+        if user.role == 'ADMIN' and admin_vendor_id:
+            try:
+                vendor_user = User.objects.get(pk=admin_vendor_id)
+            except User.DoesNotExist:
+                raise serializers.ValidationError({'admin_vendor_id': 'Vendor user not found'})
+        else:
+            vendor_user = user
+
         category = validated_data.get('category')
         if not category:
             raise serializers.ValidationError({'category': 'Category is required'})
 
-        # Admin can pass a vendor override via perform_create; default to requesting user
-        vendor = validated_data.pop('vendor', user)
-
         try:
-            product = Product.objects.create(vendor=vendor, **validated_data)
+            product = Product.objects.create(vendor=vendor_user, **validated_data)
         except Exception as e:
             raise serializers.ValidationError({'detail': str(e)})
-        
+
         # Create ProductImage objects for each uploaded image
         for idx, image in enumerate(uploaded_images):
             is_main = idx == 0  # First image is main
             ProductImage.objects.create(product=product, image=image, is_main=is_main)
-            
+
         return product
 
     def update(self, instance, validated_data):
