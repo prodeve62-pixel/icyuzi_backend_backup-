@@ -19,10 +19,13 @@ from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
 from django.views.static import serve
+from users.views import my_shop
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/users/', include('users.urls')),
+    # Alias so /api/vendors/my_shop/ resolves for frontend compatibility
+    path('api/vendors/my_shop/', my_shop, name='vendors_my_shop'),
     path('api/', include('products.urls')),
     path('api/', include('orders.urls')),
     path('api/', include('locations.urls')),

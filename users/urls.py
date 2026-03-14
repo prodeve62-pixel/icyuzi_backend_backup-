@@ -5,7 +5,7 @@ from .views import (
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, manage_vendor,
-    apply_for_vendor,
+    apply_for_vendor, my_shop,
     # Password reset views
     request_password_reset, verify_reset_code, reset_password,
 )
@@ -40,4 +40,8 @@ urlpatterns = [
 
     # Vendor application (customer → vendor upgrade)
     path('vendor/apply/', apply_for_vendor, name='apply_for_vendor'),
+
+    # Vendor shop self-service — matches /api/users/vendors/my_shop/
+    # Also exposed at /api/vendors/my_shop/ via config/urls.py alias
+    path('vendors/my_shop/', my_shop, name='my_shop'),
 ]

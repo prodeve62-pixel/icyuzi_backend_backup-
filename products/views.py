@@ -78,8 +78,18 @@ class ShopViewSet(viewsets.ModelViewSet):
             except Exception:
                 pass
 
+            # Always include the authenticated vendor's own shop so they
+            # can retrieve/update it even if unapproved or past grace period.
+            if user and user.is_authenticated and user.role in ['VENDOR', 'ADMIN']:
+                own_ids = list(
+                    VendorProfile.objects.filter(user=user).values_list('id', flat=True)
+                )
+                for sid in own_ids:
+                    if sid not in visible_ids:
+                        visible_ids.append(sid)
+
             queryset = queryset.filter(id__in=visible_ids) if visible_ids else queryset.none()
-        
+
         # Filter by province
         province_id = self.request.query_params.get('province')
         if province_id:
@@ -130,6 +140,19 @@ class ShopViewSet(viewsets.ModelViewSet):
             )
         
         return super().partial_update(request, *args, **kwargs)
+
+    @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated],
+            url_path='mine', url_name='mine')
+    def mine(self, request):
+        """Return the authenticated vendor's own shop profile."""
+        try:
+            shop = VendorProfile.objects.select_related(
+                'user', 'province', 'district', 'sector', 'category'
+            ).get(user=request.user)
+        except VendorProfile.DoesNotExist:
+            return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
+        serializer = self.get_serializer(shop)
+        return Response(serializer.data)
 
     def perform_create(self, serializer):
         # Ensure only vendors or admins can create shops and associate the shop with the current user
