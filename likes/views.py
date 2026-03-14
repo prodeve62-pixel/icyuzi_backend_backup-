@@ -1,23 +1,21 @@
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework import status
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 from products.models import Product
-from .models import ProductLike
 
 
-@api_view(['POST', 'DELETE'])
-@permission_classes([IsAuthenticated])
+@api_view(['POST'])
+@permission_classes([AllowAny])
 def like_product(request, product_id):
+    """
+    POST /api/products/<id>/like/
+    Anonymous — no token required. Atomically increments like_count by 1.
+    Returns: { "like_count": N }
+    """
     product = get_object_or_404(Product, pk=product_id)
-
-    if request.method == 'POST':
-        like, created = ProductLike.objects.get_or_create(user=request.user, product=product)
-        return Response(
-            {'liked': True, 'like_count': product.likes.count()},
-            status=201 if created else 200,
-        )
-
-    # DELETE
-    ProductLike.objects.filter(user=request.user, product=product).delete()
-    return Response({'liked': False, 'like_count': product.likes.count()})
+    Product.objects.filter(pk=product_id).update(like_count=F('like_count') + 1)
+    product.refresh_from_db(fields=['like_count'])
+    return Response({'like_count': product.like_count}, status=status.HTTP_200_OK)

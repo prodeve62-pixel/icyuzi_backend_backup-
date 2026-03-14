@@ -33,6 +33,7 @@ class VendorProfile(models.Model):
     subscription_expiry = models.DateField(null=True, blank=True)
     # Vanity handle (e.g. "infinitystore") — used for /api/shops/handle/<handle>/
     handle = models.CharField(max_length=50, unique=True, null=True, blank=True)
+    view_count = models.PositiveIntegerField(default=0)
 
     # Category field
     category = models.ForeignKey('products.Category', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
