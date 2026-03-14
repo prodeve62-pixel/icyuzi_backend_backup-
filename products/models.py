@@ -24,6 +24,8 @@ class Product(models.Model):
     stock = models.PositiveIntegerField(default=0)
     # image field removed in favor of ProductImage model
     is_active = models.BooleanField(default=True)
+    view_count = models.PositiveIntegerField(default=0)
+    like_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

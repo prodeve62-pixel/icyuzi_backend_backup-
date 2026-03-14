@@ -6,6 +6,7 @@ from .models import Product, Category
 from .serializers import ProductSerializer, CategorySerializer
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
 from users.models import VendorProfile
@@ -145,6 +146,14 @@ class ShopViewSet(viewsets.ModelViewSet):
         
         return super().partial_update(request, *args, **kwargs)
 
+    def retrieve(self, request, *args, **kwargs):
+        """GET /api/shops/<id>/ — increment view_count atomically then return shop."""
+        instance = self.get_object()
+        VendorProfile.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
+        instance.refresh_from_db(fields=['view_count'])
+        serializer = self.get_serializer(instance)
+        return Response(serializer.data)
+
     @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated],
             url_path='mine', url_name='mine')
     def mine(self, request):
@@ -161,11 +170,13 @@ class ShopViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
             url_path='handle/(?P<handle>[a-z0-9_-]+)', url_name='by-handle')
     def by_handle(self, request, handle=None):
-        """Fetch a shop by its vanity handle — GET /api/shops/handle/<handle>/"""
+        """GET /api/shops/handle/<handle>/ — increment view_count then return shop."""
         shop = get_object_or_404(
             VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category'),
             handle=handle
         )
+        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
+        shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -298,6 +309,14 @@ class ProductViewSet(viewsets.ModelViewSet):
             serializer.save(vendor=vendor_user)
         else:
             serializer.save()
+
+    def retrieve(self, request, *args, **kwargs):
+        """GET /api/products/<id>/ — increment view_count atomically then return product."""
+        instance = self.get_object()
+        Product.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
+        instance.refresh_from_db(fields=['view_count'])
+        serializer = self.get_serializer(instance)
+        return Response(serializer.data)
 
     def perform_update(self, serializer):
         # Don't pass vendor here; the serializer.update() method handles it

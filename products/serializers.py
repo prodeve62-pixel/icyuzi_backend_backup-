@@ -57,13 +57,13 @@ class ProductSerializer(serializers.ModelSerializer):
             'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
-            'price', 'stock', 'is_active', 'created_at', 'images', 'uploaded_images', 'delete_images',
+            'price', 'stock', 'is_active', 'created_at', 'view_count', 'images', 'uploaded_images', 'delete_images',
             'admin_vendor_id', 'like_count', 'is_liked',
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
     def get_like_count(self, obj):
-        return obj.likes.count()
+        return obj.like_count
 
     def get_is_liked(self, obj):
         request = self.context.get('request')

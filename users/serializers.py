@@ -108,7 +108,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'subscription_expiry',
-            'handle',
+            'handle', 'view_count',
             'category', 'category_name_en', 'category_name_rw',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
@@ -116,7 +116,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'latest_subscription'
         ]
-        read_only_fields = ['id', 'user_id', 'is_approved', 'subscription_expiry']
+        read_only_fields = ['id', 'user_id', 'is_approved', 'subscription_expiry', 'view_count']
 
     def validate_handle(self, value):
         import re
