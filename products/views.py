@@ -158,6 +158,17 @@ class ShopViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='handle/(?P<handle>[a-z0-9_-]+)', url_name='by-handle')
+    def by_handle(self, request, handle=None):
+        """Fetch a shop by its vanity handle — GET /api/shops/handle/<handle>/"""
+        shop = get_object_or_404(
+            VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category'),
+            handle=handle
+        )
+        serializer = self.get_serializer(shop)
+        return Response(serializer.data)
+
     def perform_create(self, serializer):
         # Ensure only vendors or admins can create shops and associate the shop with the current user
         user = self.request.user

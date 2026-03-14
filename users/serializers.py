@@ -108,6 +108,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'subscription_expiry',
+            'handle',
             'category', 'category_name_en', 'category_name_rw',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
@@ -116,6 +117,23 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'subscription_status', 'latest_subscription'
         ]
         read_only_fields = ['id', 'user_id', 'is_approved', 'subscription_expiry']
+
+    def validate_handle(self, value):
+        import re
+        if value in (None, ''):
+            return value
+        # Enforce lowercase letters, digits, hyphens, underscores — no spaces
+        if not re.match(r'^[a-z0-9_-]+$', value):
+            raise serializers.ValidationError(
+                'Handle must be lowercase and contain only letters, numbers, hyphens, or underscores.'
+            )
+        # Uniqueness check — exclude current instance on update
+        qs = VendorProfile.objects.filter(handle=value)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('This handle is already taken.')
+        return value
 
     def get_subscription_status(self, obj):
         """Returns: active, grace_period, or expired"""
