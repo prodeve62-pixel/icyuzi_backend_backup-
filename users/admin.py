@@ -50,5 +50,23 @@ class VendorSubscriptionAdmin(admin.ModelAdmin):
     reject_subscriptions.short_description = "Reject selected subscriptions"
 
 
+@admin.register(VendorProfile)
+class VendorProfileAdmin(admin.ModelAdmin):
+    list_display = ('shop_name', 'user', 'is_approved', 'phone_number', 'address')
+    list_filter = ('is_approved',)
+    list_editable = ('is_approved',)
+    search_fields = ('shop_name', 'user__username', 'user__email')
+    actions = ['approve_shops', 'unapprove_shops']
+
+    def approve_shops(self, request, queryset):
+        updated = queryset.update(is_approved=True)
+        self.message_user(request, f'{updated} shop(s) approved.')
+    approve_shops.short_description = 'Approve selected shops'
+
+    def unapprove_shops(self, request, queryset):
+        updated = queryset.update(is_approved=False)
+        self.message_user(request, f'{updated} shop(s) unapproved.')
+    unapprove_shops.short_description = 'Unapprove selected shops'
+
+
 admin.site.register(User, CustomUserAdmin)
-admin.site.register(VendorProfile)

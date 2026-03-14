@@ -171,6 +171,11 @@ class VendorSubscription(models.Model):
         self.approved_at = timezone.now()
         self.save()
 
+        # Also mark the vendor's shop as approved so it becomes visible
+        if not self.vendor.is_approved:
+            self.vendor.is_approved = True
+            self.vendor.save(update_fields=['is_approved'])
+
     def reject(self, admin_user=None):
         """Reject subscription"""
         self.status = 'REJECTED'
