@@ -888,3 +888,21 @@ def apply_for_vendor(request):
             {'error': 'An unexpected error occurred. Please try again.'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def my_shop(request):
+    """
+    GET /api/users/vendors/my_shop/
+    Returns the authenticated vendor's own shop profile, bypassing visibility filters.
+    """
+    try:
+        vendor_profile = VendorProfile.objects.select_related(
+            'user', 'province', 'district', 'sector', 'category'
+        ).get(user=request.user)
+    except VendorProfile.DoesNotExist:
+        return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
+
+    serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
+    return Response(serializer.data)
