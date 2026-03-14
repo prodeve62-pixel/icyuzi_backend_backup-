@@ -8,38 +8,48 @@ User = get_user_model()
 
 class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
     """Custom JWT serializer that accepts email OR username for login"""
-    username_field = 'email'  # Change the expected field name to 'email'
-    
+    username_field = 'email'
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Change the email field to accept text (not enforce email format)
+        # Accept any text in the 'email' field (email address or username)
         self.fields['email'] = serializers.CharField(label='Email or Username')
-    
+
     def validate(self, attrs):
-        # Get the credential (could be email or username)
-        credential = attrs.get('email')  # Frontend sends 'email' field
-        password = attrs.get('password')
-        
+        # Support 'email', 'username', or 'identifier' from the frontend
+        credential = (
+            attrs.get('email') or
+            attrs.get('username') or
+            attrs.get('identifier') or
+            ''
+        ).strip()
+        password = attrs.get('password', '')
+
         if not credential:
             raise serializers.ValidationError({'email': 'This field is required.'})
-        
-        # Try to find user by email first
-        user = User.objects.filter(email=credential).first()
-        
-        # If not found by email, try username
+        if not password:
+            raise serializers.ValidationError({'password': 'This field is required.'})
+
+        # Case-insensitive lookup: try email first, then username
+        user = (
+            User.objects.filter(email__iexact=credential).first() or
+            User.objects.filter(username__iexact=credential).first()
+        )
+
         if not user:
-            user = User.objects.filter(username=credential).first()
-        
-        if user and user.check_password(password):
-            # Build the response data manually
-            refresh = self.get_token(user)
-            data = {
-                'refresh': str(refresh),
-                'access': str(refresh.access_token),
-            }
-            return data
-        
-        raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
+            raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
+
+        if not user.is_active:
+            raise serializers.ValidationError({'detail': 'This account has been deactivated.'})
+
+        if not user.check_password(password):
+            raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
+
+        refresh = self.get_token(user)
+        return {
+            'refresh': str(refresh),
+            'access': str(refresh.access_token),
+        }
 
 
 
