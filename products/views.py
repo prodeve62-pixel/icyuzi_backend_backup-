@@ -210,20 +210,11 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_authenticators(self):
         """
-        Authenticate only when needed:
-        - Use self.request.GET (Django's raw request) because DRF hasn't parsed it yet
-        - If requesting vendor-specific products (?vendor=me or ?vendor=<id>), authenticate
-        - Public browsing (no vendor filter) does not require auth
+        Always run JWT authentication so that authenticated vendors can see
+        their own products. AllowAny permission means unauthenticated users
+        still get through; we just need request.user to be populated when
+        a token IS present (e.g. vendor visiting their own product page).
         """
-        if self.request.method == 'GET':
-            # Use self.request.GET instead of self.request.query_params
-            # because query_params doesn't exist until after DRF request parsing
-            vendor_param = self.request.GET.get('vendor')
-            if vendor_param:  # Any vendor filter requires authentication
-                return super().get_authenticators()
-            # Public product listing - no auth required
-            return []
-        # Non-GET requests always require auth
         return super().get_authenticators()
 
     def get_permissions(self):
@@ -274,7 +265,11 @@ class ProductViewSet(viewsets.ModelViewSet):
             grace_cutoff = dj_timezone.now() - timedelta(hours=24)
 
             visible_profiles = VendorProfile.objects.filter(
+                # Active approved subscription
                 models.Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
+                # Vendor was ever approved (is_approved flag, same logic as ShopViewSet)
+                | models.Q(is_approved=True)
+                # New shop within 24-hour grace period
                 | models.Q(user__date_joined__gte=grace_cutoff)
             ).select_related('user').distinct()
 
