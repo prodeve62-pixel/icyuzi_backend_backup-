@@ -812,3 +812,73 @@ def reset_password(request):
             {'error': 'An error occurred while resetting your password. Please try again.'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def apply_for_vendor(request):
+    """
+    Authenticated customer applies to become a vendor.
+    Creates a VendorProfile and upgrades role to VENDOR.
+    """
+    user = request.user
+
+    if user.role == 'VENDOR':
+        return Response(
+            {'error': 'You are already a vendor.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    business_name = (request.data.get('business_name') or '').strip()
+    description   = (request.data.get('description') or '').strip()
+    phone         = (request.data.get('phone') or '').strip()
+    address       = (request.data.get('address') or '').strip()
+
+    if not business_name:
+        return Response({'error': 'Business name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not phone:
+        return Response({'error': 'Phone number is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not address:
+        return Response({'error': 'Address is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        vendor_profile, created = VendorProfile.objects.get_or_create(
+            user=user,
+            defaults={
+                'shop_name':      business_name,
+                'description_en': description,
+                'phone_number':   phone,
+                'payment_phone':  phone,
+                'address':        address,
+                'is_approved':    False,
+            }
+        )
+
+        if not created:
+            vendor_profile.shop_name      = business_name
+            vendor_profile.description_en = description
+            vendor_profile.phone_number   = phone
+            vendor_profile.payment_phone  = phone
+            vendor_profile.address        = address
+            vendor_profile.save()
+
+        user.role = 'VENDOR'
+        user.save(update_fields=['role'])
+
+        return Response(
+            {
+                'message': 'Vendor application successful. Your shop is now active.',
+                'role':    user.role,
+                'shop_name': vendor_profile.shop_name,
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+    except Exception as e:
+        import traceback
+        print(f"❌ apply_for_vendor error for {user.username}: {e}")
+        print(traceback.format_exc())
+        return Response(
+            {'error': 'An unexpected error occurred. Please try again.'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )

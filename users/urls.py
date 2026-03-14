@@ -5,6 +5,7 @@ from .views import (
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, manage_vendor,
+    apply_for_vendor,
     # Password reset views
     request_password_reset, verify_reset_code, reset_password,
 )
@@ -36,4 +37,7 @@ urlpatterns = [
     path('admin/vendors/', get_all_vendors, name='admin_vendors'),
     path('admin/vendors/<int:vendor_id>/approve/', approve_vendor, name='approve_vendor'),
     path('admin/vendors/<int:vendor_id>/', manage_vendor, name='manage_vendor'),
+
+    # Vendor application (customer → vendor upgrade)
+    path('vendor/apply/', apply_for_vendor, name='apply_for_vendor'),
 ]
