@@ -118,18 +118,22 @@ class ProductSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         uploaded_images = validated_data.pop('uploaded_images', [])
         admin_vendor_id = validated_data.pop('admin_vendor_id', None)
+        # vendor may be injected by perform_create for admin/superuser scenarios
+        vendor_user = validated_data.pop('vendor', None)
         user = self.context['request'].user
 
-        if not user.is_authenticated or user.role not in ['VENDOR', 'ADMIN']:
+        is_admin = user.is_superuser or user.role == 'ADMIN'
+        if not user.is_authenticated or (user.role not in ['VENDOR', 'ADMIN'] and not user.is_superuser):
             raise serializers.ValidationError({'detail': 'Only vendors can create products'})
 
-        if user.role == 'ADMIN' and admin_vendor_id:
-            try:
-                vendor_user = User.objects.get(pk=admin_vendor_id)
-            except User.DoesNotExist:
-                raise serializers.ValidationError({'admin_vendor_id': 'Vendor user not found'})
-        else:
-            vendor_user = user
+        if vendor_user is None:
+            if is_admin and admin_vendor_id:
+                try:
+                    vendor_user = User.objects.get(pk=admin_vendor_id)
+                except User.DoesNotExist:
+                    raise serializers.ValidationError({'admin_vendor_id': 'Vendor user not found'})
+            else:
+                vendor_user = user
 
         category = validated_data.get('category')
         if not category:
