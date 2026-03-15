@@ -6,12 +6,30 @@ from .models import Product, Category
 from .serializers import ProductSerializer, CategorySerializer
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
-from django.db.models import F
+from django.db.models import F, Q
+from django.utils import timezone as dj_timezone
+from datetime import timedelta
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
 from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
 from rest_framework.exceptions import PermissionDenied
+
+
+def _public_shop_q():
+    """
+    Single source-of-truth Q filter for publicly visible VendorProfiles.
+    A shop is visible when EITHER:
+      • is_approved=True AND subscription_expiry >= today  (active subscription)
+      • account was created within the last 24 hours       (new-shop grace period)
+    This is intentionally strict — approved-but-expired shops are NOT shown.
+    """
+    today = dj_timezone.now().date()
+    grace_cutoff = dj_timezone.now() - timedelta(hours=24)
+    return (
+        Q(is_approved=True, subscription_expiry__isnull=False, subscription_expiry__gte=today)
+        | Q(user__date_joined__gte=grace_cutoff)
+    )
 
 class IsVendorOrReadOnly(permissions.BasePermission):
     def has_permission(self, request, view):
@@ -49,51 +67,20 @@ class ShopViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category')
-        # By default, only show shops that are visible (approved active subscription OR within 24-hour grace period)
-        # Admin users see all shops.
         user = getattr(self.request, 'user', None)
-        if not (user and user.is_superuser):
-            from django.utils import timezone as dj_timezone
-            from datetime import timedelta
-            from django.db.models import Q
 
-            today = dj_timezone.now().date()
-            grace_cutoff = dj_timezone.now() - timedelta(hours=24)
-
-            visible_profiles = VendorProfile.objects.filter(
-                # Active approved subscription
-                Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
-                # Vendor has ever been approved (is_approved flag set by subscription approval)
-                | Q(is_approved=True)
-                # New shops within the 24-hour grace period (uses existing user.date_joined)
-                | Q(user__date_joined__gte=grace_cutoff)
+        if user and user.is_superuser:
+            # Admins see every shop unfiltered.
+            pass
+        elif user and user.is_authenticated and user.role in ['VENDOR', 'ADMIN']:
+            # Authenticated vendors see publicly-visible shops PLUS their own shop
+            # (so they can access their dashboard even with an expired subscription).
+            queryset = queryset.filter(
+                _public_shop_q() | Q(user=user)
             ).distinct()
-
-            visible_ids = list(visible_profiles.values_list('id', flat=True))
-
-            # If the request includes a user filter and it matches the current user, include their shop
-            # so vendors can still retrieve/update their own shop when filtering by ?user=<id>
-            user_id_param = self.request.query_params.get('user')
-            try:
-                if user_id_param and user and str(user.id) == str(user_id_param):
-                    own_shop_ids = list(queryset.filter(user_id=user.id).values_list('id', flat=True))
-                    for sid in own_shop_ids:
-                        if sid not in visible_ids:
-                            visible_ids.append(sid)
-            except Exception:
-                pass
-
-            # Always include the authenticated vendor's own shop so they
-            # can retrieve/update it even if unapproved or past grace period.
-            if user and user.is_authenticated and user.role in ['VENDOR', 'ADMIN']:
-                own_ids = list(
-                    VendorProfile.objects.filter(user=user).values_list('id', flat=True)
-                )
-                for sid in own_ids:
-                    if sid not in visible_ids:
-                        visible_ids.append(sid)
-
-            queryset = queryset.filter(id__in=visible_ids) if visible_ids else queryset.none()
+        else:
+            # Public / unauthenticated: strict visibility only.
+            queryset = queryset.filter(_public_shop_q()).distinct()
 
         # Filter by province
         province_id = self.request.query_params.get('province')
@@ -147,11 +134,30 @@ class ShopViewSet(viewsets.ModelViewSet):
         return super().partial_update(request, *args, **kwargs)
 
     def retrieve(self, request, *args, **kwargs):
-        """GET /api/shops/<id>/ — increment view_count atomically then return shop."""
-        instance = self.get_object()
-        VendorProfile.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
-        instance.refresh_from_db(fields=['view_count'])
-        serializer = self.get_serializer(instance)
+        """
+        GET /api/shops/<id>/
+        • Owners and admins can always fetch their own shop (expired or not).
+        • Everyone else gets 404 with a friendly message if the subscription
+          is inactive, so the shop detail page never loads for expired vendors.
+        """
+        # Look up without the visibility filter so we can give a meaningful error.
+        shop = get_object_or_404(
+            VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category'),
+            pk=kwargs.get(self.lookup_field, kwargs.get('pk'))
+        )
+        user = request.user
+        is_owner = user and user.is_authenticated and shop.user_id == user.pk
+        is_admin = user and user.is_authenticated and (user.is_superuser or getattr(user, 'role', None) == 'ADMIN')
+
+        if not (is_owner or is_admin) and not shop.can_shop_be_visible():
+            return Response(
+                {'error': 'This shop is currently unavailable.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
+        shop.refresh_from_db(fields=['view_count'])
+        serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
     @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated],
@@ -170,11 +176,25 @@ class ShopViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
             url_path='handle/(?P<handle>[a-z0-9_-]+)', url_name='by-handle')
     def by_handle(self, request, handle=None):
-        """GET /api/shops/handle/<handle>/ — increment view_count then return shop."""
+        """
+        GET /api/shops/handle/<handle>/
+        Same visibility rules as retrieve(): owners/admins bypass the check,
+        everyone else gets 404 if the subscription is expired.
+        """
         shop = get_object_or_404(
             VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category'),
             handle=handle
         )
+        user = request.user
+        is_owner = user and user.is_authenticated and shop.user_id == user.pk
+        is_admin = user and user.is_authenticated and (user.is_superuser or getattr(user, 'role', None) == 'ADMIN')
+
+        if not (is_owner or is_admin) and not shop.can_shop_be_visible():
+            return Response(
+                {'error': 'This shop is currently unavailable.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
         VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
         shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
@@ -268,20 +288,10 @@ class ProductViewSet(viewsets.ModelViewSet):
             # Everyone else sees only active products from vendors with visible shops
             queryset = queryset.filter(is_active=True)
 
-            # Filter products to only show those from vendors with active subscription or grace period.
-            from django.utils import timezone as dj_timezone
-            from datetime import timedelta
-
-            today = dj_timezone.now().date()
-            grace_cutoff = dj_timezone.now() - timedelta(hours=24)
-
+            # Filter products to only show those from vendors with a publicly visible shop.
+            # Uses the same strict rule as ShopViewSet — single source of truth.
             visible_profiles = VendorProfile.objects.filter(
-                # Active approved subscription
-                models.Q(subscriptions__status='APPROVED', subscriptions__is_active=True, subscriptions__end_date__gte=today)
-                # Vendor was ever approved (is_approved flag, same logic as ShopViewSet)
-                | models.Q(is_approved=True)
-                # New shop within 24-hour grace period
-                | models.Q(user__date_joined__gte=grace_cutoff)
+                _public_shop_q()
             ).select_related('user').distinct()
 
             visible_vendor_user_ids = list(visible_profiles.values_list('user_id', flat=True))

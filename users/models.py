@@ -78,12 +78,15 @@ class VendorProfile(models.Model):
 
     def can_shop_be_visible(self):
         """
-        Determine if vendor shop should be visible to customers
-        Returns True if:
-        - Vendor has active subscription OR
-        - Vendor is within 24-hour grace period
+        Returns True if this shop should be publicly visible.
+        Strict rule: is_approved=True AND subscription_expiry >= today,
+        OR the shop is within the 24-hour new-account grace period.
         """
-        return self.has_active_subscription() or self.is_within_grace_period()
+        from django.utils import timezone as dj_timezone
+        today = dj_timezone.now().date()
+        if self.is_approved and self.subscription_expiry and self.subscription_expiry >= today:
+            return True
+        return self.is_within_grace_period()
 
     def get_subscription_status(self):
         """
