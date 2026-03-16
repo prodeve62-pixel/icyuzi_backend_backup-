@@ -868,7 +868,9 @@ def my_shop(request):
 
 # ============= STAFF MANAGEMENT VIEWS =============
 
-ASSIGNABLE_STAFF_ROLES = {'MODERATOR', 'SUPPORT', 'FINANCE', 'ADMIN', 'CUSTOMER', 'VENDOR'}
+ASSIGNABLE_STAFF_ROLES = {
+    'customer', 'vendor', 'admin', 'moderator', 'support', 'finance', 'catalog_manager'
+}
 
 
 @api_view(['GET'])
@@ -917,15 +919,25 @@ def update_staff_role(request, user_id):
       - 400 if admin tries to demote their own account (anti-lockout)
       - 403 if non-superuser admin tries to assign or change an ADMIN role
     """
+    # Debug log — helps trace malformed payloads from the frontend
+    print(f"[role-update] user_id={user_id} body={request.data} caller={request.user.email}")
+
     target_user = get_object_or_404(User, pk=user_id)
 
-    new_role = request.data.get('role', '').strip().upper()
-    if not new_role:
+    raw_role = request.data.get('role', '')
+    if raw_role is None or str(raw_role).strip() == '':
         return Response({'error': 'role field is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    if new_role not in ASSIGNABLE_STAFF_ROLES:
+    # Normalise to lowercase for validation; store as uppercase in DB
+    new_role_lower = str(raw_role).strip().lower()
+    new_role = new_role_lower.upper()
+
+    if new_role_lower not in ASSIGNABLE_STAFF_ROLES:
         return Response(
-            {'error': f'Invalid role. Allowed values: {", ".join(sorted(ASSIGNABLE_STAFF_ROLES))}'},
+            {
+                'error': f'Invalid role. Allowed values: {", ".join(sorted(ASSIGNABLE_STAFF_ROLES))}',
+                'received': raw_role,
+            },
             status=status.HTTP_400_BAD_REQUEST
         )
 
@@ -933,7 +945,7 @@ def update_staff_role(request, user_id):
     # They CAN reassign themselves to ADMIN (no-op) but nothing lower.
     if target_user == request.user and new_role != 'ADMIN':
         return Response(
-            {'error': 'You cannot demote your own admin account.'},
+            {'error': 'You cannot demote your own admin account.', 'received': raw_role},
             status=status.HTTP_400_BAD_REQUEST
         )
 
@@ -953,6 +965,7 @@ def update_staff_role(request, user_id):
     old_role = target_user.role
     target_user.role = new_role
     target_user.save(update_fields=['role'])
+    print(f"[role-update] SUCCESS user_id={user_id} {old_role} -> {new_role}")
 
     return Response({
         'id': target_user.id,
