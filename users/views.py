@@ -903,22 +903,21 @@ def get_staff_list(request):
 @permission_classes([IsAdminRole])
 def update_staff_role(request, user_id):
     """
-    PUT /api/users/admin/staff/<user_id>/role/
-    Admin only: promote or demote a user's role.
+    PUT /api/admin/users/<user_id>/role/
+    Also aliased at: PUT /api/users/admin/staff/<user_id>/role/
 
+    Admin only: change any user's role.
     Body: { "role": "MODERATOR" }
 
-    Allowed target roles: CUSTOMER, VENDOR, MODERATOR, SUPPORT, FINANCE, ADMIN.
-    A non-superuser admin cannot assign the ADMIN role — only a superuser can.
-    A staff member cannot change their own role.
+    Allowed roles: CUSTOMER, VENDOR, MODERATOR, SUPPORT, FINANCE, ADMIN.
+    Security rules:
+      - 403 if caller is not ADMIN or superuser
+      - 400 if role value is invalid
+      - 404 if target user does not exist
+      - 400 if admin tries to demote their own account (anti-lockout)
+      - 403 if non-superuser admin tries to assign or change an ADMIN role
     """
     target_user = get_object_or_404(User, pk=user_id)
-
-    if target_user == request.user:
-        return Response(
-            {'error': 'You cannot change your own role.'},
-            status=status.HTTP_400_BAD_REQUEST
-        )
 
     new_role = request.data.get('role', '').strip().upper()
     if not new_role:
@@ -930,15 +929,22 @@ def update_staff_role(request, user_id):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    # Only superusers may grant the ADMIN role
+    # Anti-lockout: an admin cannot demote their own account to a non-admin role.
+    # They CAN reassign themselves to ADMIN (no-op) but nothing lower.
+    if target_user == request.user and new_role != 'ADMIN':
+        return Response(
+            {'error': 'You cannot demote your own admin account.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Only superusers may grant or revoke the ADMIN role for other users
     if new_role == 'ADMIN' and not request.user.is_superuser:
         return Response(
             {'error': 'Only a superuser can assign the ADMIN role.'},
             status=status.HTTP_403_FORBIDDEN
         )
 
-    # Prevent a non-superuser admin from demoting another admin
-    if target_user.role == 'ADMIN' and not request.user.is_superuser:
+    if target_user.role == 'ADMIN' and target_user != request.user and not request.user.is_superuser:
         return Response(
             {'error': 'Only a superuser can change the role of an ADMIN user.'},
             status=status.HTTP_403_FORBIDDEN
@@ -950,7 +956,8 @@ def update_staff_role(request, user_id):
 
     return Response({
         'id': target_user.id,
-        'username': target_user.email,
+        'username': target_user.username,
+        'email': target_user.email,
         'old_role': old_role,
         'new_role': target_user.role,
         'message': f'Role updated from {old_role} to {new_role}.',
