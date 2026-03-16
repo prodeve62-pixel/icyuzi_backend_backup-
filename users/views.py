@@ -347,6 +347,70 @@ def reject_subscription(request, subscription_id):
     )
 
 
+@api_view(['PUT', 'PATCH'])
+@permission_classes([IsFinanceOrAdmin])
+def update_subscription_status(request, subscription_id):
+    """
+    PUT /api/users/subscriptions/<id>/status/
+
+    Finance and Admin only: update a subscription's status.
+
+    Accepted body:
+        { "status": "APPROVED" | "REJECTED" | "PENDING" }
+
+    - APPROVED  → calls subscription.approve() which sets dates, syncs VendorProfile,
+                  and marks is_active=True.
+    - REJECTED  → calls subscription.reject() which marks is_active=False.
+    - PENDING   → resets the subscription back to an unreviewed state (e.g. re-queue
+                  after a mistaken rejection).
+
+    Returns the full updated subscription payload including plan_name and computed_status.
+    """
+    subscription = get_object_or_404(VendorSubscription, id=subscription_id)
+
+    new_status = str(request.data.get('status', '')).strip().upper()
+    allowed = {'APPROVED', 'REJECTED', 'PENDING'}
+
+    if not new_status:
+        return Response(
+            {'error': 'status field is required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if new_status not in allowed:
+        return Response(
+            {
+                'error': f'Invalid status. Allowed values: {", ".join(sorted(allowed))}',
+                'received': request.data.get('status'),
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if new_status == 'APPROVED':
+        subscription.approve(admin_user=request.user)
+    elif new_status == 'REJECTED':
+        subscription.reject(admin_user=request.user)
+    else:
+        # PENDING — revert to unreviewed state
+        subscription.status = 'PENDING'
+        subscription.is_active = False
+        subscription.start_date = None
+        subscription.end_date = None
+        subscription.approved_by = None
+        subscription.approved_at = None
+        subscription.save(update_fields=[
+            'status', 'is_active', 'start_date', 'end_date', 'approved_by', 'approved_at'
+        ])
+
+    return Response(
+        {
+            'message': f'Subscription status updated to {new_status}.',
+            'subscription': VendorSubscriptionSerializer(subscription).data,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
 # Admin Views
 @api_view(['GET'])
 @permission_classes([IsFinanceOrAdmin])
