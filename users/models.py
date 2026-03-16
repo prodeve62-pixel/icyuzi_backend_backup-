@@ -5,16 +5,27 @@ from datetime import timedelta
 
 class User(AbstractUser):
     ROLE_CHOICES = (
-        ('CUSTOMER', 'Customer'),
-        ('VENDOR', 'Vendor'),
-        ('ADMIN', 'Admin'),
+        ('CUSTOMER',  'Customer'),
+        ('VENDOR',    'Vendor'),
+        ('ADMIN',     'Admin'),
+        ('MODERATOR', 'Moderator'),
+        ('SUPPORT',   'Support'),
+        ('FINANCE',   'Finance'),
     )
+    # Staff roles — any role that has elevated permissions
+    STAFF_ROLES = {'ADMIN', 'MODERATOR', 'SUPPORT', 'FINANCE'}
+
     role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='CUSTOMER')
     phone_number = models.CharField(max_length=15, blank=True, null=True)
     is_verified = models.BooleanField(default=False)
 
     def __str__(self):
         return self.username
+
+    @property
+    def is_staff_role(self):
+        """True for any elevated role (admin, moderator, support, finance)."""
+        return self.is_superuser or self.role in self.STAFF_ROLES
 
 class VendorProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='vendor_profile')

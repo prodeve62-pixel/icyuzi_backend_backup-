@@ -6,6 +6,7 @@ from .views import (
     get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, manage_vendor,
     apply_for_vendor, my_shop,
+    get_staff_list, update_staff_role,
     # Password reset views
     request_password_reset, verify_reset_code, reset_password,
 )
@@ -37,6 +38,10 @@ urlpatterns = [
     path('admin/vendors/', get_all_vendors, name='admin_vendors'),
     path('admin/vendors/<int:vendor_id>/approve/', approve_vendor, name='approve_vendor'),
     path('admin/vendors/<int:vendor_id>/', manage_vendor, name='manage_vendor'),
+
+    # Staff management (Admin only)
+    path('admin/staff/', get_staff_list, name='staff_list'),
+    path('admin/staff/<int:user_id>/role/', update_staff_role, name='update_staff_role'),
 
     # Vendor application (customer → vendor upgrade)
     path('vendor/apply/', apply_for_vendor, name='apply_for_vendor'),

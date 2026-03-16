@@ -15,6 +15,7 @@ import secrets
 import hashlib
 from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer
 from .models import VendorProfile, VendorSubscription
+from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, require_role
 
 User = get_user_model()
 
@@ -317,15 +318,9 @@ def get_my_subscriptions(request):
 
 # Admin views for subscription approval
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminRole])
 def approve_subscription(request, subscription_id):
     """Admin only: Approve a subscription"""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
-
     subscription = get_object_or_404(VendorSubscription, id=subscription_id)
     subscription.approve(admin_user=request.user)
 
@@ -338,15 +333,9 @@ def approve_subscription(request, subscription_id):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminRole])
 def reject_subscription(request, subscription_id):
     """Admin only: Reject a subscription"""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
-
     subscription = get_object_or_404(VendorSubscription, id=subscription_id)
     subscription.reject(admin_user=request.user)
 
@@ -360,14 +349,9 @@ def reject_subscription(request, subscription_id):
 
 # Admin Views
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsFinanceOrAdmin])
 def get_all_subscriptions(request):
-    """Admin only: Get all subscriptions with filtering"""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    """Admin/Finance only: Get all subscriptions with filtering"""
 
     # Filter by status if provided
     status_filter = request.query_params.get('status')
@@ -386,17 +370,11 @@ def get_all_subscriptions(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsStaffRole])
 def get_admin_stats(request):
-    """Admin only: Get platform statistics"""
+    """Staff only: Get platform statistics"""
     import logging
     logger = logging.getLogger(__name__)
-    
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
 
     try:
         from products.models import Product
@@ -451,14 +429,9 @@ def get_admin_stats(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsStaffRole])
 def get_all_users(request):
-    """Admin only: Get all users"""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    """Staff only: Get all users"""
     
     try:
         users = User.objects.all().order_by('-date_joined')
@@ -493,14 +466,9 @@ def get_all_users(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsStaffRole])
 def get_all_vendors(request):
-    """Admin only: Get all vendor profiles"""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    """Staff only: Get all vendor profiles"""
     
     try:
         vendors = VendorProfile.objects.select_related(
@@ -518,14 +486,9 @@ def get_all_vendors(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminRole])
 def approve_vendor(request, vendor_id):
     """Admin only: mark a vendor as approved."""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
 
     vendor = get_object_or_404(VendorProfile, id=vendor_id)
     vendor.is_approved = True
@@ -536,14 +499,9 @@ def approve_vendor(request, vendor_id):
 
 
 @api_view(['PATCH', 'DELETE'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminRole])
 def manage_vendor(request, vendor_id):
     """Admin only: update vendor details or delete the vendor account."""
-    if not request.user.is_superuser:
-        return Response(
-            {'error': 'Admin access required'},
-            status=status.HTTP_403_FORBIDDEN
-        )
 
     vendor = get_object_or_404(VendorProfile, id=vendor_id)
 
@@ -906,3 +864,94 @@ def my_shop(request):
 
     serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
     return Response(serializer.data)
+
+
+# ============= STAFF MANAGEMENT VIEWS =============
+
+ASSIGNABLE_STAFF_ROLES = {'MODERATOR', 'SUPPORT', 'FINANCE', 'ADMIN', 'CUSTOMER', 'VENDOR'}
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminRole])
+def get_staff_list(request):
+    """
+    GET /api/users/admin/staff/
+    Admin only: list every user with a staff role (ADMIN, MODERATOR, SUPPORT, FINANCE).
+    """
+    staff_users = User.objects.filter(
+        role__in=['ADMIN', 'MODERATOR', 'SUPPORT', 'FINANCE']
+    ).order_by('role', 'date_joined')
+
+    data = [
+        {
+            'id': u.id,
+            'username': u.username,
+            'email': u.email,
+            'first_name': u.first_name,
+            'last_name': u.last_name,
+            'role': u.role,
+            'is_superuser': u.is_superuser,
+            'is_active': u.is_active,
+            'date_joined': u.date_joined.isoformat() if u.date_joined else None,
+        }
+        for u in staff_users
+    ]
+    return Response(data)
+
+
+@api_view(['PUT'])
+@permission_classes([IsAdminRole])
+def update_staff_role(request, user_id):
+    """
+    PUT /api/users/admin/staff/<user_id>/role/
+    Admin only: promote or demote a user's role.
+
+    Body: { "role": "MODERATOR" }
+
+    Allowed target roles: CUSTOMER, VENDOR, MODERATOR, SUPPORT, FINANCE, ADMIN.
+    A non-superuser admin cannot assign the ADMIN role — only a superuser can.
+    A staff member cannot change their own role.
+    """
+    target_user = get_object_or_404(User, pk=user_id)
+
+    if target_user == request.user:
+        return Response(
+            {'error': 'You cannot change your own role.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    new_role = request.data.get('role', '').strip().upper()
+    if not new_role:
+        return Response({'error': 'role field is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    if new_role not in ASSIGNABLE_STAFF_ROLES:
+        return Response(
+            {'error': f'Invalid role. Allowed values: {", ".join(sorted(ASSIGNABLE_STAFF_ROLES))}'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Only superusers may grant the ADMIN role
+    if new_role == 'ADMIN' and not request.user.is_superuser:
+        return Response(
+            {'error': 'Only a superuser can assign the ADMIN role.'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    # Prevent a non-superuser admin from demoting another admin
+    if target_user.role == 'ADMIN' and not request.user.is_superuser:
+        return Response(
+            {'error': 'Only a superuser can change the role of an ADMIN user.'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    old_role = target_user.role
+    target_user.role = new_role
+    target_user.save(update_fields=['role'])
+
+    return Response({
+        'id': target_user.id,
+        'username': target_user.email,
+        'old_role': old_role,
+        'new_role': target_user.role,
+        'message': f'Role updated from {old_role} to {new_role}.',
+    })
