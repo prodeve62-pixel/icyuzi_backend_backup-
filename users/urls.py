@@ -3,7 +3,7 @@ from .views import (
     RegisterView, UserProfileView, EmailTokenObtainPairView, google_login,
     get_subscription_status, request_subscription, get_my_subscriptions,
     approve_subscription, reject_subscription,
-    get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
+    get_all_subscriptions, get_finance_stats, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, manage_vendor, update_subscription_status,
     apply_for_vendor, my_shop,
     get_staff_list, update_staff_role,
@@ -33,6 +33,9 @@ urlpatterns = [
     # Finance/Admin: update status directly (APPROVED → REJECTED → PENDING)
     path('subscription/<int:subscription_id>/status/', update_subscription_status, name='update_subscription_status'),
     
+    # Finance endpoints
+    path('finance/stats/', get_finance_stats, name='finance_stats'),
+
     # Admin endpoints
     path('admin/subscriptions/', get_all_subscriptions, name='admin_subscriptions'),
     path('admin/stats/', get_admin_stats, name='admin_stats'),

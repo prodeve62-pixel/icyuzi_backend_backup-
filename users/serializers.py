@@ -62,6 +62,9 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
     computed_status = serializers.SerializerMethodField()
     user = serializers.IntegerField(source='vendor.user.id', read_only=True)
     user_email = serializers.CharField(source='vendor.user.email', read_only=True)
+    # Explicit aliases so the frontend has unambiguous field names
+    transaction_id = serializers.CharField(source='payment_reference', read_only=True)
+    payment_phone_number = serializers.CharField(source='payment_phone', read_only=True)
 
     # Human-readable labels for each package key
     PLAN_LABELS = {
@@ -73,10 +76,11 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
     class Meta:
         model = VendorSubscription
         fields = [
-            'package', 'plan_name',
-            'id', 'vendor', 'vendor_name', 'amount', 'payment_reference', 'payment_phone',
+            'id', 'vendor', 'vendor_name', 'user', 'user_email',
+            'package', 'plan_name', 'amount',
+            'payment_reference', 'transaction_id',
+            'payment_phone', 'payment_phone_number',
             'payer_name', 'payment_message', 'payment_proof',
-            'user', 'user_email',
             'status', 'computed_status', 'is_active', 'start_date', 'end_date',
             'created_at', 'updated_at', 'approved_at',
             'is_expired', 'days_remaining',
