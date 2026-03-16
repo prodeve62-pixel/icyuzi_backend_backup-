@@ -907,14 +907,18 @@ def update_staff_role(request, user_id):
     """
     PUT /api/admin/users/<user_id>/role/
     Also aliased at: PUT /api/users/admin/staff/<user_id>/role/
+                     PUT /api/users/admin/users/<user_id>/role/
 
     Admin only: change any user's role.
-    Body: { "role": "MODERATOR" }
+    Body: { "role": "CATALOG_MANAGER" }   # case-insensitive
 
-    Allowed roles: CUSTOMER, VENDOR, MODERATOR, SUPPORT, FINANCE, ADMIN.
+    Allowed roles: CUSTOMER, VENDOR, MODERATOR, SUPPORT, FINANCE, ADMIN, CATALOG_MANAGER.
+    Input is normalised to uppercase before saving, so "catalog_manager" and
+    "CATALOG_MANAGER" are both accepted.
+
     Security rules:
       - 403 if caller is not ADMIN or superuser
-      - 400 if role value is invalid
+      - 400 if role value is invalid (includes 'received' key showing what was sent)
       - 404 if target user does not exist
       - 400 if admin tries to demote their own account (anti-lockout)
       - 403 if non-superuser admin tries to assign or change an ADMIN role
