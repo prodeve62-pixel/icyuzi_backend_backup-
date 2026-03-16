@@ -5,17 +5,20 @@ from datetime import timedelta
 
 class User(AbstractUser):
     ROLE_CHOICES = (
-        ('CUSTOMER',  'Customer'),
-        ('VENDOR',    'Vendor'),
-        ('ADMIN',     'Admin'),
-        ('MODERATOR', 'Moderator'),
-        ('SUPPORT',   'Support'),
-        ('FINANCE',   'Finance'),
+        ('CUSTOMER',        'Customer'),
+        ('VENDOR',          'Vendor'),
+        ('ADMIN',           'Admin'),
+        ('MODERATOR',       'Moderator'),
+        ('SUPPORT',         'Support'),
+        ('FINANCE',         'Finance'),
+        ('CATALOG_MANAGER', 'Catalog Manager'),
     )
-    # Staff roles — any role that has elevated permissions
+    # Elevated roles with backend access.
+    # CATALOG_MANAGER is intentionally excluded — its access is strictly limited
+    # to product endpoints only (see users/permissions.py IsCatalogManagerOrAdmin).
     STAFF_ROLES = {'ADMIN', 'MODERATOR', 'SUPPORT', 'FINANCE'}
 
-    role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='CUSTOMER')
+    role = models.CharField(max_length=15, choices=ROLE_CHOICES, default='CUSTOMER')
     phone_number = models.CharField(max_length=15, blank=True, null=True)
     is_verified = models.BooleanField(default=False)
 
