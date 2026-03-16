@@ -10,6 +10,9 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
 from django.utils import timezone
+from django.db.models import Sum, Count, Q
+from django.db.models.functions import TruncDate
+from datetime import timedelta
 import requests
 import secrets
 import hashlib
@@ -431,6 +434,101 @@ def get_all_subscriptions(request):
         import traceback
         tb = traceback.format_exc()
         return Response({'error': str(e), 'traceback': tb}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([IsFinanceOrAdmin])
+def get_finance_stats(request):
+    """
+    GET /api/users/finance/stats/
+
+    Finance and Admin only. Returns aggregated financial analytics:
+
+    {
+      "summary": {
+        "total_count":    <int>,   # all subscriptions ever
+        "pending_count":  <int>,   # awaiting approval
+        "approved_count": <int>,   # active (approved, not expired)
+        "expired_count":  <int>,   # approved but end_date passed
+        "rejected_count": <int>,
+        "total_revenue":  <decimal> # sum of amount for all APPROVED records
+      },
+      "chart_data": [
+        { "date": "2026-03-14", "revenue": 15000.00 },
+        ...                        # one entry per day with revenue in last 30 days
+      ]
+    }
+
+    chart_data is keyed on approved_at date so it reflects when payments were
+    confirmed, not when they were submitted.
+    """
+    try:
+        today = timezone.now().date()
+        thirty_days_ago = today - timedelta(days=29)  # inclusive → 30 days
+
+        all_subs = VendorSubscription.objects.all()
+
+        # ── counts ──────────────────────────────────────────────────────────
+        total_count    = all_subs.count()
+        pending_count  = all_subs.filter(status='PENDING').count()
+        rejected_count = all_subs.filter(status='REJECTED').count()
+
+        approved_qs    = all_subs.filter(status='APPROVED')
+        approved_count = approved_qs.filter(
+            Q(end_date__isnull=True) | Q(end_date__gte=today)
+        ).count()
+        expired_count  = approved_qs.filter(end_date__lt=today).count()
+
+        # ── total revenue ────────────────────────────────────────────────────
+        # Sum all APPROVED subscriptions regardless of expiry — revenue is
+        # realised when the payment is confirmed.
+        total_revenue = (
+            approved_qs.aggregate(total=Sum('amount'))['total'] or 0
+        )
+
+        # ── 30-day daily revenue chart ───────────────────────────────────────
+        # Group by the date the subscription was approved (approved_at).
+        # Only include records approved within the last 30 days.
+        daily_revenue = (
+            approved_qs
+            .filter(approved_at__date__gte=thirty_days_ago)
+            .annotate(day=TruncDate('approved_at'))
+            .values('day')
+            .annotate(revenue=Sum('amount'))
+            .order_by('day')
+        )
+
+        # Build a complete date range so days with no revenue appear as 0.
+        revenue_by_day = {
+            row['day']: float(row['revenue'])
+            for row in daily_revenue
+        }
+        chart_data = []
+        for i in range(30):
+            day = thirty_days_ago + timedelta(days=i)
+            chart_data.append({
+                'date':    day.isoformat(),
+                'revenue': revenue_by_day.get(day, 0.0),
+            })
+
+        return Response({
+            'summary': {
+                'total_count':    total_count,
+                'pending_count':  pending_count,
+                'approved_count': approved_count,
+                'expired_count':  expired_count,
+                'rejected_count': rejected_count,
+                'total_revenue':  float(total_revenue),
+            },
+            'chart_data': chart_data,
+        })
+
+    except Exception as e:
+        import traceback
+        return Response(
+            {'error': str(e), 'traceback': traceback.format_exc()},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
 
 @api_view(['GET'])
