@@ -4,7 +4,7 @@ from .views import (
     get_subscription_status, request_subscription, get_my_subscriptions,
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_admin_stats, get_all_users, get_all_vendors,
-    approve_vendor, manage_vendor,
+    approve_vendor, manage_vendor, update_subscription_status,
     apply_for_vendor, my_shop,
     get_staff_list, update_staff_role,
     # Password reset views
@@ -30,6 +30,8 @@ urlpatterns = [
     path('subscription/my-subscriptions/', get_my_subscriptions, name='my_subscriptions'),
     path('subscription/<int:subscription_id>/approve/', approve_subscription, name='approve_subscription'),
     path('subscription/<int:subscription_id>/reject/', reject_subscription, name='reject_subscription'),
+    # Finance/Admin: update status directly (APPROVED → REJECTED → PENDING)
+    path('subscription/<int:subscription_id>/status/', update_subscription_status, name='update_subscription_status'),
     
     # Admin endpoints
     path('admin/subscriptions/', get_all_subscriptions, name='admin_subscriptions'),

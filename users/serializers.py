@@ -58,21 +58,46 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
     is_expired = serializers.SerializerMethodField()
     days_remaining = serializers.SerializerMethodField()
     package = serializers.CharField()
+    plan_name = serializers.SerializerMethodField()
+    computed_status = serializers.SerializerMethodField()
     user = serializers.IntegerField(source='vendor.user.id', read_only=True)
     user_email = serializers.CharField(source='vendor.user.email', read_only=True)
+
+    # Human-readable labels for each package key
+    PLAN_LABELS = {
+        'BASIC':    'VIP Basic – 3,000 RWF/month',
+        'STANDARD': 'VIP Standard – 5,000 RWF/month',
+        'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+    }
 
     class Meta:
         model = VendorSubscription
         fields = [
-            'package',
+            'package', 'plan_name',
             'id', 'vendor', 'vendor_name', 'amount', 'payment_reference', 'payment_phone',
             'payer_name', 'payment_message', 'payment_proof',
             'user', 'user_email',
-            'status', 'is_active', 'start_date', 'end_date',
+            'status', 'computed_status', 'is_active', 'start_date', 'end_date',
             'created_at', 'updated_at', 'approved_at',
-            'is_expired', 'days_remaining'
+            'is_expired', 'days_remaining',
         ]
         read_only_fields = ['id', 'status', 'is_active', 'start_date', 'end_date', 'approved_at']
+
+    def get_plan_name(self, obj):
+        """Human-readable plan label, e.g. 'VIP Premium – 10,000 RWF/month'."""
+        return self.PLAN_LABELS.get(obj.package, obj.package)
+
+    def get_computed_status(self, obj):
+        """
+        Standardised 4-state status for the frontend:
+          PENDING  – awaiting finance review
+          APPROVED – active, not yet expired
+          EXPIRED  – was approved but end_date has passed
+          REJECTED – declined
+        """
+        if obj.status == 'APPROVED' and obj.is_expired():
+            return 'EXPIRED'
+        return obj.status
 
     def get_is_expired(self, obj):
         return obj.is_expired()
