@@ -42,6 +42,8 @@ urlpatterns = [
     # Staff management (Admin only)
     path('admin/staff/', get_staff_list, name='staff_list'),
     path('admin/staff/<int:user_id>/role/', update_staff_role, name='update_staff_role'),
+    # Alias matching the frontend call: PUT /api/users/admin/users/:id/role/
+    path('admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role_v2'),
 
     # Vendor application (customer → vendor upgrade)
     path('vendor/apply/', apply_for_vendor, name='apply_for_vendor'),
