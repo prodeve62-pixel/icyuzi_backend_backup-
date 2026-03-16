@@ -133,12 +133,14 @@ class ProductSerializer(serializers.ModelSerializer):
         vendor_user = validated_data.pop('vendor', None)
         user = self.context['request'].user
 
-        is_admin = user.is_superuser or user.role == 'ADMIN'
-        if not user.is_authenticated or (user.role not in ['VENDOR', 'ADMIN'] and not user.is_superuser):
+        is_privileged = user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+        if not user.is_authenticated or (
+            getattr(user, 'role', '') not in {'VENDOR', 'ADMIN', 'CATALOG_MANAGER'} and not user.is_superuser
+        ):
             raise serializers.ValidationError({'detail': 'Only vendors can create products'})
 
         if vendor_user is None:
-            if is_admin and admin_vendor_id:
+            if is_privileged and admin_vendor_id:
                 try:
                     vendor_user = User.objects.get(pk=admin_vendor_id)
                 except User.DoesNotExist:
@@ -167,8 +169,9 @@ class ProductSerializer(serializers.ModelSerializer):
         delete_image_ids = validated_data.pop('delete_images', [])
         user = self.context['request'].user
         
-        # Ensure user is the vendor or admin
-        if instance.vendor != user and user.role != 'ADMIN':
+        # Ensure user is the vendor, admin, or catalog manager
+        is_privileged = user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+        if instance.vendor != user and not is_privileged:
             raise serializers.ValidationError({'detail': 'You can only edit your own products'})
         
         # Delete images that were marked for removal

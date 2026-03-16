@@ -69,10 +69,11 @@ class ShopViewSet(viewsets.ModelViewSet):
         queryset = VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category')
         user = getattr(self.request, 'user', None)
 
-        if user and user.is_superuser:
-            # Admins see every shop unfiltered.
+        user_role = getattr(user, 'role', '') if user and user.is_authenticated else ''
+        if user and (user.is_superuser or user_role in {'ADMIN', 'CATALOG_MANAGER'}):
+            # Admins and catalog managers see every shop unfiltered.
             pass
-        elif user and user.is_authenticated and user.role in ['VENDOR', 'ADMIN']:
+        elif user and user.is_authenticated and user_role == 'VENDOR':
             # Authenticated vendors see publicly-visible shops PLUS their own shop
             # (so they can access their dashboard even with an expired subscription).
             queryset = queryset.filter(
@@ -147,7 +148,9 @@ class ShopViewSet(viewsets.ModelViewSet):
         )
         user = request.user
         is_owner = user and user.is_authenticated and shop.user_id == user.pk
-        is_admin = user and user.is_authenticated and (user.is_superuser or getattr(user, 'role', None) == 'ADMIN')
+        is_admin = user and user.is_authenticated and (
+            user.is_superuser or getattr(user, 'role', None) in {'ADMIN', 'CATALOG_MANAGER'}
+        )
 
         if not (is_owner or is_admin) and not shop.can_shop_be_visible():
             return Response(
@@ -187,7 +190,9 @@ class ShopViewSet(viewsets.ModelViewSet):
         )
         user = request.user
         is_owner = user and user.is_authenticated and shop.user_id == user.pk
-        is_admin = user and user.is_authenticated and (user.is_superuser or getattr(user, 'role', None) == 'ADMIN')
+        is_admin = user and user.is_authenticated and (
+            user.is_superuser or getattr(user, 'role', None) in {'ADMIN', 'CATALOG_MANAGER'}
+        )
 
         if not (is_owner or is_admin) and not shop.can_shop_be_visible():
             return Response(
@@ -280,6 +285,12 @@ class ProductViewSet(viewsets.ModelViewSet):
             if category_slug:
                 queryset = queryset.filter(category__slug=category_slug)
 
+            # ADMIN and CATALOG_MANAGER see ALL products regardless of shop visibility
+            if user and user.is_authenticated and (
+                user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+            ):
+                return queryset
+
             # Vendors see all their products + all active public products
             if user and user.is_authenticated and user.role == 'VENDOR':
                 queryset = queryset.filter(models.Q(is_active=True) | models.Q(vendor=user))
@@ -313,7 +324,9 @@ class ProductViewSet(viewsets.ModelViewSet):
     
     def perform_create(self, serializer):
         vendor_id = self.request.data.get('vendor')
-        if vendor_id and (self.request.user.is_superuser or self.request.user.role == 'ADMIN'):
+        user = self.request.user
+        can_assign = user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+        if vendor_id and can_assign:
             User = get_user_model()
             vendor_user = get_object_or_404(User, id=int(vendor_id))
             serializer.save(vendor=vendor_user)

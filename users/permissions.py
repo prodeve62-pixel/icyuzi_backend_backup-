@@ -110,3 +110,16 @@ class IsSupportOrAdmin(BasePermission):
         if not (user and user.is_authenticated):
             return False
         return user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'SUPPORT'}
+
+
+class IsCatalogManagerOrAdmin(BasePermission):
+    """
+    Passes for ADMIN or CATALOG_MANAGER.
+    CATALOG_MANAGER has strictly limited access — product endpoints only.
+    All other admin endpoints must explicitly exclude this role.
+    """
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
