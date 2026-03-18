@@ -4,6 +4,7 @@ from .models import User, VendorProfile, VendorSubscription
 
 class VendorProfileInline(admin.StackedInline):
     model = VendorProfile
+    fk_name = 'user'   # VendorProfile now has two FKs to User (user + onboarded_by); be explicit
     can_delete = False
     verbose_name_plural = 'Vendor Profile'
 
