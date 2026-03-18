@@ -132,9 +132,28 @@ def today_territories(request):
     return Response(serializer.data)
 
 
-@api_view(['POST'])
+@api_view(['GET', 'POST'])
 @permission_classes([IsAgentOrAdmin])
-def register_vendor(request):
+def vendors(request):
+    """
+    GET  /api/agent/vendors/   – list vendors onboarded by this agent
+    POST /api/agent/vendors/   – register a new vendor on the spot
+    """
+    if request.method == 'GET':
+        return _list_vendors(request)
+    return _register_vendor(request)
+
+
+def _list_vendors(request):
+    """Return all vendors onboarded by the requesting agent."""
+    profiles = VendorProfile.objects.filter(
+        onboarded_by=request.user
+    ).select_related('user', 'province', 'district', 'sector', 'category').order_by('-id')
+    serializer = VendorProfileSerializer(profiles, many=True, context={'request': request})
+    return Response(serializer.data)
+
+
+def _register_vendor(request):
     """
     POST /api/agent/vendors/
 
@@ -150,7 +169,7 @@ def register_vendor(request):
       address     – physical address of the shop
 
     Optional:
-      category    – integer ID of a products.Category
+      category    – category name string (e.g. "Fashion") or integer PK
 
     On success:
       • User is created with role=VENDOR
@@ -169,7 +188,7 @@ def register_vendor(request):
     shop_name   = (request.data.get('shop_name')    or '').strip()
     handle      = (request.data.get('handle')       or '').strip().lower().lstrip('@')
     address     = (request.data.get('address')      or '').strip()
-    category_id = request.data.get('category')
+    category_raw = request.data.get('category')
 
     # ── Required-field validation ──────────────────────────────────────────
     errors = {}
@@ -205,15 +224,33 @@ def register_vendor(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    # ── Resolve optional FK: category ─────────────────────────────────────
+    # ── Resolve optional FK: category (accepts name string or integer PK) ──
     category = None
-    if category_id:
+    if category_raw not in (None, ''):
         from products.models import Category
+        # Try integer PK first
         try:
-            category = Category.objects.get(pk=int(category_id))
-        except (Category.DoesNotExist, ValueError, TypeError):
+            category = Category.objects.get(pk=int(category_raw))
+        except (ValueError, TypeError):
+            # Not an int — treat as a name string; find by name_en (case-insensitive) or create
+            category_name = str(category_raw).strip()
+            category = Category.objects.filter(name_en__iexact=category_name).first()
+            if not category:
+                slug = category_name.lower().replace(' ', '-')
+                # Ensure slug uniqueness
+                base_slug = slug
+                counter = 1
+                while Category.objects.filter(slug=slug).exists():
+                    slug = f'{base_slug}-{counter}'
+                    counter += 1
+                category = Category.objects.create(
+                    name_en=category_name,
+                    name_rw=category_name,
+                    slug=slug,
+                )
+        except Category.DoesNotExist:
             return Response(
-                {'error': f'Category with id "{category_id}" does not exist.', 'field': 'category'},
+                {'error': f'Category with id "{category_raw}" does not exist.', 'field': 'category'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -357,4 +394,65 @@ def agent_dashboard(request):
             '5000': 1500,
             '10000': 2000,
         },
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAgentOrAdmin])
+def agent_earnings(request):
+    """
+    GET /api/agent/earnings/
+
+    Returns a breakdown of commissions earned by the agent across all their
+    onboarded vendors that have an APPROVED subscription.
+
+    Response fields:
+      total_earnings        – sum of all commissions in RWF
+      vendor_count          – number of vendors onboarded
+      paid_vendor_count     – vendors with an APPROVED subscription
+      commission_schedule   – the fixed commission map
+      vendors               – per-vendor commission details
+    """
+    agent = request.user
+
+    onboarded_profiles = VendorProfile.objects.filter(
+        onboarded_by=agent
+    ).select_related('user', 'category')
+
+    vendor_list = []
+    total_earnings = 0
+    paid_vendor_count = 0
+
+    for profile in onboarded_profiles:
+        latest_sub = VendorSubscription.objects.filter(
+            vendor=profile, status='APPROVED'
+        ).order_by('-created_at').first()
+
+        commission = 0
+        subscription_amount = None
+        if latest_sub:
+            subscription_amount = float(latest_sub.amount)
+            commission = COMMISSION_MAP.get(int(latest_sub.amount), 0)
+            total_earnings += commission
+            paid_vendor_count += 1
+
+        vendor_list.append({
+            'id': profile.id,
+            'shop_name': profile.shop_name,
+            'handle': profile.handle,
+            'email': profile.user.email,
+            'subscription_amount': subscription_amount,
+            'commission': commission,
+        })
+
+    return Response({
+        'total_earnings': total_earnings,
+        'vendor_count': len(vendor_list),
+        'paid_vendor_count': paid_vendor_count,
+        'commission_schedule': {
+            '3000': 1000,
+            '5000': 1500,
+            '10000': 2000,
+        },
+        'vendors': vendor_list,
     })
