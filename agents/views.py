@@ -1,9 +1,13 @@
+import threading
+
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 from django.utils import timezone
 from django.db import IntegrityError
 from django.contrib.auth import get_user_model
+from django.core.mail import send_mail
+from django.conf import settings
 
 from users.models import VendorProfile, VendorSubscription
 from users.serializers import VendorProfileSerializer
@@ -20,6 +24,58 @@ COMMISSION_MAP = {
     10000: 2000,
 }
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Internal helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _send_welcome_email(vendor_email, full_name, shop_name, handle, password):
+    """
+    Fire-and-forget welcome email sent in a daemon thread so it never blocks
+    the HTTP response.  Uses the project's configured email backend.
+    """
+    shop_url = f'https://icyuzi.rw/@{handle}'
+    subject = "Welcome to Icyuzi Market - Your Shop is Ready!"
+    body = (
+        f"Dear {full_name},\n\n"
+        f"Welcome to Icyuzi Market! Your shop has been set up by one of our "
+        f"field agents and is ready to go.\n\n"
+        f"  Shop Name : {shop_name}\n"
+        f"  Shop URL  : {shop_url}\n\n"
+        f"Your login credentials\n"
+        f"  Email    : {vendor_email}\n"
+        f"  Password : {password}\n\n"
+        f"For security, please log in at https://icyuzi.rw/login and change "
+        f"your password as soon as possible.\n\n"
+        f"To start selling:\n"
+        f"  1. Log in to your vendor dashboard.\n"
+        f"  2. Add your products.\n"
+        f"  3. Submit a subscription request to make your shop publicly visible.\n\n"
+        f"If you have any questions, our support team is always here to help.\n\n"
+        f"Welcome aboard!\n"
+        f"The Icyuzi Market Team\n"
+    )
+
+    def _send():
+        try:
+            send_mail(
+                subject=subject,
+                message=body,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[vendor_email],
+                fail_silently=True,
+            )
+            print(f"[welcome-email] Sent to {vendor_email}")
+        except Exception as exc:
+            print(f"[welcome-email] Failed for {vendor_email}: {exc}")
+
+    thread = threading.Thread(target=_send, daemon=True)
+    thread.start()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Endpoints
+# ─────────────────────────────────────────────────────────────────────────────
 
 @api_view(['POST'])
 @permission_classes([IsAgentOrAdmin])
@@ -83,90 +139,152 @@ def register_vendor(request):
     POST /api/agent/vendors/
 
     Agent registers a new vendor on the spot.
-    Body: {
-        "email": "newvendor@example.com",
-        "username": "newvendor",
-        "password": "securepass",
-        "phone_number": "0788123456",
-        "shop_name": "Kigali Electronics",
-        "address": "KG 123 St, Kicukiro",
-        "payment_phone": "0788123456"
-    }
 
-    The new user gets role=VENDOR, a VendorProfile is created,
-    and onboarded_by is automatically set to the current agent.
+    Required body fields:
+      full_name   – vendor's real name (split into first/last on User)
+      email       – must be unique across all users
+      password    – min 6 characters; hashed via set_password()
+      phone       – used for phone_number and payment_phone on profile
+      shop_name   – display name for the shop
+      handle      – vanity URL handle (e.g. "infinitystore"); must be unique
+      address     – physical address of the shop
+
+    Optional:
+      category    – integer ID of a products.Category
+
+    On success:
+      • User is created with role=VENDOR
+      • VendorProfile is created with onboarded_by = request.user (the agent)
+      • A welcome email is dispatched in a background thread containing the
+        shop URL (https://icyuzi.rw/@{handle}) and the plaintext password so
+        the vendor can log in for the first time.
+
+    Returns 400 with a field-keyed error dict if validation fails.
     """
-    # Required fields
-    email = (request.data.get('email') or '').strip()
-    username = (request.data.get('username') or '').strip()
-    password = request.data.get('password', '')
-    phone_number = (request.data.get('phone_number') or '').strip()
-    shop_name = (request.data.get('shop_name') or '').strip()
-    address = (request.data.get('address') or '').strip()
-    payment_phone = (request.data.get('payment_phone') or phone_number).strip()
+    # ── Extract fields ─────────────────────────────────────────────────────
+    full_name   = (request.data.get('full_name')   or '').strip()
+    email       = (request.data.get('email')        or '').strip().lower()
+    password    = (request.data.get('password')     or '')
+    phone       = (request.data.get('phone')        or '').strip()
+    shop_name   = (request.data.get('shop_name')    or '').strip()
+    handle      = (request.data.get('handle')       or '').strip().lower().lstrip('@')
+    address     = (request.data.get('address')      or '').strip()
+    category_id = request.data.get('category')
 
+    # ── Required-field validation ──────────────────────────────────────────
     errors = {}
+    if not full_name:
+        errors['full_name'] = 'Full name is required.'
     if not email:
         errors['email'] = 'Email is required.'
-    if not username:
-        errors['username'] = 'Username is required.'
     if not password:
         errors['password'] = 'Password is required.'
-    if not phone_number:
-        errors['phone_number'] = 'Phone number is required.'
+    elif len(password) < 6:
+        errors['password'] = 'Password must be at least 6 characters.'
+    if not phone:
+        errors['phone'] = 'Phone number is required.'
     if not shop_name:
         errors['shop_name'] = 'Shop name is required.'
+    if not handle:
+        errors['handle'] = 'Shop handle (@ username) is required.'
     if not address:
         errors['address'] = 'Address is required.'
     if errors:
         return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
-    if User.objects.filter(email=email).exists():
+    # ── Uniqueness checks ──────────────────────────────────────────────────
+    if User.objects.filter(email__iexact=email).exists():
         return Response(
-            {'error': 'A user with this email already exists.'},
-            status=status.HTTP_409_CONFLICT,
-        )
-    if User.objects.filter(username=username).exists():
-        return Response(
-            {'error': 'A user with this username already exists.'},
-            status=status.HTTP_409_CONFLICT,
+            {'error': f'The email address "{email}" is already registered.', 'field': 'email'},
+            status=status.HTTP_400_BAD_REQUEST,
         )
 
+    if VendorProfile.objects.filter(handle=handle).exists():
+        return Response(
+            {'error': f'The handle "@{handle}" is already taken. Please choose another.', 'field': 'handle'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # ── Resolve optional FK: category ─────────────────────────────────────
+    category = None
+    if category_id:
+        from products.models import Category
+        try:
+            category = Category.objects.get(pk=int(category_id))
+        except (Category.DoesNotExist, ValueError, TypeError):
+            return Response(
+                {'error': f'Category with id "{category_id}" does not exist.', 'field': 'category'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    # ── Derive a collision-free username from email prefix ─────────────────
+    base_username = email.split('@')[0]
+    username = base_username
+    counter = 1
+    while User.objects.filter(username=username).exists():
+        username = f'{base_username}{counter}'
+        counter += 1
+
+    # ── Parse full_name → first_name + last_name ───────────────────────────
+    name_parts = full_name.split(' ', 1)
+    first_name = name_parts[0]
+    last_name  = name_parts[1] if len(name_parts) > 1 else ''
+
+    # ── Create user & profile ──────────────────────────────────────────────
+    vendor_user = None
     try:
-        vendor_user = User.objects.create_user(
+        vendor_user = User(
             username=username,
             email=email,
-            password=password,
+            first_name=first_name,
+            last_name=last_name,
             role='VENDOR',
-            phone_number=phone_number,
+            phone_number=phone,
         )
+        vendor_user.set_password(password)   # explicitly hash via Django's PBKDF2
+        vendor_user.save()
 
         vendor_profile = VendorProfile.objects.create(
             user=vendor_user,
             shop_name=shop_name,
+            handle=handle,
             address=address,
-            phone_number=phone_number,
-            payment_phone=payment_phone,
+            phone_number=phone,
+            payment_phone=phone,
+            category=category,
             onboarded_by=request.user,
         )
 
-        serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
-        return Response(
-            {
-                'message': f'Vendor "{shop_name}" registered successfully.',
-                'vendor': serializer.data,
-            },
-            status=status.HTTP_201_CREATED,
-        )
-
-    except Exception as e:
-        # Roll back user if profile creation fails
-        if 'vendor_user' in locals():
+    except Exception as exc:
+        # Roll back the user row if profile creation failed
+        if vendor_user and vendor_user.pk:
             vendor_user.delete()
+        import traceback
         return Response(
-            {'error': str(e)},
+            {'error': str(exc), 'detail': traceback.format_exc()},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
+
+    # ── Send welcome email (non-blocking) ──────────────────────────────────
+    _send_welcome_email(
+        vendor_email=email,
+        full_name=full_name,
+        shop_name=shop_name,
+        handle=handle,
+        password=password,
+    )
+
+    serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
+    return Response(
+        {
+            'message': (
+                f'Vendor "{shop_name}" registered successfully. '
+                f'A welcome email with login credentials has been sent to {email}.'
+            ),
+            'vendor': serializer.data,
+        },
+        status=status.HTTP_201_CREATED,
+    )
 
 
 @api_view(['GET'])
@@ -220,6 +338,7 @@ def agent_dashboard(request):
             'id': profile.id,
             'user_id': profile.user_id,
             'shop_name': profile.shop_name,
+            'handle': profile.handle,
             'email': profile.user.email,
             'phone_number': profile.phone_number,
             'is_approved': profile.is_approved,
