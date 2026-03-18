@@ -77,17 +77,25 @@ def _send_welcome_email(vendor_email, full_name, shop_name, handle, password):
 # Endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 
-@api_view(['POST'])
+@api_view(['GET', 'POST'])
 @permission_classes([IsAgentOrAdmin])
-def claim_territory(request):
+def territories(request):
     """
-    POST /api/agent/territory/
+    GET  /api/agent/territories/  – list this agent's territory claims for today
+    POST /api/agent/territories/  – claim a new territory for today
 
-    Agent submits their working location for today.
-    Body: { "location_name": "Kicukiro Centre" }
-
-    Returns 201 on success, 409 if that location is already claimed today.
+    POST body: { "location_name": "Kicukiro Centre" }
+    Returns 201 on claim success, 409 if that location is already claimed today.
     """
+    if request.method == 'GET':
+        today = timezone.now().date()
+        claims = AgentTerritory.objects.filter(
+            agent=request.user, date=today
+        ).order_by('-created_at')
+        serializer = AgentTerritorySerializer(claims, many=True)
+        return Response(serializer.data)
+
+    # POST — claim a territory
     location_name = (request.data.get('location_name') or '').strip()
     if not location_name:
         return Response(
@@ -96,7 +104,6 @@ def claim_territory(request):
         )
 
     today = timezone.now().date()
-
     try:
         territory = AgentTerritory.objects.create(
             agent=request.user,
@@ -122,6 +129,7 @@ def claim_territory(request):
 def today_territories(request):
     """
     GET /api/agent/territory/today/
+    GET /api/agent/territories/today/
 
     Returns all territory claims for today across all agents.
     Agents use this to see which locations are already taken.
@@ -355,21 +363,34 @@ def agent_dashboard(request):
         onboarded_by=agent
     ).select_related('user', 'province', 'district', 'sector', 'category')
 
+    PLAN_LABELS = {
+        'BASIC':    'VIP Basic – 3,000 RWF/month',
+        'STANDARD': 'VIP Standard – 5,000 RWF/month',
+        'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+    }
+
     vendor_list = []
-    total_earnings = 0
+    total_commission = 0
 
     for profile in onboarded_profiles:
-        # Find the latest APPROVED subscription for this vendor
         latest_sub = VendorSubscription.objects.filter(
             vendor=profile, status='APPROVED'
         ).order_by('-created_at').first()
 
         commission = 0
         subscription_amount = None
+        plan_name = None
+        vendor_sub_status = 'Pending'
+
         if latest_sub:
             subscription_amount = float(latest_sub.amount)
             commission = COMMISSION_MAP.get(int(latest_sub.amount), 0)
-            total_earnings += commission
+            is_expired = latest_sub.is_expired() if hasattr(latest_sub, 'is_expired') else (
+                latest_sub.end_date is not None and latest_sub.end_date < today
+            )
+            vendor_sub_status = 'Expired' if is_expired else 'Active'
+            plan_name = PLAN_LABELS.get(latest_sub.package, latest_sub.package)
+            total_commission += commission
 
         vendor_list.append({
             'id': profile.id,
@@ -379,7 +400,8 @@ def agent_dashboard(request):
             'email': profile.user.email,
             'phone_number': profile.phone_number,
             'is_approved': profile.is_approved,
-            'subscription_status': profile.get_subscription_status(),
+            'subscription_status': vendor_sub_status,
+            'plan_name': plan_name,
             'subscription_amount': subscription_amount,
             'commission': commission,
         })
@@ -388,7 +410,9 @@ def agent_dashboard(request):
         'today_territories': territory_data,
         'vendors_onboarded': vendor_list,
         'vendor_count': len(vendor_list),
-        'total_earnings': total_earnings,
+        'total_commission': total_commission,
+        'unpaid_commission': total_commission,
+        'earned_commission': 0,
         'commission_schedule': {
             '3000': 1000,
             '5000': 1500,
@@ -403,56 +427,95 @@ def agent_earnings(request):
     """
     GET /api/agent/earnings/
 
-    Returns a breakdown of commissions earned by the agent across all their
-    onboarded vendors that have an APPROVED subscription.
+    Returns a full commission breakdown for the agent.
+
+    Commission rules (based on the vendor's latest APPROVED subscription):
+      No active/approved subscription  → commission = 0,  status = 'Pending'
+      APPROVED, plan 3,000 RWF         → commission = 1,000 RWF
+      APPROVED, plan 5,000 RWF         → commission = 1,500 RWF
+      APPROVED, plan 10,000 RWF        → commission = 2,000 RWF
 
     Response fields:
-      total_earnings        – sum of all commissions in RWF
-      vendor_count          – number of vendors onboarded
-      paid_vendor_count     – vendors with an APPROVED subscription
-      commission_schedule   – the fixed commission map
-      vendors               – per-vendor commission details
+      total_commission   – sum of all commissions from APPROVED vendors
+      unpaid_commission  – commissions not yet paid out to the agent
+      earned_commission  – commissions already paid out (requires payout tracking; 0 until implemented)
+      vendor_count       – total vendors onboarded by this agent
+      active_vendor_count – vendors with a current APPROVED (non-expired) subscription
+      commission_schedule – the fixed commission map
+      vendors             – per-vendor detail rows
     """
     agent = request.user
+    from django.utils import timezone as tz
 
     onboarded_profiles = VendorProfile.objects.filter(
         onboarded_by=agent
-    ).select_related('user', 'category')
+    ).select_related('user', 'category').order_by('-id')
 
-    vendor_list = []
-    total_earnings = 0
-    paid_vendor_count = 0
+    vendor_rows = []
+    total_commission = 0
+    active_vendor_count = 0
+
+    PLAN_LABELS = {
+        'BASIC':    'VIP Basic – 3,000 RWF/month',
+        'STANDARD': 'VIP Standard – 5,000 RWF/month',
+        'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+    }
 
     for profile in onboarded_profiles:
+        # Latest APPROVED subscription
         latest_sub = VendorSubscription.objects.filter(
             vendor=profile, status='APPROVED'
         ).order_by('-created_at').first()
 
         commission = 0
         subscription_amount = None
+        plan_name = None
+        vendor_sub_status = 'Pending'   # no active subscription
+
         if latest_sub:
             subscription_amount = float(latest_sub.amount)
             commission = COMMISSION_MAP.get(int(latest_sub.amount), 0)
-            total_earnings += commission
-            paid_vendor_count += 1
 
-        vendor_list.append({
+            # Check whether the subscription is still active (not expired)
+            is_expired = latest_sub.is_expired() if hasattr(latest_sub, 'is_expired') else (
+                latest_sub.end_date is not None and latest_sub.end_date < tz.now().date()
+            )
+
+            if is_expired:
+                vendor_sub_status = 'Expired'
+            else:
+                vendor_sub_status = 'Active'
+                active_vendor_count += 1
+
+            plan_name = PLAN_LABELS.get(latest_sub.package, latest_sub.package)
+            total_commission += commission
+
+        vendor_rows.append({
             'id': profile.id,
             'shop_name': profile.shop_name,
             'handle': profile.handle,
             'email': profile.user.email,
+            'phone_number': profile.phone_number,
+            'subscription_status': vendor_sub_status,
+            'plan_name': plan_name,
             'subscription_amount': subscription_amount,
             'commission': commission,
         })
 
+    # No payout-tracking model exists yet — all commissions are "unpaid"
+    earned_commission = 0
+    unpaid_commission = total_commission
+
     return Response({
-        'total_earnings': total_earnings,
-        'vendor_count': len(vendor_list),
-        'paid_vendor_count': paid_vendor_count,
+        'total_commission': total_commission,
+        'unpaid_commission': unpaid_commission,
+        'earned_commission': earned_commission,
+        'vendor_count': len(vendor_rows),
+        'active_vendor_count': active_vendor_count,
         'commission_schedule': {
             '3000': 1000,
             '5000': 1500,
             '10000': 2000,
         },
-        'vendors': vendor_list,
+        'vendors': vendor_rows,
     })
