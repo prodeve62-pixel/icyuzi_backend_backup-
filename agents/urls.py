@@ -1,19 +1,20 @@
 from django.urls import path
-from .views import claim_territory, today_territories, vendors, agent_dashboard, agent_earnings
+from .views import territories, today_territories, vendors, agent_dashboard, agent_earnings
 
 urlpatterns = [
-    # Territory endpoints (singular and plural aliases for frontend compatibility)
-    path('territory/', claim_territory, name='agent_claim_territory'),
-    path('territory/today/', today_territories, name='agent_today_territories'),
-    path('territories/', claim_territory, name='agent_claim_territory_plural'),
-    path('territories/today/', today_territories, name='agent_today_territories_plural'),
+    # Territory: GET lists today's agent claims, POST claims a new one.
+    # Both singular and plural paths are supported for frontend compatibility.
+    path('territory/', territories, name='agent_territory'),
+    path('territory/today/', today_territories, name='agent_territory_today'),
+    path('territories/', territories, name='agent_territories'),
+    path('territories/today/', today_territories, name='agent_territories_today'),
 
-    # Vendors: GET to list, POST to register
+    # Vendors: GET lists agent's onboarded vendors, POST registers a new one.
     path('vendors/', vendors, name='agent_vendors'),
 
-    # Earnings breakdown
+    # Earnings breakdown with commission math.
     path('earnings/', agent_earnings, name='agent_earnings'),
 
-    # Full dashboard summary
+    # Full dashboard summary (territories + vendors + earnings).
     path('dashboard/', agent_dashboard, name='agent_dashboard'),
 ]
