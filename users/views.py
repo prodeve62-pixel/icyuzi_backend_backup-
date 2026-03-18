@@ -1031,7 +1031,7 @@ def my_shop(request):
 # ============= STAFF MANAGEMENT VIEWS =============
 
 ASSIGNABLE_STAFF_ROLES = {
-    'customer', 'vendor', 'admin', 'moderator', 'support', 'finance', 'catalog_manager'
+    'customer', 'vendor', 'admin', 'moderator', 'support', 'finance', 'catalog_manager', 'agent'
 }
 
 

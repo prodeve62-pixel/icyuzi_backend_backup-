@@ -123,3 +123,16 @@ class IsCatalogManagerOrAdmin(BasePermission):
         if not (user and user.is_authenticated):
             return False
         return user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+
+
+class IsAgentOrAdmin(BasePermission):
+    """
+    Passes for ADMIN or AGENT (field agent).
+    AGENT access is strictly limited to agent-specific endpoints
+    (territory claims, vendor onboarding, agent dashboard).
+    """
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'AGENT'}

@@ -12,6 +12,7 @@ class User(AbstractUser):
         ('SUPPORT',         'Support'),
         ('FINANCE',         'Finance'),
         ('CATALOG_MANAGER', 'Catalog Manager'),
+        ('AGENT',           'Field Agent'),
     )
     # Elevated roles with backend access.
     # CATALOG_MANAGER is intentionally excluded — its access is strictly limited
@@ -48,6 +49,8 @@ class VendorProfile(models.Model):
     # Vanity handle (e.g. "infinitystore") — used for /api/shops/handle/<handle>/
     handle = models.CharField(max_length=50, unique=True, null=True, blank=True)
     view_count = models.PositiveIntegerField(default=0)
+    # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
+    onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
     # Category field
     category = models.ForeignKey('products.Category', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')

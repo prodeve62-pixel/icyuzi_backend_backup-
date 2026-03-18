@@ -123,6 +123,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     sector_name_rw = serializers.SerializerMethodField()
     category_name_en = serializers.SerializerMethodField()
     category_name_rw = serializers.SerializerMethodField()
+    category_slug = serializers.SerializerMethodField()
+    category_image = serializers.SerializerMethodField()
     subscription_status = serializers.SerializerMethodField()
     latest_subscription = serializers.SerializerMethodField()
     owner_name = serializers.SerializerMethodField()
@@ -138,7 +140,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'subscription_expiry',
             'handle', 'view_count',
-            'category', 'category_name_en', 'category_name_rw',
+            'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
             'district_name_en', 'district_name_rw',
@@ -204,6 +206,17 @@ class VendorProfileSerializer(serializers.ModelSerializer):
 
     def get_category_name_rw(self, obj):
         return getattr(obj.category, 'name_rw', None) if obj.category else None
+
+    def get_category_slug(self, obj):
+        return getattr(obj.category, 'slug', None) if obj.category else None
+
+    def get_category_image(self, obj):
+        if not obj.category or not obj.category.image:
+            return None
+        request = self.context.get('request')
+        if request:
+            return request.build_absolute_uri(obj.category.image.url)
+        return obj.category.image.url
 
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()
