@@ -115,37 +115,39 @@ def admin_agent_list(request):
       total_pending_payouts    – RWF sum of all unpaid commissions across agents
       total_agent_vendors      – total vendors onboarded by any agent
     """
-    # Annotate vendor count at DB level using the FK related_name so it's a
-    # single query rather than N+1, and guaranteed to match what the DB holds.
-    agents = (
-        User.objects.filter(role__iexact='AGENT')
-        .annotate(vendors_onboarded_count=Count('onboarded_vendors', distinct=True))
-        .order_by('-date_joined')
-    )
+    # Fetch agents — no annotation needed; we build counts separately below.
+    agents = User.objects.filter(role__iexact='AGENT').order_by('-date_joined')
 
     # Debug log — visible in Railway container logs.
     agent_count = agents.count()
     print(f"[admin_agent_list] Found {agent_count} agents with role='AGENT'")
 
-    # Summary-level vendor total: count every shop that was onboarded by any agent.
-    total_agent_vendors = VendorProfile.objects.filter(
-        onboarded_by__isnull=False
-    ).count()
-    print(f"[admin_agent_list] Total agent-onboarded vendors: {total_agent_vendors}")
+    # Build a vendor-count dict keyed by agent (User) ID.
+    # Querying VendorProfile directly avoids the multi-FK JOIN ambiguity that
+    # can make Count('onboarded_vendors') return 0 on the User queryset.
+    vendor_count_by_agent = dict(
+        VendorProfile.objects.filter(onboarded_by__isnull=False)
+        .values('onboarded_by_id')
+        .annotate(cnt=Count('id'))
+        .values_list('onboarded_by_id', 'cnt')
+    )
+    print(f"[admin_agent_list] vendor_count_by_agent={vendor_count_by_agent}")
+
+    # Summary-level total: every vendor onboarded by any agent.
+    total_agent_vendors = sum(vendor_count_by_agent.values())
 
     agent_rows = []
     total_pending_payouts = 0
 
     for agent in agents:
-        # Use the annotated count — already computed by the DB, no extra query.
-        vendor_count = agent.vendors_onboarded_count
+        vendor_count = vendor_count_by_agent.get(agent.id, 0)
 
-        # All APPROVED subscriptions for vendors onboarded by this agent.
-        # Use the related_name 'onboarded_vendors' to get vendor IDs.
+        # Get vendor IDs via a direct filter — avoids multi-FK reverse-relation issues.
         vendor_ids = list(
-            agent.onboarded_vendors.values_list('id', flat=True)
+            VendorProfile.objects.filter(onboarded_by_id=agent.id)
+            .values_list('id', flat=True)
         )
-        print(f"[admin_agent_list] Agent {agent.username} → vendor_ids={vendor_ids}")
+        print(f"[admin_agent_list] Agent {agent.username} (id={agent.id}) → vendor_count={vendor_count}, vendor_ids={vendor_ids}")
 
         approved_subs = list(
             VendorSubscription.objects.filter(
