@@ -31,7 +31,7 @@ PLAN_LABELS = {
 
 
 def _commission_for_sub(sub):
-    """Return the RWF commission amount for a VendorSubscription instance."""
+    """Return the RWF commission integer for a VendorSubscription instance."""
     try:
         return COMMISSION_MAP.get(int(sub.amount), 0)
     except (TypeError, ValueError):
@@ -47,24 +47,43 @@ def _sub_is_expired(sub):
 
 def _sync_commission_records(agent, approved_subs):
     """
-    Ensure an AgentCommission record exists for every APPROVED subscription
-    belonging to vendors onboarded by this agent.  Records are created with
-    is_paid=False so they can be paid out later.
+    Ensure an AgentCommission row exists for every APPROVED subscription
+    belonging to vendors onboarded by this agent.  New rows default to
+    is_paid=False.
 
-    Returns the queryset of all AgentCommission records for this agent.
+    Returns a dict keyed by subscription_id for fast lookups.
     """
     for sub in approved_subs:
-        commission_amount = _commission_for_sub(sub)
         AgentCommission.objects.get_or_create(
             agent=agent,
             subscription=sub,
             defaults={
                 'vendor': sub.vendor,
-                'amount': commission_amount,
+                'amount': _commission_for_sub(sub),
                 'is_paid': False,
             },
         )
-    return AgentCommission.objects.filter(agent=agent)
+    records = AgentCommission.objects.filter(agent=agent)
+    return {r.subscription_id: r for r in records}
+
+
+def _agent_territory_rows(agent, today_only=False):
+    """
+    Return a list of territory dicts for an agent.
+    If today_only=True, restrict to today's claims; otherwise return all.
+    """
+    qs = AgentTerritory.objects.filter(agent=agent).order_by('-date', '-created_at')
+    if today_only:
+        qs = qs.filter(date=timezone.now().date())
+    return [
+        {
+            'id': t.id,
+            'location_name': t.location_name,
+            'date': t.date.isoformat(),
+            'claimed_at': t.created_at.isoformat(),
+        }
+        for t in qs
+    ]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -82,18 +101,22 @@ def admin_agent_list(request):
 
     Per-agent fields:
       id, username, email, phone_number, date_joined
-      total_vendors_onboarded  – vendors where onboarded_by = agent
-      pending_commission       – RWF sum of unpaid (is_paid=False) commissions
-      total_earned             – RWF sum of paid (is_paid=True) commissions
-      last_active_territory    – most recent location claim (or null)
-      last_active_date         – date of that claim
+      total_vendors_onboarded  – count of vendors where onboarded_by = agent
+      pending_commission       – RWF integer sum of unpaid commissions
+      total_paid               – RWF integer sum of paid commissions
+      claimed_places           – list of all territory claims for this agent
+                                 (location_name, date, claimed_at)
+      last_active_territory    – most recent location_name (or null)
+      last_active_date         – date of that claim (or null)
 
     Top-level summary:
       total_agents             – number of agents on the platform
       total_pending_payouts    – RWF sum of all unpaid commissions across agents
       total_agent_vendors      – total vendors onboarded by any agent
     """
-    agents = User.objects.filter(role='AGENT').order_by('-date_joined')
+    # Use iexact so the query works even if the stored value differs in case.
+    # The canonical stored value is 'AGENT' (see users/models.py ROLE_CHOICES).
+    agents = User.objects.filter(role__iexact='AGENT').order_by('-date_joined')
 
     agent_rows = []
     total_pending_payouts = 0
@@ -105,41 +128,42 @@ def admin_agent_list(request):
         vendor_count = vendors.count()
         total_agent_vendors += vendor_count
 
-        # Latest APPROVED subscriptions for each onboarded vendor
-        vendor_ids = vendors.values_list('id', flat=True)
-        approved_subs = VendorSubscription.objects.filter(
-            vendor_id__in=vendor_ids, status='APPROVED'
-        ).select_related('vendor')
+        # All APPROVED subscriptions for this agent's vendors
+        vendor_ids = list(vendors.values_list('id', flat=True))
+        approved_subs = list(
+            VendorSubscription.objects.filter(
+                vendor_id__in=vendor_ids, status='APPROVED'
+            ).select_related('vendor')
+        )
 
-        # Sync commission records so every approved sub has a row
-        all_commissions = _sync_commission_records(agent, approved_subs)
+        # Sync commission rows, get back a sub_id → record dict
+        commission_by_sub = _sync_commission_records(agent, approved_subs)
 
         pending_commission = sum(
-            int(c.amount) for c in all_commissions if not c.is_paid
+            int(r.amount) for r in commission_by_sub.values() if not r.is_paid
         )
-        total_earned = sum(
-            int(c.amount) for c in all_commissions if c.is_paid
+        total_paid = sum(
+            int(r.amount) for r in commission_by_sub.values() if r.is_paid
         )
         total_pending_payouts += pending_commission
 
-        # Last territory claim by this agent
-        last_territory = (
-            AgentTerritory.objects.filter(agent=agent)
-            .order_by('-date', '-created_at')
-            .first()
-        )
+        # Territory claims
+        claimed_places = _agent_territory_rows(agent)
+        last_territory = claimed_places[0] if claimed_places else None
 
         agent_rows.append({
             'id': agent.id,
             'username': agent.username,
             'email': agent.email,
-            'phone_number': getattr(agent, 'phone_number', None),
+            'phone_number': agent.phone_number,
             'date_joined': agent.date_joined,
             'total_vendors_onboarded': vendor_count,
             'pending_commission': pending_commission,
-            'total_earned': total_earned,
-            'last_active_territory': last_territory.location_name if last_territory else None,
-            'last_active_date': last_territory.date.isoformat() if last_territory else None,
+            'total_paid': total_paid,
+            'total_commission': pending_commission + total_paid,
+            'claimed_places': claimed_places,
+            'last_active_territory': last_territory['location_name'] if last_territory else None,
+            'last_active_date': last_territory['date'] if last_territory else None,
         })
 
     return Response({
@@ -160,11 +184,12 @@ def admin_agent_detail(request, agent_id):
     """
     GET /api/admin/agents/<agent_id>/
 
-    Returns detailed commission breakdown for a single agent, including every
-    onboarded vendor with their plan, commission amount, and payout status.
+    Detailed commission + territory breakdown for a single agent.
+    Per-vendor row includes: plan_name, subscription_status, commission,
+    commission_paid, paid_at.
     """
     try:
-        agent = User.objects.get(id=agent_id, role='AGENT')
+        agent = User.objects.get(id=agent_id, role__iexact='AGENT')
     except User.DoesNotExist:
         return Response(
             {'error': f'Agent with id {agent_id} not found.'},
@@ -175,25 +200,25 @@ def admin_agent_detail(request, agent_id):
         onboarded_by=agent
     ).select_related('user', 'category')
 
-    vendor_ids = vendors.values_list('id', flat=True)
-    approved_subs = VendorSubscription.objects.filter(
-        vendor_id__in=vendor_ids, status='APPROVED'
-    ).select_related('vendor')
+    vendor_ids = list(vendors.values_list('id', flat=True))
+    approved_subs = list(
+        VendorSubscription.objects.filter(
+            vendor_id__in=vendor_ids, status='APPROVED'
+        ).select_related('vendor')
+    )
 
-    all_commissions = _sync_commission_records(agent, approved_subs)
-    commission_map = {c.subscription_id: c for c in all_commissions}
+    commission_by_sub = _sync_commission_records(agent, approved_subs)
     sub_by_vendor = {s.vendor_id: s for s in approved_subs}
 
     vendor_rows = []
     for profile in vendors:
         sub = sub_by_vendor.get(profile.id)
         if sub:
-            commission_record = commission_map.get(sub.id)
-            commission_amount = int(commission_record.amount) if commission_record else _commission_for_sub(sub)
-            is_paid = commission_record.is_paid if commission_record else False
-            paid_at = commission_record.paid_at if commission_record else None
-            is_expired = _sub_is_expired(sub)
-            sub_status = 'Expired' if is_expired else 'Active'
+            record = commission_by_sub.get(sub.id)
+            commission_amount = int(record.amount) if record else _commission_for_sub(sub)
+            is_paid = record.is_paid if record else False
+            paid_at = record.paid_at if record else None
+            sub_status = 'Expired' if _sub_is_expired(sub) else 'Active'
             plan_name = PLAN_LABELS.get(sub.package, sub.package)
             sub_amount = float(sub.amount)
         else:
@@ -219,17 +244,20 @@ def admin_agent_detail(request, agent_id):
         })
 
     pending = sum(v['commission'] for v in vendor_rows if not v['commission_paid'])
-    earned = sum(v['commission'] for v in vendor_rows if v['commission_paid'])
+    total_paid = sum(v['commission'] for v in vendor_rows if v['commission_paid'])
+    claimed_places = _agent_territory_rows(agent)
 
     return Response({
         'id': agent.id,
         'username': agent.username,
         'email': agent.email,
-        'phone_number': getattr(agent, 'phone_number', None),
+        'phone_number': agent.phone_number,
+        'date_joined': agent.date_joined,
         'total_vendors_onboarded': len(vendor_rows),
         'pending_commission': pending,
-        'total_earned': earned,
-        'total_commission': pending + earned,
+        'total_paid': total_paid,
+        'total_commission': pending + total_paid,
+        'claimed_places': claimed_places,
         'commission_schedule': {'3000': 1000, '5000': 1500, '10000': 2000},
         'vendors': vendor_rows,
     })
@@ -245,20 +273,17 @@ def admin_agent_payout(request, agent_id):
     """
     POST /api/admin/agents/<agent_id>/payout/
 
-    Marks all of this agent's pending commissions as paid (is_paid=True).
-    Call this after the admin has sent the MoMo transfer to the agent.
+    Marks pending commissions as paid (is_paid=True, paid_at=now).
+    Call this after the admin has sent the MoMo transfer.
 
     Optional body field:
       vendor_ids  – list of VendorProfile IDs to pay selectively.
                     If omitted, ALL pending commissions for the agent are paid.
 
-    Returns:
-      agents_paid     – number of commission records marked paid
-      total_paid      – RWF total transferred in this payout
-      paid_at         – timestamp of the payout
+    Returns: commissions_paid, total_paid (RWF integer), paid_at.
     """
     try:
-        agent = User.objects.get(id=agent_id, role='AGENT')
+        agent = User.objects.get(id=agent_id, role__iexact='AGENT')
     except User.DoesNotExist:
         return Response(
             {'error': f'Agent with id {agent_id} not found.'},
@@ -267,12 +292,14 @@ def admin_agent_payout(request, agent_id):
 
     vendor_ids_filter = request.data.get('vendor_ids')  # optional list
 
-    # Ensure commission records exist for all approved subs
+    # Sync commission rows first
     vendors = VendorProfile.objects.filter(onboarded_by=agent)
-    vendor_ids = vendors.values_list('id', flat=True)
-    approved_subs = VendorSubscription.objects.filter(
-        vendor_id__in=vendor_ids, status='APPROVED'
-    ).select_related('vendor')
+    vendor_ids = list(vendors.values_list('id', flat=True))
+    approved_subs = list(
+        VendorSubscription.objects.filter(
+            vendor_id__in=vendor_ids, status='APPROVED'
+        ).select_related('vendor')
+    )
     _sync_commission_records(agent, approved_subs)
 
     # Build queryset of commissions to pay
@@ -287,13 +314,16 @@ def admin_agent_payout(request, agent_id):
         )
 
     paid_at = timezone.now()
-    total_paid = sum(int(c.amount) for c in pending_qs)
+    total_paid = int(sum(c.amount for c in pending_qs))
     count = pending_qs.count()
 
     pending_qs.update(is_paid=True, paid_at=paid_at)
 
     return Response({
-        'message': f'Successfully paid out {count} commission(s) totalling {total_paid:,} RWF to {agent.username}.',
+        'message': (
+            f'Successfully paid out {count} commission(s) totalling '
+            f'{total_paid:,} RWF to {agent.username}.'
+        ),
         'agent_id': agent.id,
         'agent_username': agent.username,
         'commissions_paid': count,
