@@ -12,7 +12,7 @@ from django.conf import settings
 from users.models import VendorProfile, VendorSubscription
 from users.serializers import VendorProfileSerializer
 from users.permissions import IsAgentOrAdmin
-from .models import AgentTerritory
+from .models import AgentTerritory, AgentCommission
 from .serializers import AgentTerritorySerializer
 
 User = get_user_model()
@@ -502,9 +502,13 @@ def agent_earnings(request):
             'commission': commission,
         })
 
-    # No payout-tracking model exists yet — all commissions are "unpaid"
-    earned_commission = 0
-    unpaid_commission = total_commission
+    # Pull real payout state from AgentCommission records
+    commission_records = AgentCommission.objects.filter(agent=agent)
+    earned_commission = int(sum(r.amount for r in commission_records if r.is_paid))
+    unpaid_commission = int(sum(r.amount for r in commission_records if not r.is_paid))
+    # total_commission from live subscription data is the ground truth;
+    # align it with the sum of all commission records.
+    total_commission = earned_commission + unpaid_commission
 
     return Response({
         'total_commission': total_commission,
