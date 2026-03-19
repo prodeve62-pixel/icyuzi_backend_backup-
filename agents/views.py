@@ -533,3 +533,41 @@ def agent_earnings(request):
         },
         'vendors': vendor_rows,
     })
+
+
+@api_view(['POST'])
+@permission_classes([IsAgentOrAdmin])
+def sign_contract(request):
+    """
+    POST /api/agent/contract/sign/
+
+    Accepts national_id, address, and signature_data.
+    Updates the authenticated user's profile and stamps contract_signed_at.
+    """
+    user = request.user
+
+    national_id = request.data.get('national_id', '').strip()
+    address = request.data.get('address', '').strip()
+    signature_data = request.data.get('signature_data', '').strip()
+
+    errors = {}
+    if not national_id:
+        errors['national_id'] = 'National ID is required.'
+    if not address:
+        errors['address'] = 'Address is required.'
+    if not signature_data:
+        errors['signature_data'] = 'Signature data is required.'
+    if errors:
+        return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+
+    user.national_id = national_id
+    user.address = address
+    user.signature_data = signature_data
+    user.contract_signed_at = timezone.now()
+    user.save(update_fields=['national_id', 'address', 'signature_data', 'contract_signed_at'])
+
+    return Response({
+        'message': 'Contract signed successfully.',
+        'contract_signed_at': user.contract_signed_at,
+        'has_signed_contract': True,
+    }, status=status.HTTP_200_OK)

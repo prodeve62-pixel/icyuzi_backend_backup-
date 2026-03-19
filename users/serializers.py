@@ -220,15 +220,18 @@ class VendorProfileSerializer(serializers.ModelSerializer):
 
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()
-    
+    has_signed_contract = serializers.BooleanField(read_only=True)
+
     class Meta:
         model = User
         fields = [
             'id', 'username', 'email', 'role',
             'phone_number', 'payment_number',
+            'national_id', 'address', 'contract_signed_at', 'has_signed_contract',
             'is_verified', 'is_superuser', 'vendor_profile',
         ]
-        read_only_fields = ['role', 'is_verified', 'username', 'email', 'is_superuser']
+        read_only_fields = ['role', 'is_verified', 'username', 'email', 'is_superuser',
+                            'contract_signed_at', 'has_signed_contract']
 
     def get_vendor_profile(self, obj):
         try:
