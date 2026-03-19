@@ -114,9 +114,11 @@ def admin_agent_list(request):
       total_pending_payouts    – RWF sum of all unpaid commissions across agents
       total_agent_vendors      – total vendors onboarded by any agent
     """
-    # Use iexact so the query works even if the stored value differs in case.
-    # The canonical stored value is 'AGENT' (see users/models.py ROLE_CHOICES).
+    # iexact handles any case variation; canonical DB value is 'AGENT'.
     agents = User.objects.filter(role__iexact='AGENT').order_by('-date_joined')
+
+    # Debug log — visible in Railway container logs.
+    print(f"[admin_agent_list] Found {agents.count()} agents with role='AGENT'")
 
     agent_rows = []
     total_pending_payouts = 0
@@ -167,9 +169,11 @@ def admin_agent_list(request):
         })
 
     return Response({
-        'total_agents': len(agent_rows),
-        'total_pending_payouts': total_pending_payouts,
-        'total_agent_vendors': total_agent_vendors,
+        'summary': {
+            'total_agents': len(agent_rows),
+            'total_vendors': total_agent_vendors,
+            'pending_payouts': total_pending_payouts,
+        },
         'agents': agent_rows,
     })
 
