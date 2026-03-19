@@ -20,7 +20,11 @@ class User(AbstractUser):
     STAFF_ROLES = {'ADMIN', 'MODERATOR', 'SUPPORT', 'FINANCE'}
 
     role = models.CharField(max_length=15, choices=ROLE_CHOICES, default='CUSTOMER')
-    phone_number = models.CharField(max_length=15, blank=True, null=True)
+    phone_number = models.CharField(max_length=20, blank=True, null=True)
+    payment_number = models.CharField(
+        max_length=20, blank=True, null=True,
+        help_text='MTN MoMo or Airtel Money number for commission payouts',
+    )
     is_verified = models.BooleanField(default=False)
 
     def __str__(self):
