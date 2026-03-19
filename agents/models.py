@@ -16,6 +16,7 @@ class AgentTerritory(models.Model):
         related_name='territory_claims',
     )
     location_name = models.CharField(max_length=255)
+    notes = models.TextField(blank=True, default='')
     date = models.DateField(default=timezone.now)
     created_at = models.DateTimeField(auto_now_add=True)
 
