@@ -27,6 +27,16 @@ class User(AbstractUser):
     )
     is_verified = models.BooleanField(default=False)
 
+    # Field Agent digital contract fields
+    national_id = models.CharField(max_length=20, blank=True, null=True)
+    address = models.CharField(max_length=255, blank=True, null=True)
+    contract_signed_at = models.DateTimeField(null=True, blank=True)
+    signature_data = models.TextField(blank=True, null=True, help_text='Base64-encoded digital signature image')
+
+    @property
+    def has_signed_contract(self):
+        return self.contract_signed_at is not None
+
     def __str__(self):
         return self.username
 

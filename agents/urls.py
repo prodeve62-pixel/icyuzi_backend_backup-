@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import territories, today_territories, vendors, agent_dashboard, agent_earnings
+from .views import territories, today_territories, vendors, agent_dashboard, agent_earnings, sign_contract
 
 urlpatterns = [
     # Territory: GET lists today's agent claims, POST claims a new one.
@@ -17,4 +17,7 @@ urlpatterns = [
 
     # Full dashboard summary (territories + vendors + earnings).
     path('dashboard/', agent_dashboard, name='agent_dashboard'),
+
+    # Digital contract signing.
+    path('contract/sign/', sign_contract, name='agent_contract_sign'),
 ]
