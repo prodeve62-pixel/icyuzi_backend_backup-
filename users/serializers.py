@@ -223,7 +223,11 @@ class UserSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'role', 'phone_number', 'is_verified', 'is_superuser', 'vendor_profile']
+        fields = [
+            'id', 'username', 'email', 'role',
+            'phone_number', 'payment_number',
+            'is_verified', 'is_superuser', 'vendor_profile',
+        ]
         read_only_fields = ['role', 'is_verified', 'username', 'email', 'is_superuser']
 
     def get_vendor_profile(self, obj):
