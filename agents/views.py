@@ -81,17 +81,26 @@ def _send_welcome_email(vendor_email, full_name, shop_name, handle, password):
 @permission_classes([IsAgentOrAdmin])
 def territories(request):
     """
-    GET  /api/agent/territories/  – list this agent's territory claims for today
+    GET  /api/agent/territories/  – list ALL agents' claims for today
     POST /api/agent/territories/  – claim a new territory for today
 
-    POST body: { "location_name": "Kicukiro Centre" }
-    Returns 201 on claim success, 409 if that location is already claimed today.
+    GET response lets any agent see which locations are already taken today.
+
+    POST body:
+      location_name  (required) – e.g. "Kicukiro Centre"
+      notes          (optional) – free-text notes about the visit
+
+    The agent and date are assigned automatically from request.user / today.
+    Returns 201 on success, 409 if that location is already claimed today.
     """
+    today = timezone.now().date()
+
     if request.method == 'GET':
-        today = timezone.now().date()
-        claims = AgentTerritory.objects.filter(
-            agent=request.user, date=today
-        ).order_by('-created_at')
+        claims = (
+            AgentTerritory.objects.filter(date=today)
+            .select_related('agent')
+            .order_by('-created_at')
+        )
         serializer = AgentTerritorySerializer(claims, many=True)
         return Response(serializer.data)
 
@@ -102,12 +111,13 @@ def territories(request):
             {'error': 'location_name is required.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    notes = (request.data.get('notes') or '').strip()
 
-    today = timezone.now().date()
     try:
         territory = AgentTerritory.objects.create(
             agent=request.user,
             location_name=location_name,
+            notes=notes,
             date=today,
         )
     except IntegrityError:
