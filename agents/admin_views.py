@@ -5,6 +5,7 @@ All endpoints require the ADMIN role (or Django superuser).
 Routes are mounted under /api/admin/agents/ in config/urls.py.
 """
 from django.contrib.auth import get_user_model
+from django.db.models import Count
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -114,24 +115,38 @@ def admin_agent_list(request):
       total_pending_payouts    – RWF sum of all unpaid commissions across agents
       total_agent_vendors      – total vendors onboarded by any agent
     """
-    # iexact handles any case variation; canonical DB value is 'AGENT'.
-    agents = User.objects.filter(role__iexact='AGENT').order_by('-date_joined')
+    # Annotate vendor count at DB level using the FK related_name so it's a
+    # single query rather than N+1, and guaranteed to match what the DB holds.
+    agents = (
+        User.objects.filter(role__iexact='AGENT')
+        .annotate(vendors_onboarded_count=Count('onboarded_vendors', distinct=True))
+        .order_by('-date_joined')
+    )
 
     # Debug log — visible in Railway container logs.
-    print(f"[admin_agent_list] Found {agents.count()} agents with role='AGENT'")
+    agent_count = agents.count()
+    print(f"[admin_agent_list] Found {agent_count} agents with role='AGENT'")
+
+    # Summary-level vendor total: count every shop that was onboarded by any agent.
+    total_agent_vendors = VendorProfile.objects.filter(
+        onboarded_by__isnull=False
+    ).count()
+    print(f"[admin_agent_list] Total agent-onboarded vendors: {total_agent_vendors}")
 
     agent_rows = []
     total_pending_payouts = 0
-    total_agent_vendors = 0
 
     for agent in agents:
-        # Vendors onboarded by this agent
-        vendors = VendorProfile.objects.filter(onboarded_by=agent)
-        vendor_count = vendors.count()
-        total_agent_vendors += vendor_count
+        # Use the annotated count — already computed by the DB, no extra query.
+        vendor_count = agent.vendors_onboarded_count
 
-        # All APPROVED subscriptions for this agent's vendors
-        vendor_ids = list(vendors.values_list('id', flat=True))
+        # All APPROVED subscriptions for vendors onboarded by this agent.
+        # Use the related_name 'onboarded_vendors' to get vendor IDs.
+        vendor_ids = list(
+            agent.onboarded_vendors.values_list('id', flat=True)
+        )
+        print(f"[admin_agent_list] Agent {agent.username} → vendor_ids={vendor_ids}")
+
         approved_subs = list(
             VendorSubscription.objects.filter(
                 vendor_id__in=vendor_ids, status='APPROVED'
