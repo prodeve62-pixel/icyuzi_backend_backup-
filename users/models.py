@@ -183,34 +183,56 @@ class VendorSubscription(models.Model):
         return f"{self.vendor.shop_name} - {self.status} - {self.created_at.date()}"
 
     def approve(self, admin_user=None):
-        """Approve subscription and activate it for 30 days"""
+        """
+        Approve a subscription and extend the vendor's active period.
+
+        Duration: 30 days for every package (all plans are monthly).
+
+        Renewal logic
+        -------------
+        If the vendor already has a subscription_expiry date that is still in
+        the future, the 30 days are added on top of that date so the vendor
+        doesn't lose time they already paid for.
+
+        Example:
+          Existing expiry: 2026-04-10
+          Today:           2026-03-19
+          → New expiry:    2026-05-10  (30 days from 2026-04-10)
+
+        If the vendor has no expiry, or it has already passed, the 30 days
+        are calculated from today.
+
+        Both the Subscription and VendorProfile are saved inside an atomic
+        transaction so a crash between the two saves can never leave them
+        in an inconsistent state.
+        """
+        from django.db import transaction
+
+        today = timezone.now().date()
+        duration_days = 30  # all packages are monthly
+
+        # Renewal base: extend from existing future expiry or start fresh today
+        existing_expiry = self.vendor.subscription_expiry
+        if existing_expiry and existing_expiry > today:
+            base_date = existing_expiry
+        else:
+            base_date = today
+
         self.status = 'APPROVED'
         self.is_active = True
-        self.start_date = timezone.now().date()
-        # Set duration based on package (monthly by default)
-        duration_days = 30
-        if self.package == 'BASIC':
-            duration_days = 30
-        elif self.package == 'STANDARD':
-            duration_days = 30
-        elif self.package == 'PREMIUM':
-            duration_days = 30
-        self.end_date = self.start_date + timedelta(days=duration_days)
+        self.start_date = today
+        self.end_date = base_date + timedelta(days=duration_days)
         self.approved_by = admin_user
         self.approved_at = timezone.now()
-        self.save()
 
-        # Sync expiry and approval flag onto VendorProfile so get_subscription_status
-        # and the shop visibility filter both read from a single source of truth.
-        update_fields = []
-        if not self.vendor.is_approved:
+        with transaction.atomic():
+            self.save()
+
+            # Always sync both fields on VendorProfile — unconditionally so
+            # renewals update the expiry even when is_approved is already True.
             self.vendor.is_approved = True
-            update_fields.append('is_approved')
-        if self.end_date:
             self.vendor.subscription_expiry = self.end_date
-            update_fields.append('subscription_expiry')
-        if update_fields:
-            self.vendor.save(update_fields=update_fields)
+            self.vendor.save(update_fields=['is_approved', 'subscription_expiry'])
 
     def reject(self, admin_user=None):
         """Reject subscription"""
