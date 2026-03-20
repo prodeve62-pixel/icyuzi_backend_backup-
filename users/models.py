@@ -158,9 +158,10 @@ class VendorSubscription(models.Model):
     )
 
     PACKAGE_CHOICES = (
-        ('BASIC', 'VIP Basic - 3,000 RWF/month'),
-        ('STANDARD', 'VIP Standard - 5,000 RWF/month'),
-        ('PREMIUM', 'VIP Premium - 10,000 RWF/month'),
+        ('BASIC',       'VIP Basic - 3,000 RWF/month'),
+        ('STANDARD',    'VIP Standard - 5,000 RWF/month'),
+        ('PREMIUM',     'VIP Premium - 10,000 RWF/month'),
+        ('FREE_TRIAL',  'Free Trial - 0 RWF'),
     )
 
     vendor = models.ForeignKey(VendorProfile, on_delete=models.CASCADE, related_name='subscriptions')
