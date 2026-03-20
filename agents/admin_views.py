@@ -12,7 +12,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
 from users.models import VendorProfile, VendorSubscription
-from users.permissions import IsAdminRole
+from users.permissions import IsAdminRole, IsFinanceOrAdmin
 from .models import AgentTerritory, AgentCommission
 
 User = get_user_model()
@@ -352,4 +352,120 @@ def admin_agent_payout(request, agent_id):
         'commissions_paid': count,
         'total_paid': total_paid,
         'paid_at': paid_at.isoformat(),
+    }, status=status.HTTP_200_OK)
+
+
+# ---------------------------------------------------------------------------
+# Vendor free-trial grant
+# ---------------------------------------------------------------------------
+
+@api_view(['GET'])
+@permission_classes([IsFinanceOrAdmin])
+def admin_vendor_list(request):
+    """
+    GET /api/admin/vendors/
+
+    Returns vendors with optional ?status= filter:
+      - inactive : no active subscription (no_subscription | expired | grace_period)
+      - active   : has a live approved subscription
+      - (omitted): all vendors
+
+    Used by the frontend to populate the trial-grant dropdown.
+    """
+    from django.utils import timezone as tz
+
+    today = tz.now().date()
+    status_filter = request.query_params.get('status', '').lower()
+
+    qs = VendorProfile.objects.select_related('user').order_by('shop_name')
+
+    rows = []
+    for vendor in qs:
+        sub_status = vendor.get_subscription_status()
+        is_active = sub_status == 'active'
+
+        if status_filter == 'active' and not is_active:
+            continue
+        if status_filter == 'inactive' and is_active:
+            continue
+
+        rows.append({
+            'id': vendor.id,
+            'shop_name': vendor.shop_name,
+            'email': vendor.user.email,
+            'phone_number': vendor.phone_number,
+            'subscription_status': sub_status,
+            'subscription_expiry': vendor.subscription_expiry,
+            'is_approved': vendor.is_approved,
+        })
+
+    return Response({'vendors': rows, 'count': len(rows)})
+
+
+@api_view(['POST'])
+@permission_classes([IsFinanceOrAdmin])
+def admin_grant_trial(request):
+    """
+    POST /api/admin/subscriptions/grant-trial/
+
+    Payload: { "vendor_id": <int>, "days": 14 }
+
+    Creates a FREE_TRIAL VendorSubscription (amount=0, status=APPROVED)
+    and updates the vendor's subscription_expiry / is_approved accordingly.
+    """
+    from datetime import timedelta
+    from django.db import transaction
+    from django.utils import timezone as tz
+
+    vendor_id = request.data.get('vendor_id')
+    days = int(request.data.get('days', 14))
+
+    if not vendor_id:
+        return Response({'error': 'vendor_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if days < 1:
+        return Response({'error': 'days must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        vendor = VendorProfile.objects.select_related('user').get(pk=vendor_id)
+    except VendorProfile.DoesNotExist:
+        return Response({'error': f'Vendor with id {vendor_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    today = tz.now().date()
+
+    # Extend from existing future expiry if the vendor already has time remaining
+    existing_expiry = vendor.subscription_expiry
+    base_date = existing_expiry if (existing_expiry and existing_expiry > today) else today
+    new_expiry = base_date + timedelta(days=days)
+
+    with transaction.atomic():
+        sub = VendorSubscription.objects.create(
+            vendor=vendor,
+            package='FREE_TRIAL',
+            amount=0,
+            status='APPROVED',
+            is_active=True,
+            start_date=today,
+            end_date=new_expiry,
+            approved_by=request.user,
+            approved_at=tz.now(),
+        )
+
+        vendor.is_approved = True
+        vendor.subscription_expiry = new_expiry
+        vendor.save(update_fields=['is_approved', 'subscription_expiry'])
+
+    return Response({
+        'message': f'Free trial of {days} day(s) granted to {vendor.shop_name}.',
+        'subscription': {
+            'id': sub.id,
+            'vendor_id': vendor.id,
+            'vendor_name': vendor.shop_name,
+            'package': sub.package,
+            'amount': str(sub.amount),
+            'status': sub.status,
+            'start_date': str(sub.start_date),
+            'end_date': str(sub.end_date),
+            'approved_by': request.user.username,
+            'approved_at': sub.approved_at.isoformat(),
+        },
     }, status=status.HTTP_200_OK)
