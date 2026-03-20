@@ -412,60 +412,68 @@ def admin_grant_trial(request):
 
     Creates a FREE_TRIAL VendorSubscription (amount=0, status=APPROVED)
     and updates the vendor's subscription_expiry / is_approved accordingly.
+    Always returns a JSON response — never a bare 500 — so CORS headers
+    are preserved even on errors.
     """
     from datetime import timedelta
     from django.db import transaction
     from django.utils import timezone as tz
 
-    vendor_id = request.data.get('vendor_id')
-    days = int(request.data.get('days', 14))
-
-    if not vendor_id:
-        return Response({'error': 'vendor_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
-    if days < 1:
-        return Response({'error': 'days must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
-
     try:
-        vendor = VendorProfile.objects.select_related('user').get(pk=vendor_id)
-    except VendorProfile.DoesNotExist:
-        return Response({'error': f'Vendor with id {vendor_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+        vendor_id = request.data.get('vendor_id')
+        if not vendor_id:
+            return Response({'error': 'vendor_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    today = tz.now().date()
+        try:
+            days = int(request.data.get('days', 14))
+        except (TypeError, ValueError):
+            return Response({'error': 'days must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
+        if days < 1:
+            return Response({'error': 'days must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    # Extend from existing future expiry if the vendor already has time remaining
-    existing_expiry = vendor.subscription_expiry
-    base_date = existing_expiry if (existing_expiry and existing_expiry > today) else today
-    new_expiry = base_date + timedelta(days=days)
+        try:
+            vendor = VendorProfile.objects.select_related('user').get(pk=vendor_id)
+        except VendorProfile.DoesNotExist:
+            return Response({'error': f'Vendor with id {vendor_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-    with transaction.atomic():
-        sub = VendorSubscription.objects.create(
-            vendor=vendor,
-            package='FREE_TRIAL',
-            amount=0,
-            status='APPROVED',
-            is_active=True,
-            start_date=today,
-            end_date=new_expiry,
-            approved_by=request.user,
-            approved_at=tz.now(),
-        )
+        today = tz.now().date()
 
-        vendor.is_approved = True
-        vendor.subscription_expiry = new_expiry
-        vendor.save(update_fields=['is_approved', 'subscription_expiry'])
+        # Extend from existing future expiry so the vendor doesn't lose remaining time
+        existing_expiry = vendor.subscription_expiry
+        base_date = existing_expiry if (existing_expiry and existing_expiry > today) else today
+        new_expiry = base_date + timedelta(days=days)
 
-    return Response({
-        'message': f'Free trial of {days} day(s) granted to {vendor.shop_name}.',
-        'subscription': {
-            'id': sub.id,
-            'vendor_id': vendor.id,
-            'vendor_name': vendor.shop_name,
-            'package': sub.package,
-            'amount': str(sub.amount),
-            'status': sub.status,
-            'start_date': str(sub.start_date),
-            'end_date': str(sub.end_date),
-            'approved_by': request.user.username,
-            'approved_at': sub.approved_at.isoformat(),
-        },
-    }, status=status.HTTP_200_OK)
+        with transaction.atomic():
+            sub = VendorSubscription.objects.create(
+                vendor=vendor,
+                package='FREE_TRIAL',
+                amount=0,
+                status='APPROVED',
+                is_active=True,
+                start_date=today,
+                end_date=new_expiry,
+                approved_by=request.user,
+                approved_at=tz.now(),
+            )
+            vendor.is_approved = True
+            vendor.subscription_expiry = new_expiry
+            vendor.save(update_fields=['is_approved', 'subscription_expiry'])
+
+        return Response({
+            'message': f'Free trial of {days} day(s) granted to {vendor.shop_name}.',
+            'subscription': {
+                'id': sub.id,
+                'vendor_id': vendor.id,
+                'vendor_name': vendor.shop_name,
+                'package': sub.package,
+                'amount': str(sub.amount),
+                'status': sub.status,
+                'start_date': str(sub.start_date),
+                'end_date': str(sub.end_date),
+                'approved_by': request.user.username,
+                'approved_at': sub.approved_at.isoformat(),
+            },
+        }, status=status.HTTP_200_OK)
+
+    except Exception as exc:
+        return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
