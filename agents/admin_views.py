@@ -271,6 +271,7 @@ def admin_agent_detail(request, agent_id):
     claimed_places = _agent_territory_rows(agent)
 
     full_name = f"{agent.first_name} {agent.last_name}".strip() or agent.username
+    ceo_signature_url = request.build_absolute_uri('/static/assets/ceo_signature.png')
 
     return Response({
         # Profile
@@ -286,6 +287,7 @@ def admin_agent_detail(request, agent_id):
         'contract_signed_at': agent.contract_signed_at,
         'signature_data': agent.signature_data,
         'has_signed_contract': agent.has_signed_contract,
+        'ceo_signature_url': ceo_signature_url,
         'date_joined': agent.date_joined,
         # Aggregated stats
         'vendors_onboarded': len(vendor_rows),
