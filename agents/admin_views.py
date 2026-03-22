@@ -80,6 +80,7 @@ def _agent_territory_rows(agent, today_only=False):
         {
             'id': t.id,
             'location_name': t.location_name,
+            'notes': t.notes,
             'date': t.date.isoformat(),
             'claimed_at': t.created_at.isoformat(),
         }
@@ -269,17 +270,30 @@ def admin_agent_detail(request, agent_id):
     total_paid = sum(v['commission'] for v in vendor_rows if v['commission_paid'])
     claimed_places = _agent_territory_rows(agent)
 
+    full_name = f"{agent.first_name} {agent.last_name}".strip() or agent.username
+
     return Response({
+        # Profile
         'id': agent.id,
         'username': agent.username,
+        'full_name': full_name,
         'email': agent.email,
-        'phone_number': agent.phone_number,
+        'phone': agent.phone_number,
+        'phone_number': agent.phone_number,   # kept for backwards-compat
         'payment_number': agent.payment_number,
+        'national_id': agent.national_id,
+        'address': agent.address,
+        'contract_signed_at': agent.contract_signed_at,
+        'has_signed_contract': agent.has_signed_contract,
         'date_joined': agent.date_joined,
-        'total_vendors_onboarded': len(vendor_rows),
+        # Aggregated stats
+        'vendors_onboarded': len(vendor_rows),
+        'total_vendors_onboarded': len(vendor_rows),  # backwards-compat alias
         'pending_commission': pending,
-        'total_paid': total_paid,
+        'total_earned': total_paid,
+        'total_paid': total_paid,              # backwards-compat alias
         'total_commission': pending + total_paid,
+        # Nested data (compact summary — full paginated lists via sub-routes)
         'claimed_places': claimed_places,
         'commission_schedule': {'3000': 1000, '5000': 1500, '10000': 2000},
         'vendors': vendor_rows,
@@ -353,6 +367,188 @@ def admin_agent_payout(request, agent_id):
         'total_paid': total_paid,
         'paid_at': paid_at.isoformat(),
     }, status=status.HTTP_200_OK)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/admin/agents/<agent_id>/vendors/
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+@permission_classes([IsAdminRole])
+def admin_agent_vendors(request, agent_id):
+    """
+    GET /api/admin/agents/<agent_id>/vendors/
+
+    Returns the list of shops onboarded by this agent.
+
+    Optional query param:
+      ?subscription_status=active|pending|expired
+        active  — has APPROVED subscription whose end_date >= today
+        expired — has APPROVED subscription whose end_date < today
+        pending — has no APPROVED subscription (most recent is PENDING/REJECTED
+                  or no subscription at all)
+    """
+    try:
+        agent = User.objects.get(id=agent_id, role__iexact='AGENT')
+    except User.DoesNotExist:
+        return Response({'error': f'Agent {agent_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    status_filter = request.query_params.get('subscription_status', '').lower()
+    today = timezone.now().date()
+
+    vendors = VendorProfile.objects.filter(
+        onboarded_by=agent
+    ).select_related('user', 'category')
+
+    vendor_ids = list(vendors.values_list('id', flat=True))
+    approved_subs = list(
+        VendorSubscription.objects.filter(
+            vendor_id__in=vendor_ids, status='APPROVED'
+        ).select_related('vendor')
+    )
+    commission_by_sub = _sync_commission_records(agent, approved_subs)
+    sub_by_vendor = {s.vendor_id: s for s in approved_subs}
+
+    rows = []
+    for profile in vendors:
+        sub = sub_by_vendor.get(profile.id)
+        if sub:
+            is_expired = _sub_is_expired(sub)
+            computed_status = 'expired' if is_expired else 'active'
+            plan_name = PLAN_LABELS.get(sub.package, sub.package)
+            record = commission_by_sub.get(sub.id)
+            commission = int(record.amount) if record else _commission_for_sub(sub)
+            commission_paid = record.is_paid if record else False
+            paid_at = record.paid_at if record else None
+            end_date = sub.end_date
+        else:
+            computed_status = 'pending'
+            plan_name = None
+            commission = 0
+            commission_paid = False
+            paid_at = None
+            end_date = None
+
+        # Apply filter
+        if status_filter and computed_status != status_filter:
+            continue
+
+        rows.append({
+            'id': profile.id,
+            'shop_name': profile.shop_name,
+            'handle': profile.handle,
+            'email': profile.user.email,
+            'phone_number': profile.phone_number,
+            'subscription_status': computed_status,
+            'plan_name': plan_name,
+            'subscription_expiry': end_date,
+            'commission': commission,
+            'commission_paid': commission_paid,
+            'paid_at': paid_at,
+        })
+
+    return Response({'agent_id': agent_id, 'count': len(rows), 'vendors': rows})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/admin/agents/<agent_id>/territories/
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+@permission_classes([IsAdminRole])
+def admin_agent_territories(request, agent_id):
+    """
+    GET /api/admin/agents/<agent_id>/territories/
+
+    Full territory claim history for an agent, newest first.
+    Optional query param: ?date=YYYY-MM-DD to filter to a specific day.
+    """
+    try:
+        agent = User.objects.get(id=agent_id, role__iexact='AGENT')
+    except User.DoesNotExist:
+        return Response({'error': f'Agent {agent_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    qs = AgentTerritory.objects.filter(agent=agent).order_by('-date', '-created_at')
+
+    date_filter = request.query_params.get('date')
+    if date_filter:
+        qs = qs.filter(date=date_filter)
+
+    rows = [
+        {
+            'id': t.id,
+            'location_name': t.location_name,
+            'notes': t.notes,
+            'date': t.date.isoformat(),
+            'claimed_at': t.created_at.isoformat(),
+        }
+        for t in qs
+    ]
+
+    return Response({'agent_id': agent_id, 'count': len(rows), 'territories': rows})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/admin/agents/<agent_id>/payouts/
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_view(['GET'])
+@permission_classes([IsAdminRole])
+def admin_agent_payouts(request, agent_id):
+    """
+    GET /api/admin/agents/<agent_id>/payouts/
+
+    Payout ledger for an agent — every AgentCommission record ordered by
+    paid_at descending (most recent first).  Includes both paid and unpaid
+    rows so the frontend can show a full commission history.
+
+    Optional query param: ?paid=true|false to filter by payment state.
+    """
+    try:
+        agent = User.objects.get(id=agent_id, role__iexact='AGENT')
+    except User.DoesNotExist:
+        return Response({'error': f'Agent {agent_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    qs = AgentCommission.objects.filter(
+        agent=agent
+    ).select_related('vendor', 'subscription').order_by('-paid_at', '-created_at')
+
+    paid_filter = request.query_params.get('paid', '').lower()
+    if paid_filter == 'true':
+        qs = qs.filter(is_paid=True)
+    elif paid_filter == 'false':
+        qs = qs.filter(is_paid=False)
+
+    rows = []
+    for record in qs:
+        sub = record.subscription
+        rows.append({
+            'id': record.id,
+            'vendor_id': record.vendor_id,
+            'vendor_name': record.vendor.shop_name if record.vendor else None,
+            'subscription_id': record.subscription_id,
+            'plan_name': PLAN_LABELS.get(sub.package, sub.package) if sub else None,
+            'subscription_amount': float(sub.amount) if sub else None,
+            'commission_amount': int(record.amount),
+            'is_paid': record.is_paid,
+            'paid_at': record.paid_at.isoformat() if record.paid_at else None,
+            'earned_at': record.created_at.isoformat(),
+        })
+
+    total_earned = sum(r['commission_amount'] for r in rows)
+    total_paid = sum(r['commission_amount'] for r in rows if r['is_paid'])
+    total_pending = sum(r['commission_amount'] for r in rows if not r['is_paid'])
+
+    return Response({
+        'agent_id': agent_id,
+        'summary': {
+            'total_earned': total_earned,
+            'total_paid': total_paid,
+            'total_pending': total_pending,
+        },
+        'count': len(rows),
+        'payouts': rows,
+    })
 
 
 # ---------------------------------------------------------------------------
