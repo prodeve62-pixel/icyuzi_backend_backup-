@@ -284,6 +284,7 @@ def admin_agent_detail(request, agent_id):
         'national_id': agent.national_id,
         'address': agent.address,
         'contract_signed_at': agent.contract_signed_at,
+        'signature_data': agent.signature_data,
         'has_signed_contract': agent.has_signed_contract,
         'date_joined': agent.date_joined,
         # Aggregated stats
