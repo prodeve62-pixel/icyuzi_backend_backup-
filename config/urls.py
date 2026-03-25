@@ -37,6 +37,7 @@ urlpatterns = [
     path('api/agent/', include('agents.urls')),
     path('api/admin/', include('agents.admin_urls')),
     path('api/', include('chat.urls')),
+    path('api/settings/', include('app_settings.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # Force serve media files in production (Required for Railway without S3)
