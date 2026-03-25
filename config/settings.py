@@ -149,6 +149,12 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
 # ---------------------------------------------------------------------------
+# Large file upload limits (e.g. Android APK — up to 100 MB)
+# ---------------------------------------------------------------------------
+DATA_UPLOAD_MAX_MEMORY_SIZE = 104857600   # 100 MB
+FILE_UPLOAD_MAX_MEMORY_SIZE = 104857600   # 100 MB
+
+# ---------------------------------------------------------------------------
 # Cloudinary – persistent media storage for Railway deployments
 # Supports two configuration styles:
 #   1. Single URL:  CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
