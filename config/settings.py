@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     'likes',
     'agents',
     'chat',
+    'app_settings',
     'rest_framework_simplejwt.token_blacklist',
 ]
 
