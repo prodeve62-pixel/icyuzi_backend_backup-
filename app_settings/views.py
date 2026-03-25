@@ -15,7 +15,7 @@ from users.permissions import IsAdminRole
 from .models import PlatformSettings
 
 
-@api_view(['POST'])
+@api_view(['POST', 'OPTIONS'])
 @permission_classes([IsAuthenticated, IsAdminRole])
 @parser_classes([MultiPartParser, FormParser])
 def upload_apk(request):
