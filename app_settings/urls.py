@@ -1,7 +1,7 @@
 from django.urls import path
-from . import views
+from .views import AppDownloadView, upload_apk
 
 urlpatterns = [
-    path('upload-apk/', views.upload_apk, name='upload_apk'),
-    path('app-download/', views.app_download, name='app_download'),
+    path('app-download/', AppDownloadView.as_view(), name='app_download'),
+    path('upload-apk/', upload_apk, name='upload_apk'),
 ]
