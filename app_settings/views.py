@@ -15,12 +15,13 @@ from users.permissions import IsAdminRole
 from .models import PlatformSettings
 
 
-@api_view(['POST', 'OPTIONS'])
+@api_view(['POST', 'PUT', 'OPTIONS'])
 @permission_classes([IsAuthenticated, IsAdminRole])
 @parser_classes([MultiPartParser, FormParser])
 def upload_apk(request):
     """
     Upload an APK file to Cloudinary and store the resulting URL.
+    Accepts POST or PUT (both behave identically — full replace).
 
     Form fields:
         file        (required) — the .apk file
