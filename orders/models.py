@@ -21,7 +21,13 @@ class Order(models.Model):
         ('PAID', 'Paid'),
         ('FAILED', 'Failed'),
     )
-    
+
+    ORDER_SOURCE_CHOICES = (
+        ('WEBSITE', 'Website'),
+        ('WHATSAPP', 'WhatsApp'),
+        ('MANUAL', 'Manual'),
+    )
+
     customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='orders', null=True, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
@@ -34,6 +40,12 @@ class Order(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     
+    order_source = models.CharField(
+        max_length=20,
+        choices=ORDER_SOURCE_CHOICES,
+        default='WEBSITE',
+    )
+
     # Guest checkout fields
     guest_name = models.CharField(max_length=255, blank=True)
     guest_email = models.EmailField(blank=True)

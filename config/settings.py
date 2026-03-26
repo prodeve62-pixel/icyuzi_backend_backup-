@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     'agents',
     'chat',
     'app_settings',
+    'analytics',
     'rest_framework_simplejwt.token_blacklist',
 ]
 

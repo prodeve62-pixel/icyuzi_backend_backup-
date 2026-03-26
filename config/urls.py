@@ -20,6 +20,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.views.static import serve
 from users.views import my_shop, update_staff_role
+from analytics.views import AnalyticsDashboardView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -38,6 +39,8 @@ urlpatterns = [
     path('api/admin/', include('agents.admin_urls')),
     path('api/', include('chat.urls')),
     path('api/settings/', include('app_settings.urls')),
+    path('api/analytics/', include('analytics.urls')),
+    path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # Force serve media files in production (Required for Railway without S3)
