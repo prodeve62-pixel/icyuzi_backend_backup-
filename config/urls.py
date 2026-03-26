@@ -21,6 +21,7 @@ from django.conf.urls.static import static
 from django.views.static import serve
 from users.views import my_shop, update_staff_role
 from analytics.views import AnalyticsDashboardView
+from delivery.views import AdminDriverListView, AdminDriverStatusView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -41,6 +42,10 @@ urlpatterns = [
     path('api/settings/', include('app_settings.urls')),
     path('api/analytics/', include('analytics.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
+    # Driver management — explicit paths mirror agents/admin_urls.py entries to
+    # guarantee resolution even if the agents include chain has an import issue.
+    path('api/admin/drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
+    path('api/admin/drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # Force serve media files in production (Required for Railway without S3)
