@@ -55,6 +55,7 @@ class AdminDriverSerializer(serializers.ModelSerializer):
     and a count of completed (DELIVERED) orders.
     """
     name = serializers.SerializerMethodField()
+    username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.EmailField(source='user.email', read_only=True)
     phone = serializers.CharField(source='user.phone_number', read_only=True)
     license_plate = serializers.CharField(source='vehicle_plate')
@@ -63,7 +64,7 @@ class AdminDriverSerializer(serializers.ModelSerializer):
     class Meta:
         model = DeliveryDriver
         fields = [
-            'id', 'name', 'email', 'phone',
+            'id', 'name', 'username', 'email', 'phone',
             'vehicle_type', 'license_plate',
             'is_online', 'is_available', 'current_status',
             'total_deliveries', 'average_rating',
@@ -71,7 +72,7 @@ class AdminDriverSerializer(serializers.ModelSerializer):
             'is_active', 'created_at',
         ]
         read_only_fields = [
-            'id', 'name', 'email', 'phone', 'vehicle_type', 'license_plate',
+            'id', 'name', 'username', 'email', 'phone', 'vehicle_type', 'license_plate',
             'is_online', 'current_status', 'total_deliveries', 'average_rating',
             'completed_orders', 'is_active', 'created_at',
         ]
