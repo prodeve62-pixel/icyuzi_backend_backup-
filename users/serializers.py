@@ -221,6 +221,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()
     has_signed_contract = serializers.BooleanField(read_only=True)
+    role = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -230,8 +231,16 @@ class UserSerializer(serializers.ModelSerializer):
             'national_id', 'address', 'contract_signed_at', 'has_signed_contract',
             'is_verified', 'is_superuser', 'vendor_profile',
         ]
-        read_only_fields = ['role', 'is_verified', 'username', 'email', 'is_superuser',
+        read_only_fields = ['is_verified', 'username', 'email', 'is_superuser',
                             'contract_signed_at', 'has_signed_contract']
+
+    def get_role(self, obj):
+        try:
+            if obj.delivery_driver and obj.delivery_driver.is_active:
+                return 'DRIVER'
+        except Exception:
+            pass
+        return obj.role
 
     def get_vendor_profile(self, obj):
         try:
