@@ -344,3 +344,26 @@ class ProductViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         # Don't pass vendor here; the serializer.update() method handles it
         serializer.save()
+
+    @action(
+        detail=True,
+        methods=['post'],
+        permission_classes=[AllowAny],
+        authentication_classes=[],
+        url_path='view',
+    )
+    def record_view(self, request, pk=None):
+        """
+        POST /api/products/<pk>/view/
+
+        Increments view_count atomically.  The retrieve() method already
+        does this on every GET, so this endpoint exists purely for
+        frontends that fire an explicit tracking call.  It is idempotent
+        — calling it multiple times just counts each call.
+        """
+        updated = Product.objects.filter(pk=pk, is_active=True).update(
+            view_count=F('view_count') + 1
+        )
+        if not updated:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
