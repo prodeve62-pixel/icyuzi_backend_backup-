@@ -12,12 +12,13 @@ from .serializers import (
     DeliveryDriverSerializer, DeliverySerializer, DeliveryRequestSerializer,
     NearbyDriversSerializer, UpdateDriverLocationSerializer,
     UpdateDeliveryStatusSerializer, DeliveryRatingSerializer,
-    DriverProfileSerializer, DriverOrderSerializer,
+    DriverProfileSerializer, DriverOrderSerializer, AdminDriverSerializer,
 )
 from .permissions import (
     IsVendor, IsVIPStandardOrHigher, IsVIPPremium, IsDeliveryDriver,
     IsDriverRole, get_vip_tier, get_search_radius
 )
+from users.permissions import IsAdminRole
 from orders.models import Order
 from users.models import VendorProfile
 
@@ -83,6 +84,61 @@ class ToggleStatusView(views.APIView):
             'is_available': driver.is_available,
             'current_status': driver.current_status,
         })
+
+
+# ---------------------------------------------------------------------------
+# Admin driver management endpoints
+# ---------------------------------------------------------------------------
+
+class AdminDriverListView(views.APIView):
+    """
+    GET /api/admin/drivers/
+    Returns all DeliveryDriver profiles with user details and completed-order counts.
+    """
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def get(self, request):
+        drivers = (
+            DeliveryDriver.objects
+            .select_related('user')
+            .order_by('-is_online', '-is_available', 'user__first_name')
+        )
+        return Response(AdminDriverSerializer(drivers, many=True).data)
+
+
+class AdminDriverStatusView(views.APIView):
+    """
+    PATCH /api/admin/drivers/<id>/status/
+    Allows an admin to manually suspend or reinstate a driver by toggling
+    is_available (and optionally is_active to fully deactivate them).
+
+    Accepted fields:
+        is_available  (bool) — remove/restore from dispatch pool
+        is_active     (bool) — fully deactivate/reactivate the profile
+    """
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def patch(self, request, pk):
+        driver = get_object_or_404(DeliveryDriver, pk=pk)
+        update_fields = []
+
+        if 'is_available' in request.data:
+            driver.is_available = bool(request.data['is_available'])
+            update_fields.append('is_available')
+
+        if 'is_active' in request.data:
+            driver.is_active = bool(request.data['is_active'])
+            update_fields.append('is_active')
+
+        if not update_fields:
+            return Response(
+                {'error': 'Provide is_available or is_active.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        update_fields.append('updated_at')
+        driver.save(update_fields=update_fields)
+        return Response(AdminDriverSerializer(driver).data)
 
 
 class DeliveryDriverViewSet(viewsets.ModelViewSet):

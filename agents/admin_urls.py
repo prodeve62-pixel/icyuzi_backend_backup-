@@ -4,6 +4,7 @@ from .admin_views import (
     admin_agent_vendors, admin_agent_territories, admin_agent_payouts,
     admin_vendor_list, admin_grant_trial,
 )
+from delivery.views import AdminDriverListView, AdminDriverStatusView
 
 urlpatterns = [
     # Field Agent management
@@ -21,4 +22,8 @@ urlpatterns = [
 
     # Free trial grant
     path('subscriptions/grant-trial/', admin_grant_trial, name='admin_grant_trial'),
+
+    # Driver management
+    path('drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
+    path('drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
 ]

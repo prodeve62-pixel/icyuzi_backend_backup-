@@ -6,6 +6,7 @@ from rest_framework.views import APIView
 
 from users.permissions import IsAdminRole
 from orders.models import Order
+from delivery.models import DeliveryDriver
 from .models import AppDownloadRecord
 
 
@@ -53,4 +54,6 @@ class AnalyticsDashboardView(APIView):
             'total_downloads': AppDownloadRecord.objects.count(),
             'downloaders': downloaders,
             'whatsapp_orders_count': Order.objects.filter(order_source='WHATSAPP').count(),
+            'total_drivers': DeliveryDriver.objects.filter(is_active=True).count(),
+            'active_drivers': DeliveryDriver.objects.filter(is_online=True, is_active=True).count(),
         })
