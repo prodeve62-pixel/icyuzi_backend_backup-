@@ -8,13 +8,15 @@ class PlatformSettings(models.Model):
     """
     android_apk_url = models.URLField(
         blank=True,
-        default='',
-        help_text='Cloudinary secure URL of the latest Android APK.',
+        null=True,
+        default=None,
+        help_text='Google Drive (or other) link to the latest Android APK.',
     )
     app_version = models.CharField(
-        max_length=20,
+        max_length=50,
         blank=True,
-        default='',
+        null=True,
+        default=None,
         help_text='Human-readable version string, e.g. "1.0.3".',
     )
     updated_at = models.DateTimeField(auto_now=True)
