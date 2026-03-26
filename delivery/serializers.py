@@ -3,6 +3,7 @@ from .models import DeliveryDriver, Delivery, DriverLocation, DeliveryRating
 from orders.models import Order
 from users.models import VendorProfile
 from django.utils import timezone
+from datetime import timedelta
 
 
 class DriverProfileSerializer(serializers.ModelSerializer):
@@ -45,7 +46,41 @@ class DriverOrderSerializer(serializers.ModelSerializer):
 
     def get_items_count(self, obj):
         return obj.order_items.count()
-from datetime import timedelta
+
+
+class AdminDriverSerializer(serializers.ModelSerializer):
+    """
+    Full driver profile for the admin dashboard.
+    Includes user identity, vehicle details, availability flags,
+    and a count of completed (DELIVERED) orders.
+    """
+    name = serializers.SerializerMethodField()
+    email = serializers.EmailField(source='user.email', read_only=True)
+    phone = serializers.CharField(source='user.phone_number', read_only=True)
+    license_plate = serializers.CharField(source='vehicle_plate')
+    completed_orders = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DeliveryDriver
+        fields = [
+            'id', 'name', 'email', 'phone',
+            'vehicle_type', 'license_plate',
+            'is_online', 'is_available', 'current_status',
+            'total_deliveries', 'average_rating',
+            'completed_orders',
+            'is_active', 'created_at',
+        ]
+        read_only_fields = [
+            'id', 'name', 'email', 'phone', 'vehicle_type', 'license_plate',
+            'is_online', 'current_status', 'total_deliveries', 'average_rating',
+            'completed_orders', 'is_active', 'created_at',
+        ]
+
+    def get_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+    def get_completed_orders(self, obj):
+        return Order.objects.filter(driver=obj, status='DELIVERED').count()
 
 
 class DriverLocationSerializer(serializers.ModelSerializer):
