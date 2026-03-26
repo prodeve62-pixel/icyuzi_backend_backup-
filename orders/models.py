@@ -51,6 +51,15 @@ class Order(models.Model):
     guest_email = models.EmailField(blank=True)
     guest_phone = models.CharField(max_length=15, blank=True)
 
+    # Assigned delivery driver (set when dispatch assigns a driver to this order)
+    driver = models.ForeignKey(
+        'delivery.DeliveryDriver',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_orders',
+    )
+
     def __str__(self):
         if self.customer:
             return f"Order {self.id} by {self.customer.username}"

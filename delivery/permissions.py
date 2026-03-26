@@ -2,6 +2,17 @@ from rest_framework import permissions
 from users.models import VendorProfile
 
 
+class IsDriverRole(permissions.BasePermission):
+    """Passes for users with role=DRIVER who have an active DeliveryDriver profile."""
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        return (
+            getattr(user, 'role', '') == 'DRIVER' or user.is_superuser
+        ) and hasattr(user, 'delivery_driver') and user.delivery_driver.is_active
+
+
 class IsVendor(permissions.BasePermission):
     """
     Allows access only to vendors

@@ -13,6 +13,7 @@ class User(AbstractUser):
         ('FINANCE',         'Finance'),
         ('CATALOG_MANAGER', 'Catalog Manager'),
         ('AGENT',           'Field Agent'),
+        ('DRIVER',          'Delivery Driver'),
     )
     # Elevated roles with backend access.
     # CATALOG_MANAGER is intentionally excluded — its access is strictly limited
