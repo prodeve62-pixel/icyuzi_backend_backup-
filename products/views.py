@@ -255,6 +255,8 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         """Allow public access to list/retrieve, require auth for create/update/delete"""
+        if self.action == 'record_view':
+            return [AllowAny()]
         if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
