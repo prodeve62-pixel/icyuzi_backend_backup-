@@ -11,14 +11,78 @@ from .models import DeliveryDriver, Delivery, DriverLocation, DeliveryRating
 from .serializers import (
     DeliveryDriverSerializer, DeliverySerializer, DeliveryRequestSerializer,
     NearbyDriversSerializer, UpdateDriverLocationSerializer,
-    UpdateDeliveryStatusSerializer, DeliveryRatingSerializer
+    UpdateDeliveryStatusSerializer, DeliveryRatingSerializer,
+    DriverProfileSerializer, DriverOrderSerializer,
 )
 from .permissions import (
     IsVendor, IsVIPStandardOrHigher, IsVIPPremium, IsDeliveryDriver,
-    get_vip_tier, get_search_radius
+    IsDriverRole, get_vip_tier, get_search_radius
 )
 from orders.models import Order
 from users.models import VendorProfile
+
+
+# ---------------------------------------------------------------------------
+# New driver-facing endpoints
+# ---------------------------------------------------------------------------
+
+class AvailableDriversView(views.APIView):
+    """
+    GET /api/delivery/available-drivers/
+    Admin/dispatch view — returns all drivers who are online AND available.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        drivers = DeliveryDriver.objects.filter(
+            is_online=True,
+            is_available=True,
+            is_active=True,
+        ).select_related('user')
+        return Response(DriverProfileSerializer(drivers, many=True).data)
+
+
+class MyTasksView(views.APIView):
+    """
+    GET /api/delivery/my-tasks/
+    Driver-only — returns all Orders currently assigned to the requesting driver.
+    """
+    permission_classes = [IsAuthenticated, IsDriverRole]
+
+    def get(self, request):
+        driver = request.user.delivery_driver
+        orders = (
+            Order.objects
+            .filter(driver=driver)
+            .prefetch_related('order_items')
+            .order_by('-created_at')
+        )
+        return Response(DriverOrderSerializer(orders, many=True).data)
+
+
+class ToggleStatusView(views.APIView):
+    """
+    PATCH /api/delivery/toggle-status/
+    Driver-only — flips is_online on the driver's own profile.
+    When going offline, also sets is_available=False so they stop receiving tasks.
+    """
+    permission_classes = [IsAuthenticated, IsDriverRole]
+
+    def patch(self, request):
+        driver = request.user.delivery_driver
+        driver.is_online = not driver.is_online
+        if not driver.is_online:
+            driver.is_available = False
+            driver.current_status = 'OFFLINE'
+        else:
+            driver.is_available = True
+            driver.current_status = 'AVAILABLE'
+        driver.save(update_fields=['is_online', 'is_available', 'current_status', 'updated_at'])
+        return Response({
+            'is_online': driver.is_online,
+            'is_available': driver.is_available,
+            'current_status': driver.current_status,
+        })
 
 
 class DeliveryDriverViewSet(viewsets.ModelViewSet):

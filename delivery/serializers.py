@@ -3,6 +3,48 @@ from .models import DeliveryDriver, Delivery, DriverLocation, DeliveryRating
 from orders.models import Order
 from users.models import VendorProfile
 from django.utils import timezone
+
+
+class DriverProfileSerializer(serializers.ModelSerializer):
+    """
+    Lightweight serializer for the three new driver endpoints.
+    Exposes the boolean availability flags alongside the core profile fields.
+    """
+    name = serializers.SerializerMethodField()
+    license_plate = serializers.CharField(source='vehicle_plate')
+
+    class Meta:
+        model = DeliveryDriver
+        fields = [
+            'id', 'name', 'vehicle_type', 'license_plate',
+            'is_online', 'is_available', 'current_status',
+            'latitude', 'longitude', 'average_rating', 'total_deliveries',
+        ]
+        read_only_fields = fields
+
+    def get_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+
+class DriverOrderSerializer(serializers.ModelSerializer):
+    """Minimal Order representation for a driver's task list."""
+    customer_name = serializers.SerializerMethodField()
+    items_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = [
+            'id', 'status', 'total_amount', 'shipping_address',
+            'customer_name', 'items_count', 'created_at',
+        ]
+
+    def get_customer_name(self, obj):
+        if obj.customer:
+            return obj.customer.get_full_name() or obj.customer.username
+        return obj.guest_name or 'Guest'
+
+    def get_items_count(self, obj):
+        return obj.order_items.count()
 from datetime import timedelta
 
 

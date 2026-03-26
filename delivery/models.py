@@ -31,6 +31,10 @@ class DeliveryDriver(models.Model):
     total_deliveries = models.PositiveIntegerField(default=0)
     average_rating = models.DecimalField(max_digits=3, decimal_places=2, default=5.00)
     
+    # Availability flags — mirrors current_status for simple boolean queries
+    is_online = models.BooleanField(default=False)      # True when not OFFLINE
+    is_available = models.BooleanField(default=True)    # False while on a delivery
+
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -175,6 +179,7 @@ class Delivery(models.Model):
         
         # Update driver status
         driver.current_status = 'ON_DELIVERY'
+        driver.is_available = False
         driver.save()
         
         self.save()
