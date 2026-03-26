@@ -18,6 +18,9 @@ from .models import Order, OrderItem
 
 
 class TrackWhatsAppOrderView(APIView):
+    # Explicitly empty — prevents JWTAuthentication from raising 401
+    # when an expired/invalid token is present in the request headers.
+    authentication_classes = []
     permission_classes = [AllowAny]
     parser_classes = [JSONParser]
 
