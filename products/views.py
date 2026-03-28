@@ -6,7 +6,7 @@ from .models import Product, Category
 from .serializers import ProductSerializer, CategorySerializer
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import F, Q, Count
 from django.utils import timezone as dj_timezone
 from datetime import timedelta
 from django.shortcuts import get_object_or_404
@@ -217,7 +217,7 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
     """
-    queryset = Category.objects.all()
+    queryset = Category.objects.annotate(product_count=Count('products')).filter(product_count__gt=0)
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
 
