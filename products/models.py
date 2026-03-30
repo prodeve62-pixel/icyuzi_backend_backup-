@@ -58,6 +58,7 @@ class ProductComment(models.Model):
     def __str__(self):
         return f"Comment by {self.author_name} on {self.product.name_en}"
 
+class ProductImage(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
     image = models.ImageField(upload_to='products/')
     is_main = models.BooleanField(default=False)
