@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Category, Product, ProductImage
+from .models import Category, Product, ProductImage, ProductComment
 from users.serializers import VendorProfileSerializer
 from django.contrib.auth import get_user_model
 
@@ -195,3 +195,18 @@ class ProductSerializer(serializers.ModelSerializer):
             ProductImage.objects.create(product=instance, image=image, is_main=is_main)
         
         return instance
+
+
+class ProductCommentSerializer(serializers.ModelSerializer):
+    replies = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductComment
+        fields = ['id', 'author_name', 'content', 'parent', 'replies', 'created_at']
+        read_only_fields = ['id', 'created_at', 'replies']
+
+    def get_replies(self, obj):
+        # Only recurse for top-level comments to avoid deep nesting cost
+        if obj.parent is None:
+            return ProductCommentSerializer(obj.replies.all(), many=True).data
+        return []

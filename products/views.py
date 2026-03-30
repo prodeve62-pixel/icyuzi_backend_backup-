@@ -1,9 +1,9 @@
-from rest_framework import viewsets, permissions, filters, status
+from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from .models import Product, Category
-from .serializers import ProductSerializer, CategorySerializer
+from .models import Product, Category, ProductComment
+from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
 from django.db.models import F, Q, Count
@@ -369,3 +369,54 @@ class ProductViewSet(viewsets.ModelViewSet):
         if not updated:
             return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
         return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+
+
+class ProductCommentsView(generics.GenericAPIView):
+    serializer_class = ProductCommentSerializer
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get_product(self, product_id):
+        return get_object_or_404(Product, pk=product_id, is_active=True)
+
+    def get(self, request, product_id):
+        product = self.get_product(product_id)
+        comments = (
+            ProductComment.objects
+            .filter(product=product, parent__isnull=True)
+            .prefetch_related('replies')
+        )
+        serializer = ProductCommentSerializer(comments, many=True)
+        return Response(serializer.data)
+
+    def post(self, request, product_id):
+        product = self.get_product(product_id)
+        author_name = (request.data.get('author_name') or '').strip()
+        content = (request.data.get('content') or '').strip()
+        parent_id = request.data.get('parent_id')
+
+        errors = {}
+        if not author_name:
+            errors['author_name'] = 'This field is required.'
+        if not content:
+            errors['content'] = 'This field is required.'
+        if errors:
+            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+
+        parent = None
+        if parent_id:
+            try:
+                parent = ProductComment.objects.get(pk=parent_id, product=product)
+            except ProductComment.DoesNotExist:
+                return Response({'parent_id': 'Invalid parent comment.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = request.user if request.user.is_authenticated else None
+        comment = ProductComment.objects.create(
+            product=product,
+            user=user,
+            author_name=author_name,
+            content=content,
+            parent=parent,
+        )
+        serializer = ProductCommentSerializer(comment)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
