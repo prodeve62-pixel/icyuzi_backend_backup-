@@ -374,7 +374,6 @@ class ProductViewSet(viewsets.ModelViewSet):
 class ProductCommentsView(generics.GenericAPIView):
     serializer_class = ProductCommentSerializer
     permission_classes = [AllowAny]
-    authentication_classes = []
 
     def get_product(self, product_id):
         return get_object_or_404(Product, pk=product_id, is_active=True)
@@ -391,17 +390,11 @@ class ProductCommentsView(generics.GenericAPIView):
 
     def post(self, request, product_id):
         product = self.get_product(product_id)
-        author_name = (request.data.get('author_name') or '').strip()
         content = (request.data.get('content') or '').strip()
         parent_id = request.data.get('parent_id')
 
-        errors = {}
-        if not author_name:
-            errors['author_name'] = 'This field is required.'
         if not content:
-            errors['content'] = 'This field is required.'
-        if errors:
-            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'content': 'This field is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         parent = None
         if parent_id:
@@ -410,7 +403,13 @@ class ProductCommentsView(generics.GenericAPIView):
             except ProductComment.DoesNotExist:
                 return Response({'parent_id': 'Invalid parent comment.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        user = request.user if request.user.is_authenticated else None
+        if request.user.is_authenticated:
+            user = request.user
+            author_name = request.user.get_full_name() or request.user.username
+        else:
+            user = None
+            author_name = 'Anonymous'
+
         comment = ProductComment.objects.create(
             product=product,
             user=user,
