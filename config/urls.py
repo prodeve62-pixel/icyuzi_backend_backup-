@@ -40,6 +40,7 @@ urlpatterns = [
     path('api/admin/', include('agents.admin_urls')),
     path('api/', include('chat.urls')),
     path('api/settings/', include('app_settings.urls')),
+    path('api/notifications/', include('notifications.urls')),
     path('api/analytics/', include('analytics.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
     # Driver management — explicit paths mirror agents/admin_urls.py entries to

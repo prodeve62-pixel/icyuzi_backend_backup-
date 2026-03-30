@@ -19,3 +19,4 @@ cloudinary==1.42.1
 django-cloudinary-storage==0.3.0
 google-auth==2.29.0
 anthropic==0.52.0
+django-filter==24.3
