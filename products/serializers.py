@@ -203,7 +203,7 @@ class ProductCommentSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProductComment
         fields = ['id', 'author_name', 'content', 'parent', 'replies', 'created_at']
-        read_only_fields = ['id', 'created_at', 'replies']
+        read_only_fields = ['id', 'author_name', 'created_at', 'replies']
 
     def get_replies(self, obj):
         # Only recurse for top-level comments to avoid deep nesting cost
