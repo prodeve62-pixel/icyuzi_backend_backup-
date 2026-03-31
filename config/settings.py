@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'cloudinary',
     'rest_framework',
+    'django_filters',
     'corsheaders',
     'users',
     'products',
@@ -58,6 +59,7 @@ INSTALLED_APPS = [
     'chat',
     'app_settings',
     'analytics',
+    'notifications',
     'rest_framework_simplejwt.token_blacklist',
 ]
 
@@ -282,12 +284,17 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
     ],
-    # Rates are defined here but NOT applied globally via DEFAULT_THROTTLE_CLASSES.
-    # Throttling is opt-in per view to avoid impacting high-traffic public endpoints.
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '5/min',
-        'user': '30/min',
+        'anon': '5/minute',
+        'user': '30/minute',
     },
+    'DEFAULT_FILTER_BACKENDS': [
+        'django_filters.rest_framework.DjangoFilterBackend',
+    ],
 }
 
 # Simple JWT

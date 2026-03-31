@@ -1,3 +1,4 @@
+from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
@@ -15,6 +16,7 @@ from django.contrib.auth import get_user_model
 from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
 from rest_framework.exceptions import PermissionDenied
+from .filters import ProductFilter
 
 
 def _public_shop_q():
@@ -242,8 +244,11 @@ class ProductViewSet(viewsets.ModelViewSet):
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser)
-    filter_backends = [filters.SearchFilter]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
+    ordering_fields = ['created_at', 'price']
+    ordering = ['-created_at']
 
     def get_authenticators(self):
         """
@@ -267,26 +272,12 @@ class ProductViewSet(viewsets.ModelViewSet):
             queryset = Product.objects.select_related('vendor', 'vendor__vendor_profile', 'category')
             user = getattr(self.request, 'user', None)
 
-            # Filter by vendor (shop)
+            # Special case: vendor=me returns current user's own products
             vendor_id = self.request.query_params.get('vendor')
-
-            # If vendor param is 'me', return only current user's products (for dashboard)
             if vendor_id == 'me':
                 if user and user.is_authenticated:
-                    queryset = queryset.filter(vendor=user)
-                    # Vendors see their own products (active or inactive)
-                    return queryset
-                else:
-                    # User is not authenticated, can't use 'me'
-                    return Product.objects.none()
-
-            if vendor_id:
-                queryset = queryset.filter(vendor_id=vendor_id)
-
-            # Filter by category
-            category_slug = self.request.query_params.get('category')
-            if category_slug:
-                queryset = queryset.filter(category__slug=category_slug)
+                    return queryset.filter(vendor=user)
+                return Product.objects.none()
 
             # ADMIN and CATALOG_MANAGER see ALL products regardless of shop visibility
             if user and user.is_authenticated and (
