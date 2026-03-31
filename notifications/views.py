@@ -80,6 +80,20 @@ class NotificationDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class MarkNotificationUnreadView(APIView):
+    """PATCH /api/notifications/<pk>/unread/ — sets is_read = False."""
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        try:
+            notification = Notification.objects.get(pk=pk, recipient=request.user)
+        except Notification.DoesNotExist:
+            return Response({'detail': 'Notification not found.'}, status=status.HTTP_404_NOT_FOUND)
+        notification.is_read = False
+        notification.save(update_fields=['is_read'])
+        return Response(NotificationSerializer(notification).data)
+
+
 class MarkAllReadView(APIView):
     """POST /api/notifications/mark-all-read/ — marks every unread notification as read."""
     permission_classes = [IsAuthenticated]

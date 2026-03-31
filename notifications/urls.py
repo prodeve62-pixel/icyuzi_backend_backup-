@@ -3,6 +3,7 @@ from .views import (
     NotificationListView,
     NotificationDetailView,
     MarkAllReadView,
+    MarkNotificationUnreadView,
     BroadcastNotificationView,
 )
 
@@ -12,4 +13,5 @@ urlpatterns = [
     path('broadcast/', BroadcastNotificationView.as_view(), name='notification-broadcast'),
     path('', NotificationListView.as_view(), name='notification-list'),
     path('<int:pk>/', NotificationDetailView.as_view(), name='notification-detail'),
+    path('<int:pk>/unread/', MarkNotificationUnreadView.as_view(), name='notification-unread'),
 ]
