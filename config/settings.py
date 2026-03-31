@@ -282,6 +282,12 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
     ],
+    # Rates are defined here but NOT applied globally via DEFAULT_THROTTLE_CLASSES.
+    # Throttling is opt-in per view to avoid impacting high-traffic public endpoints.
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '5/min',
+        'user': '30/min',
+    },
 }
 
 # Simple JWT

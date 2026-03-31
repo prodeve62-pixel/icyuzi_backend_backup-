@@ -24,6 +24,7 @@ from rest_framework import status
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 
 from products.models import Product
@@ -43,6 +44,7 @@ def _first(*values):
 class TrackWhatsAppOrderView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [AnonRateThrottle, UserRateThrottle]
     # Accept JSON, multipart, and form-encoded so the frontend works
     # regardless of how Content-Type is set.
     parser_classes = [JSONParser, MultiPartParser, FormParser]
