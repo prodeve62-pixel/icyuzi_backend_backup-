@@ -1,6 +1,7 @@
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import Product, Category, ProductComment
@@ -365,6 +366,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 class ProductCommentsView(generics.GenericAPIView):
     serializer_class = ProductCommentSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AnonRateThrottle, UserRateThrottle]
 
     def get_product(self, product_id):
         return get_object_or_404(Product, pk=product_id, is_active=True)
