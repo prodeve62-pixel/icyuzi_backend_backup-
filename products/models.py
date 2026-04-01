@@ -29,6 +29,16 @@ class Product(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        indexes = [
+            # Covers main public listing: WHERE is_active=TRUE ORDER BY created_at DESC
+            models.Index(fields=['is_active', 'created_at'], name='product_active_created_idx'),
+            # Covers vendor dashboard: WHERE vendor_id=X AND is_active=TRUE
+            models.Index(fields=['vendor', 'is_active'], name='product_vendor_active_idx'),
+            # Covers category filter: WHERE category_id=X AND is_active=TRUE
+            models.Index(fields=['category', 'is_active'], name='product_category_active_idx'),
+        ]
+
     def __str__(self):
         return self.name_en
 

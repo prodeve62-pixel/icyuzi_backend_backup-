@@ -52,7 +52,9 @@ class ShopViewSet(viewsets.ModelViewSet):
     Vendors can update their own shop.
     """
     # Keep all vendor profiles here; visibility for public lists is handled in `get_queryset`
-    queryset = VendorProfile.objects.all().select_related('user', 'province', 'district', 'sector')
+    queryset = VendorProfile.objects.all().select_related(
+        'user', 'province', 'district', 'sector', 'category'
+    ).prefetch_related('subscriptions')
     serializer_class = VendorProfileSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ['shop_name']
@@ -69,7 +71,9 @@ class ShopViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        queryset = VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category')
+        queryset = VendorProfile.objects.select_related(
+            'user', 'province', 'district', 'sector', 'category'
+        ).prefetch_related('subscriptions')
         user = getattr(self.request, 'user', None)
 
         user_role = getattr(user, 'role', '') if user and user.is_authenticated else ''
@@ -146,7 +150,9 @@ class ShopViewSet(viewsets.ModelViewSet):
         """
         # Look up without the visibility filter so we can give a meaningful error.
         shop = get_object_or_404(
-            VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category'),
+            VendorProfile.objects.select_related(
+                'user', 'province', 'district', 'sector', 'category'
+            ).prefetch_related('subscriptions'),
             pk=kwargs.get(self.lookup_field, kwargs.get('pk'))
         )
         user = request.user
@@ -173,7 +179,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         try:
             shop = VendorProfile.objects.select_related(
                 'user', 'province', 'district', 'sector', 'category'
-            ).get(user=request.user)
+            ).prefetch_related('subscriptions').get(user=request.user)
         except VendorProfile.DoesNotExist:
             return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
         serializer = self.get_serializer(shop)
@@ -188,7 +194,9 @@ class ShopViewSet(viewsets.ModelViewSet):
         everyone else gets 404 if the subscription is expired.
         """
         shop = get_object_or_404(
-            VendorProfile.objects.select_related('user', 'province', 'district', 'sector', 'category'),
+            VendorProfile.objects.select_related(
+                'user', 'province', 'district', 'sector', 'category'
+            ).prefetch_related('subscriptions'),
             handle=handle
         )
         user = request.user
@@ -240,7 +248,9 @@ class ProductViewSet(viewsets.ModelViewSet):
     Public can list/retrieve active products.
     Filter by category, vendor/shop, etc.
     """
-    queryset = Product.objects.filter(is_active=True).select_related('vendor', 'vendor__vendor_profile', 'category')
+    queryset = Product.objects.filter(is_active=True).select_related(
+        'vendor', 'vendor__vendor_profile', 'category'
+    ).prefetch_related('images')
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser)
@@ -269,7 +279,9 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         try:
-            queryset = Product.objects.select_related('vendor', 'vendor__vendor_profile', 'category')
+            queryset = Product.objects.select_related(
+                'vendor', 'vendor__vendor_profile', 'category'
+            ).prefetch_related('images')
             user = getattr(self.request, 'user', None)
 
             # Special case: vendor=me returns current user's own products
@@ -294,14 +306,9 @@ class ProductViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(is_active=True)
 
             # Filter products to only show those from vendors with a publicly visible shop.
-            # Uses the same strict rule as ShopViewSet — single source of truth.
-            visible_profiles = VendorProfile.objects.filter(
-                _public_shop_q()
-            ).select_related('user').distinct()
-
-            visible_vendor_user_ids = list(visible_profiles.values_list('user_id', flat=True))
-            if visible_vendor_user_ids:
-                queryset = queryset.filter(vendor_id__in=visible_vendor_user_ids)
+            # Uses a SQL subquery (not a Python list) to avoid a second round-trip.
+            visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
+            queryset = queryset.filter(vendor_id__in=visible_vendor_ids)
 
             return queryset
         except Exception:
