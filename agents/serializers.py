@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import AgentTerritory
+from .models import AgentTerritory, Territory, ShopVisit
 
 
 class AgentTerritorySerializer(serializers.ModelSerializer):
@@ -17,6 +17,32 @@ class AgentTerritorySerializer(serializers.ModelSerializer):
 
     def get_agent_name(self, obj):
         """Return the agent's full name, falling back to username."""
+        user = obj.agent
+        full_name = f"{user.first_name} {user.last_name}".strip()
+        return full_name if full_name else user.username
+
+
+class TerritorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Territory
+        fields = ['id', 'name', 'type', 'city_or_district', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+
+class ShopVisitSerializer(serializers.ModelSerializer):
+    agent_name = serializers.SerializerMethodField()
+    territory_name = serializers.CharField(source='territory.name', read_only=True)
+
+    class Meta:
+        model = ShopVisit
+        fields = [
+            'id', 'territory', 'territory_name', 'agent', 'agent_name',
+            'floor', 'shop_number_or_name', 'scheduled_date',
+            'status', 'notes', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'agent', 'created_at', 'updated_at']
+
+    def get_agent_name(self, obj):
         user = obj.agent
         full_name = f"{user.first_name} {user.last_name}".strip()
         return full_name if full_name else user.username

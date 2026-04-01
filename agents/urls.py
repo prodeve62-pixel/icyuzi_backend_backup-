@@ -1,5 +1,9 @@
 from django.urls import path
-from .views import territories, today_territories, vendors, agent_dashboard, agent_earnings, sign_contract
+from .views import (
+    territories, today_territories, vendors, agent_dashboard, agent_earnings, sign_contract,
+    TerritoryListView, TerritoryDetailView,
+    ShopVisitListView, ShopVisitDetailView,
+)
 
 urlpatterns = [
     # Territory: GET lists today's agent claims, POST claims a new one.
@@ -20,4 +24,12 @@ urlpatterns = [
 
     # Digital contract signing.
     path('contract/sign/', sign_contract, name='agent_contract_sign'),
+
+    # Territory definitions (admin CRUD, agent read-only).
+    path('territories-list/', TerritoryListView.as_view(), name='territory_list'),
+    path('territories-list/<int:pk>/', TerritoryDetailView.as_view(), name='territory_detail'),
+
+    # Shop visits (agent logs + status tracking).
+    path('shop-visits/', ShopVisitListView.as_view(), name='shop_visit_list'),
+    path('shop-visits/<int:pk>/', ShopVisitDetailView.as_view(), name='shop_visit_detail'),
 ]
