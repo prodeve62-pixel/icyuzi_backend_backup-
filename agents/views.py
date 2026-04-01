@@ -1,7 +1,8 @@
 import threading
 
-from rest_framework import status
+from rest_framework import status, generics, filters
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from django.utils import timezone
 from django.db import IntegrityError
@@ -12,8 +13,8 @@ from django.conf import settings
 from users.models import VendorProfile, VendorSubscription
 from users.serializers import VendorProfileSerializer
 from users.permissions import IsAgentOrAdmin
-from .models import AgentTerritory, AgentCommission
-from .serializers import AgentTerritorySerializer
+from .models import AgentTerritory, AgentCommission, Territory, ShopVisit
+from .serializers import AgentTerritorySerializer, TerritorySerializer, ShopVisitSerializer
 
 User = get_user_model()
 
@@ -571,3 +572,100 @@ def sign_contract(request):
         'contract_signed_at': user.contract_signed_at,
         'has_signed_contract': True,
     }, status=status.HTTP_200_OK)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Territory CRUD (admin: full CRUD; agents: read-only)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TerritoryListView(generics.ListCreateAPIView):
+    """
+    GET  /api/agent/territories-list/   – list all territories (agents + admins)
+    POST /api/agent/territories-list/   – create a territory (admins only)
+    """
+    serializer_class = TerritorySerializer
+    queryset = Territory.objects.all()
+    filter_backends = [filters.SearchFilter]
+    search_fields = ['name', 'city_or_district']
+
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAdminUser()]
+        return [IsAgentOrAdmin()]
+
+
+class TerritoryDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    GET    /api/agent/territories-list/<pk>/  – retrieve (agents + admins)
+    PATCH  /api/agent/territories-list/<pk>/  – update (admins only)
+    DELETE /api/agent/territories-list/<pk>/  – delete (admins only)
+    """
+    serializer_class = TerritorySerializer
+    queryset = Territory.objects.all()
+
+    def get_permissions(self):
+        if self.request.method in ('PATCH', 'PUT', 'DELETE'):
+            return [IsAdminUser()]
+        return [IsAgentOrAdmin()]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ShopVisit CRUD with filters
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ShopVisitListView(generics.ListCreateAPIView):
+    """
+    GET  /api/agent/shop-visits/   – list visits
+    POST /api/agent/shop-visits/   – log a new visit (agent or admin)
+
+    Query params:
+      ?date=today          – filter by today's scheduled_date
+      ?date=YYYY-MM-DD     – filter by specific date
+      ?agent=me            – only my visits
+      ?territory_id=<pk>   – filter by territory
+      ?status=PENDING|ONBOARDED|REJECTED|FOLLOW_UP
+    """
+    serializer_class = ShopVisitSerializer
+    permission_classes = [IsAgentOrAdmin]
+
+    def get_queryset(self):
+        qs = ShopVisit.objects.select_related('territory', 'agent').all()
+        request = self.request
+        params = request.query_params
+
+        date_param = params.get('date')
+        if date_param == 'today':
+            qs = qs.filter(scheduled_date=timezone.now().date())
+        elif date_param:
+            qs = qs.filter(scheduled_date=date_param)
+
+        if params.get('agent') == 'me':
+            qs = qs.filter(agent=request.user)
+
+        territory_id = params.get('territory_id')
+        if territory_id:
+            qs = qs.filter(territory_id=territory_id)
+
+        visit_status = params.get('status')
+        if visit_status:
+            qs = qs.filter(status=visit_status.upper())
+
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(agent=self.request.user)
+
+
+class ShopVisitDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    GET    /api/agent/shop-visits/<pk>/  – retrieve
+    PATCH  /api/agent/shop-visits/<pk>/  – update status/notes (owner or admin)
+    DELETE /api/agent/shop-visits/<pk>/  – delete (admin only)
+    """
+    serializer_class = ShopVisitSerializer
+    queryset = ShopVisit.objects.select_related('territory', 'agent').all()
+
+    def get_permissions(self):
+        if self.request.method == 'DELETE':
+            return [IsAdminUser()]
+        return [IsAgentOrAdmin()]
