@@ -76,6 +76,7 @@ class VendorProfile(models.Model):
     sector = models.ForeignKey('locations.Sector', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
 
     class Meta:
+        ordering = ['-id']
         indexes = [
             # Covers _public_shop_q(): WHERE is_approved=TRUE AND subscription_expiry >= today
             models.Index(fields=['is_approved', 'subscription_expiry'], name='vendor_visibility_idx'),

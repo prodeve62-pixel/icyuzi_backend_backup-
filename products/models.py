@@ -9,6 +9,7 @@ class Category(models.Model):
 
     class Meta:
         verbose_name_plural = "Categories"
+        ordering = ['name_en']
 
     def __str__(self):
         return self.name_en
@@ -30,6 +31,7 @@ class Product(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        ordering = ['-created_at']
         indexes = [
             # Covers main public listing: WHERE is_active=TRUE ORDER BY created_at DESC
             models.Index(fields=['is_active', 'created_at'], name='product_active_created_idx'),
