@@ -69,11 +69,17 @@ class VendorProfile(models.Model):
 
     # Category field
     category = models.ForeignKey('products.Category', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
-    
+
     # Location fields
     province = models.ForeignKey('locations.Province', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
     district = models.ForeignKey('locations.District', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
     sector = models.ForeignKey('locations.Sector', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
+
+    class Meta:
+        indexes = [
+            # Covers _public_shop_q(): WHERE is_approved=TRUE AND subscription_expiry >= today
+            models.Index(fields=['is_approved', 'subscription_expiry'], name='vendor_visibility_idx'),
+        ]
 
     def __str__(self):
         return self.shop_name
