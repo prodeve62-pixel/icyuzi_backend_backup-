@@ -197,7 +197,10 @@ class OrderViewSet(viewsets.ModelViewSet):
         if status_filter:
             qs = qs.filter(status=status_filter.upper())
 
-        return qs.order_by('-created_at')
+        return qs.select_related('customer').prefetch_related(
+            'order_items__product__images',
+            'order_items__product__vendor__vendor_profile',
+        ).order_by('-created_at')
 
     def perform_create(self, serializer):
         serializer.save()
