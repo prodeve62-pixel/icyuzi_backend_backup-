@@ -62,48 +62,21 @@ class OrderItemSerializer(serializers.ModelSerializer):
             return 'Unknown Product'
 
     def get_product_image(self, obj):
-        """Get product main image URL with absolute path"""
+        """Get product main image URL, using the prefetch cache to avoid extra queries."""
         try:
-            if not obj or not hasattr(obj, 'product') or obj.product is None:
+            if not obj or not obj.product:
                 return None
-            
-            product = obj.product
-            
-            # Safely check for images relationship
-            if not hasattr(product, 'images'):
+            # .all() reads from the prefetch_related cache; .filter() would bypass it
+            images = list(obj.product.images.all())
+            if not images:
                 return None
-            
-            try:
-                # Try to get main image first
-                main_image = product.images.filter(is_main=True).first()
-                if main_image and hasattr(main_image, 'image') and main_image.image:
-                    try:
-                        request = self.context.get('request')
-                        if request:
-                            url = main_image.image.url
-                            # Use request.build_absolute_uri for proper HTTPS handling
-                            return request.build_absolute_uri(url)
-                        return getattr(main_image.image, 'url', None)
-                    except Exception:
-                        return None
-                
-                # Fall back to first image
-                first_image = product.images.first()
-                if first_image and hasattr(first_image, 'image') and first_image.image:
-                    try:
-                        request = self.context.get('request')
-                        if request:
-                            url = first_image.image.url
-                            return request.build_absolute_uri(url)
-                        return getattr(first_image.image, 'url', None)
-                    except Exception:
-                        return None
-            except Exception:
-                pass
-            
-            return None
-        except Exception as e:
-            print(f"Error getting product image: {e}")
+            image_obj = next((img for img in images if img.is_main), images[0])
+            if not image_obj.image:
+                return None
+            url = image_obj.image.url
+            request = self.context.get('request')
+            return request.build_absolute_uri(url) if request else url
+        except Exception:
             return None
 
     def get_vendor_shop_name(self, obj):
