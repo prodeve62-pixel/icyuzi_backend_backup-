@@ -54,7 +54,13 @@ class ShopViewSet(viewsets.ModelViewSet):
     # Keep all vendor profiles here; visibility for public lists is handled in `get_queryset`
     queryset = VendorProfile.objects.all().select_related(
         'user', 'province', 'district', 'sector', 'category'
-    ).prefetch_related('subscriptions')
+    ).prefetch_related('subscriptions').annotate(
+        product_count=Count(
+            'user__products',
+            filter=Q(user__products__is_active=True),
+            distinct=True,
+        )
+    )
     serializer_class = VendorProfileSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ['shop_name']
@@ -73,7 +79,13 @@ class ShopViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = VendorProfile.objects.select_related(
             'user', 'province', 'district', 'sector', 'category'
-        ).prefetch_related('subscriptions')
+        ).prefetch_related('subscriptions').annotate(
+            product_count=Count(
+                'user__products',
+                filter=Q(user__products__is_active=True),
+                distinct=True,
+            )
+        )
         user = getattr(self.request, 'user', None)
 
         user_role = getattr(user, 'role', '') if user and user.is_authenticated else ''
@@ -152,7 +164,13 @@ class ShopViewSet(viewsets.ModelViewSet):
         shop = get_object_or_404(
             VendorProfile.objects.select_related(
                 'user', 'province', 'district', 'sector', 'category'
-            ).prefetch_related('subscriptions'),
+            ).prefetch_related('subscriptions').annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                )
+            ),
             pk=kwargs.get(self.lookup_field, kwargs.get('pk'))
         )
         user = request.user
@@ -179,7 +197,13 @@ class ShopViewSet(viewsets.ModelViewSet):
         try:
             shop = VendorProfile.objects.select_related(
                 'user', 'province', 'district', 'sector', 'category'
-            ).prefetch_related('subscriptions').get(user=request.user)
+            ).prefetch_related('subscriptions').annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                )
+            ).get(user=request.user)
         except VendorProfile.DoesNotExist:
             return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
         serializer = self.get_serializer(shop)
@@ -196,7 +220,13 @@ class ShopViewSet(viewsets.ModelViewSet):
         shop = get_object_or_404(
             VendorProfile.objects.select_related(
                 'user', 'province', 'district', 'sector', 'category'
-            ).prefetch_related('subscriptions'),
+            ).prefetch_related('subscriptions').annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                )
+            ),
             handle=handle
         )
         user = request.user
