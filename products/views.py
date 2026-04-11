@@ -8,7 +8,8 @@ from .models import Product, Category, ProductComment
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db import models
-from django.db.models import F, Q, Count
+from django.db.models import F, Q, Count, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
 from datetime import timedelta
 from django.shortcuts import get_object_or_404
@@ -59,7 +60,8 @@ class ShopViewSet(viewsets.ModelViewSet):
             'user__products',
             filter=Q(user__products__is_active=True),
             distinct=True,
-        )
+        ),
+        total_views=Coalesce(Sum('user__products__view_count'), 0),
     )
     serializer_class = VendorProfileSerializer
     filter_backends = [filters.SearchFilter]
@@ -84,7 +86,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 'user__products',
                 filter=Q(user__products__is_active=True),
                 distinct=True,
-            )
+            ),
+            total_views=Coalesce(Sum('user__products__view_count'), 0),
         )
         user = getattr(self.request, 'user', None)
 
@@ -169,7 +172,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                     'user__products',
                     filter=Q(user__products__is_active=True),
                     distinct=True,
-                )
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
             ),
             pk=kwargs.get(self.lookup_field, kwargs.get('pk'))
         )
@@ -202,7 +206,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                     'user__products',
                     filter=Q(user__products__is_active=True),
                     distinct=True,
-                )
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
             ).get(user=request.user)
         except VendorProfile.DoesNotExist:
             return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
@@ -225,7 +230,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                     'user__products',
                     filter=Q(user__products__is_active=True),
                     distinct=True,
-                )
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
             ),
             handle=handle
         )

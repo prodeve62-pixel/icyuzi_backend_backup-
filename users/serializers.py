@@ -131,6 +131,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.CharField(source='user.email', read_only=True)
     product_count = serializers.IntegerField(read_only=True)
+    total_views = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = VendorProfile
@@ -140,7 +141,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'subscription_expiry',
-            'handle', 'view_count', 'product_count',
+            'handle', 'view_count', 'product_count', 'total_views',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
