@@ -42,6 +42,7 @@ urlpatterns = [
     path('api/settings/', include('app_settings.urls')),
     path('api/notifications/', include('notifications.urls')),
     path('api/analytics/', include('analytics.urls')),
+    path('api/', include('shares.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
     # Driver management — explicit paths mirror agents/admin_urls.py entries to
     # guarantee resolution even if the agents include chain has an import issue.
