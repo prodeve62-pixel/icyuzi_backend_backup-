@@ -1,0 +1,159 @@
+from rest_framework import status as http_status
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from django.utils import timezone
+from django.db import transaction
+
+from .models import ShareSystemConfig, ShareTransaction, SharePortfolio
+from .serializers import BuySharesSerializer, ShareTransactionSerializer
+from users.models import VendorSubscription
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Internal helper
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _compute_current_price():
+    """
+    Returns (price, active_sub_count, config).
+    Live formula: base_price + (active_subscriptions × subscription_multiplier)
+    An "active" subscription is APPROVED with end_date >= today.
+    """
+    config = ShareSystemConfig.get()
+    today = timezone.now().date()
+    active_subs = VendorSubscription.objects.filter(
+        status='APPROVED',
+        end_date__isnull=False,
+        end_date__gte=today,
+    ).count()
+    price = config.base_price + (active_subs * config.subscription_multiplier)
+    return price, active_subs, config
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/shares/current-price/
+# ─────────────────────────────────────────────────────────────────────────────
+
+class CurrentPriceView(APIView):
+    """
+    Public endpoint — no authentication required.
+    Returns the live share price and price history for charting.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        price, active_subs, config = _compute_current_price()
+
+        # Build price history from approved transactions (snapshot price at each purchase).
+        # These give real historical data points the frontend can chart.
+        history_rows = (
+            ShareTransaction.objects
+            .filter(status=ShareTransaction.STATUS_APPROVED)
+            .order_by('created_at')
+            .values('created_at', 'price_per_share_at_time')
+        )
+        # Deduplicate consecutive identical prices to keep the chart clean
+        price_history = []
+        seen_prices = set()
+        for row in history_rows:
+            point = {
+                'date': row['created_at'].date().isoformat(),
+                'price': float(row['price_per_share_at_time']),
+            }
+            key = (point['date'], point['price'])
+            if key not in seen_prices:
+                price_history.append(point)
+                seen_prices.add(key)
+
+        # Always include today's live price as the final (rightmost) point
+        today_point = {'date': timezone.now().date().isoformat(), 'price': float(price)}
+        if not price_history or price_history[-1] != today_point:
+            price_history.append(today_point)
+
+        return Response({
+            'current_price': float(price),
+            'base_price': float(config.base_price),
+            'subscription_multiplier': float(config.subscription_multiplier),
+            'active_subscriptions': active_subs,
+            'minimum_shares': 10,
+            'price_history': price_history,
+        })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /api/shares/buy/
+# ─────────────────────────────────────────────────────────────────────────────
+
+class BuySharesView(APIView):
+    """
+    Authenticated users submit a share purchase request.
+    Creates a PENDING transaction at the *current* live price.
+    Admin approves → shares are credited via the admin action.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = BuySharesSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=http_status.HTTP_400_BAD_REQUEST)
+
+        shares_amount = serializer.validated_data['shares_amount']
+        payment_reference = serializer.validated_data.get('payment_reference', '')
+
+        price, _, _ = _compute_current_price()
+        total_cost = price * shares_amount
+
+        tx = ShareTransaction.objects.create(
+            user=request.user,
+            shares_amount=shares_amount,
+            price_per_share_at_time=price,
+            total_cost=total_cost,
+            payment_reference=payment_reference,
+        )
+
+        return Response(
+            ShareTransactionSerializer(tx).data,
+            status=http_status.HTTP_201_CREATED,
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/shares/portfolio/
+# ─────────────────────────────────────────────────────────────────────────────
+
+class PortfolioView(APIView):
+    """
+    Returns the authenticated user's equity position including live ROI.
+    ROI = (current_price × total_shares) − total_invested
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        portfolio, _ = SharePortfolio.objects.get_or_create(user=request.user)
+        price, _, _ = _compute_current_price()
+
+        current_value = price * portfolio.total_shares
+        roi = current_value - portfolio.total_invested
+        roi_percent = (
+            float(roi / portfolio.total_invested * 100)
+            if portfolio.total_invested
+            else 0.0
+        )
+
+        transactions = (
+            ShareTransaction.objects
+            .filter(user=request.user)
+            .order_by('-created_at')
+        )
+
+        return Response({
+            'total_shares': portfolio.total_shares,
+            'total_invested': float(portfolio.total_invested),
+            'current_price': float(price),
+            'current_value': float(current_value),
+            'roi': float(roi),
+            'roi_percent': round(roi_percent, 2),
+            'transactions': ShareTransactionSerializer(transactions, many=True).data,
+        })
