@@ -262,11 +262,13 @@ class ShareViewSet(viewsets.GenericViewSet):
 
 class AdminShareViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Admin-only read-only viewset for share transactions.
+    Admin-only viewset for share transactions.
 
-    List:     GET /api/admin/shares/
-    Detail:   GET /api/admin/shares/<pk>/
-    Metrics:  GET /api/admin/shares/metrics/
+    List:     GET  /api/admin/shares/
+    Detail:   GET  /api/admin/shares/<pk>/
+    Metrics:  GET  /api/admin/shares/metrics/
+    Approve:  POST /api/admin/shares/<pk>/approve/
+    Reject:   POST /api/admin/shares/<pk>/reject/   body: {"reason": "..."}
 
     Filtering:
       ?status=PENDING|APPROVED|REJECTED
@@ -292,10 +294,7 @@ class AdminShareViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='metrics')
     def metrics(self, request):
-        """
-        GET /api/admin/shares/metrics/
-        Returns platform-wide share system summary for the admin dashboard.
-        """
+        """GET /api/admin/shares/metrics/"""
         approved = ShareTransaction.objects.filter(status=ShareTransaction.STATUS_APPROVED)
 
         total_shares = approved.aggregate(
@@ -321,3 +320,53 @@ class AdminShareViewSet(viewsets.ReadOnlyModelViewSet):
             ),
             'pending_transactions': pending_count,
         })
+
+    @action(detail=True, methods=['post'], url_path='approve')
+    def approve(self, request, pk=None):
+        """
+        POST /api/admin/shares/<pk>/approve/
+        Atomically marks the transaction APPROVED and credits shares to the portfolio.
+        Returns 409 if the transaction is not PENDING.
+        """
+        tx = self.get_object()
+
+        if tx.status != ShareTransaction.STATUS_PENDING:
+            return Response(
+                {'detail': f'Transaction is already {tx.status}.'},
+                status=http_status.HTTP_409_CONFLICT,
+            )
+
+        with transaction.atomic():
+            tx.status = ShareTransaction.STATUS_APPROVED
+            tx.approved_by = request.user
+            tx.approved_at = timezone.now()
+            tx.save(update_fields=['status', 'approved_by', 'approved_at', 'updated_at'])
+
+            portfolio, _ = SharePortfolio.objects.get_or_create(user=tx.user)
+            portfolio.total_shares += tx.shares_amount
+            portfolio.total_invested += tx.total_cost
+            portfolio.save(update_fields=['total_shares', 'total_invested', 'updated_at'])
+
+        return Response(ShareTransactionSerializer(tx).data)
+
+    @action(detail=True, methods=['post'], url_path='reject')
+    def reject(self, request, pk=None):
+        """
+        POST /api/admin/shares/<pk>/reject/
+        Body: { "reason": "optional explanation" }
+        Returns 409 if the transaction is not PENDING.
+        """
+        tx = self.get_object()
+
+        if tx.status != ShareTransaction.STATUS_PENDING:
+            return Response(
+                {'detail': f'Transaction is already {tx.status}.'},
+                status=http_status.HTTP_409_CONFLICT,
+            )
+
+        reason = request.data.get('reason', '')
+        tx.status = ShareTransaction.STATUS_REJECTED
+        tx.notes = reason
+        tx.save(update_fields=['status', 'notes', 'updated_at'])
+
+        return Response(ShareTransactionSerializer(tx).data)
