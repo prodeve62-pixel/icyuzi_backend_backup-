@@ -9,7 +9,7 @@ from django.db import transaction
 from django.db.models import Sum
 
 from .models import ShareSystemConfig, ShareTransaction, SharePortfolio
-from .serializers import BuySharesSerializer, ShareTransactionSerializer
+from .serializers import BuySharesSerializer, ShareTransactionSerializer, AdminSharePortfolioSerializer
 from users.models import VendorSubscription
 
 
@@ -319,6 +319,25 @@ class AdminShareViewSet(viewsets.ReadOnlyModelViewSet):
                 config.base_price + (active_subs * config.subscription_multiplier)
             ),
             'pending_transactions': pending_count,
+        })
+
+    @action(detail=False, methods=['get'], url_path='active-portfolios')
+    def active_portfolios(self, request):
+        """
+        GET /api/admin/shares/active-portfolios/
+        Returns all shareholders with at least one share, ordered by holding size.
+        Includes current_price so the frontend can compute live equity value.
+        """
+        portfolios = (
+            SharePortfolio.objects
+            .filter(total_shares__gt=0)
+            .select_related('user')
+            .order_by('-total_shares')
+        )
+        price, _, _ = _compute_current_price()
+        return Response({
+            'current_price': float(price),
+            'portfolios': AdminSharePortfolioSerializer(portfolios, many=True).data,
         })
 
     @action(detail=True, methods=['post'], url_path='approve')

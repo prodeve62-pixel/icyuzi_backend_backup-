@@ -34,3 +34,12 @@ class SharePortfolioSerializer(serializers.ModelSerializer):
         model = SharePortfolio
         fields = ['user', 'total_shares', 'total_invested', 'updated_at']
         read_only_fields = fields
+
+
+class AdminSharePortfolioSerializer(serializers.ModelSerializer):
+    user_email = serializers.ReadOnlyField(source='user.email')
+
+    class Meta:
+        model = SharePortfolio
+        fields = ['id', 'user_email', 'total_shares', 'total_invested']
+        read_only_fields = fields
