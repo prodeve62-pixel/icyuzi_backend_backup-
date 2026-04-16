@@ -177,7 +177,7 @@ class ShareViewSet(viewsets.GenericViewSet):
 
     # ── GET /api/shares/price/ ──────────────────────────────────────────────
 
-    @action(detail=False, methods=['get'],
+    @action(detail=False, methods=['get'], url_path='price',
             authentication_classes=[], permission_classes=[AllowAny])
     def price(self, request):
         """Current live share price."""
