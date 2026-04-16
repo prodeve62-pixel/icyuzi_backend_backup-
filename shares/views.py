@@ -1,9 +1,12 @@
 from rest_framework import status as http_status
+from rest_framework import viewsets
+from rest_framework.decorators import action
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
 from django.utils import timezone
 from django.db import transaction
+from django.db.models import Sum
 
 from .models import ShareSystemConfig, ShareTransaction, SharePortfolio
 from .serializers import BuySharesSerializer, ShareTransactionSerializer
@@ -156,4 +159,71 @@ class PortfolioView(APIView):
             'roi': float(roi),
             'roi_percent': round(roi_percent, 2),
             'transactions': ShareTransactionSerializer(transactions, many=True).data,
+        })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Admin ViewSet — /api/admin/shares/
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AdminShareViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Admin-only read-only viewset for share transactions.
+
+    List:     GET /api/admin/shares/
+    Detail:   GET /api/admin/shares/<pk>/
+    Metrics:  GET /api/admin/shares/metrics/
+
+    Filtering:
+      ?status=PENDING|APPROVED|REJECTED
+      ?user_id=<pk>
+    """
+    serializer_class = ShareTransactionSerializer
+    permission_classes = [IsAdminUser]
+
+    def get_queryset(self):
+        qs = ShareTransaction.objects.select_related(
+            'user', 'approved_by'
+        ).order_by('-created_at')
+
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+
+        user_id = self.request.query_params.get('user_id')
+        if user_id:
+            qs = qs.filter(user_id=user_id)
+
+        return qs
+
+    @action(detail=False, methods=['get'], url_path='metrics')
+    def metrics(self, request):
+        """
+        GET /api/admin/shares/metrics/
+        Returns platform-wide share system summary for the admin dashboard.
+        """
+        approved = ShareTransaction.objects.filter(status=ShareTransaction.STATUS_APPROVED)
+
+        total_shares = approved.aggregate(
+            total=Sum('shares_amount')
+        )['total'] or 0
+
+        capital_raised = approved.aggregate(
+            total=Sum('total_cost')
+        )['total'] or 0
+
+        _, active_subs, config = _compute_current_price()
+
+        pending_count = ShareTransaction.objects.filter(
+            status=ShareTransaction.STATUS_PENDING
+        ).count()
+
+        return Response({
+            'total_shares_issued': total_shares,
+            'capital_raised': float(capital_raised),
+            'active_subscriptions': active_subs,
+            'current_price': float(
+                config.base_price + (active_subs * config.subscription_multiplier)
+            ),
+            'pending_transactions': pending_count,
         })
