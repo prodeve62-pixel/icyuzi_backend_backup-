@@ -163,6 +163,100 @@ class PortfolioView(APIView):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# ShareViewSet — /api/shares/price/, /api/shares/price-history/,
+#                /api/shares/my-transactions/
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ShareViewSet(viewsets.GenericViewSet):
+    """
+    Router-registered viewset that exposes the three URL paths the frontend
+    expects.  Uses GenericViewSet (no list/detail) so only the custom
+    @actions are registered — no conflict with the existing APIView paths.
+    """
+    serializer_class = ShareTransactionSerializer
+
+    # ── GET /api/shares/price/ ──────────────────────────────────────────────
+
+    @action(detail=False, methods=['get'],
+            authentication_classes=[], permission_classes=[AllowAny])
+    def price(self, request):
+        """Current live share price."""
+        price, active_subs, config = _compute_current_price()
+        return Response({
+            'current_price': float(price),
+            'base_price': float(config.base_price),
+            'subscription_multiplier': float(config.subscription_multiplier),
+            'active_subscriptions': active_subs,
+            'minimum_shares': 10,
+        })
+
+    # ── GET /api/shares/price-history/ ─────────────────────────────────────
+
+    @action(detail=False, methods=['get'], url_path='price-history',
+            authentication_classes=[], permission_classes=[AllowAny])
+    def price_history(self, request):
+        """
+        Returns historical price points from approved transactions for charting.
+        Falls back to the last 5 days at the current price when no transaction
+        history exists yet, so the frontend chart always has data to render.
+        """
+        from datetime import timedelta
+
+        price, _, _ = _compute_current_price()
+
+        rows = (
+            ShareTransaction.objects
+            .filter(status=ShareTransaction.STATUS_APPROVED)
+            .order_by('created_at')
+            .values('created_at', 'price_per_share_at_time')
+        )
+
+        seen = set()
+        history = []
+        for row in rows:
+            point = {
+                'date': row['created_at'].date().isoformat(),
+                'price': float(row['price_per_share_at_time']),
+            }
+            key = (point['date'], point['price'])
+            if key not in seen:
+                history.append(point)
+                seen.add(key)
+
+        # If no real data yet, generate last-5-days mock so the chart renders
+        if not history:
+            today = timezone.now().date()
+            history = [
+                {
+                    'date': (today - timedelta(days=4 - i)).isoformat(),
+                    'price': float(price),
+                }
+                for i in range(5)
+            ]
+
+        # Ensure the current live price is always the rightmost point
+        today_point = {'date': timezone.now().date().isoformat(), 'price': float(price)}
+        if history[-1] != today_point:
+            history.append(today_point)
+
+        return Response({'price_history': history})
+
+    # ── GET /api/shares/my-transactions/ ───────────────────────────────────
+
+    @action(detail=False, methods=['get'], url_path='my-transactions',
+            permission_classes=[IsAuthenticated])
+    def my_transactions(self, request):
+        """All share purchase requests made by the authenticated user."""
+        qs = (
+            ShareTransaction.objects
+            .filter(user=request.user)
+            .order_by('-created_at')
+        )
+        serializer = ShareTransactionSerializer(qs, many=True)
+        return Response(serializer.data)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Admin ViewSet — /api/admin/shares/
 # ─────────────────────────────────────────────────────────────────────────────
 
