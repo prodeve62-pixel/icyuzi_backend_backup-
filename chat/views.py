@@ -1,24 +1,22 @@
 """
 POST /api/chat/
 
-Icyuzi Assistant — conversational Gemini chatbot with smart DB context injection.
+Icyuzi Assistant — Gemini agent with native function calling.
 
-Flow:
-  1. If the message is a greeting / pure chitchat  →  skip DB, let Gemini chat naturally.
-  2. If it looks like a product query              →  extract nouns, search DB.
-  3. Relevance filter: keep only products whose *name* (not just description)
-     contains a search term — prevents unrelated items polluting the context.
-  4. Pass context (if any) to Gemini; omit the context block entirely if empty.
+Architecture:
+  - Gemini decides when to call search_inventory (no heuristic intent detection).
+  - The system instruction restricts tool calls to explicit product queries.
+  - The agentic loop handles multi-step tool use and returns the final reply.
 
 Request body:
-  { "message": "...", "history": [{role, parts|content}, ...] }
+  { "message": "...", "history": [{"role": "user"|"model", "parts": ["..."]}, ...] }
 
-Backward-compatible alias:
-  { "messages": [{role, content}, ...] }
+Backward-compatible alias (frontend can also send the old messages[] format):
+  { "messages": [{"role": "user"|"assistant", "content": "..."}, ...] }
 
 Response:
-  { "reply": "Gemini text", "products": [ {id, name, price, ...}, ... ] }
-  products is [] for pure-chat turns.
+  { "reply": "Gemini text", "products": [{id, name, price, ...}, ...] }
+  products is [] for conversational turns.
 """
 import os
 import google.generativeai as genai
@@ -30,171 +28,148 @@ from rest_framework import status as http_status
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Gemini system instruction
+# System instruction
 # ─────────────────────────────────────────────────────────────────────────────
 
-SYSTEM_INSTRUCTION = """You are the friendly, human-like AI assistant for Icyuzi Market — \
-Rwanda's online marketplace. Have natural, warm conversations.
+SYSTEM_INSTRUCTION = """You are the friendly AI assistant for Icyuzi Market, Rwanda's \
+online marketplace. You are conversational and remember previous messages in the chat.
 
-Behaviour rules:
-- If the user says hello or anything social, greet them back warmly and ask how you can help.
+Rules:
+- Have natural conversations. If the user says "hello", "you are kidding", or anything \
+social, reply naturally WITHOUT calling any tool.
+- Call search_inventory ONLY when the user explicitly wants to find, buy, browse, or \
+get the price of a specific product. Phrases like "do you have X", "I need X", \
+"show me X", or "how much is X" are product queries.
+- After a tool call, tell the user exactly how many products were found and describe them \
+naturally. Never invent product names, prices, or shop names beyond what the tool returned.
+- If the tool returns an empty list, apologise and suggest the user try the search bar on \
+the Icyuzi website.
 - Respond in the same language the user writes in (English or Kinyarwanda).
-- ONLY if a "Database Context" block appears in the message should you reference specific \
-products. Use it faithfully — never invent names, prices, or shop names.
-- If no context block is present and the user asks for a product, tell them we may not have \
-it right now and suggest they try the search bar on the site.
-- For payments: Icyuzi accepts MTN MoMo Pay and Airtel Money (MoMo number: 641647).
-- For delivery: nationwide, typically 1–3 business days in Kigali, 2–5 days upcountry.
-- Always quote prices in RWF."""
+- Payment: MTN MoMo Pay and Airtel Money (MoMo number: 641647).
+- Delivery: nationwide, 1–3 business days in Kigali, 2–5 days upcountry. Prices in RWF."""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Intent classification
+# Tool schema (explicit proto definition — more reliable than docstring parsing)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Exact phrases or prefix-matches that are pure greetings / chitchat
-_GREETING_PATTERNS = frozenset({
-    'hi', 'hello', 'hey', 'heyy', 'hiya', 'howdy', 'yo', 'sup', 'greetings',
-    'good morning', 'good afternoon', 'good evening', 'good night', 'good day',
-    # Kinyarwanda
-    'muraho', 'bite', 'amakuru', 'mwaramutse', 'mwiriwe', 'uraho',
-    # Thanks / pleasantries
-    'thanks', 'thank you', 'thank you so much', 'merci', 'asante',
-    'ok', 'okay', 'sure', 'great', 'cool', 'nice',
-    'how are you', 'how are you doing', "what's up", 'whats up',
-    'nice to meet you', 'good to meet you',
-})
-
-# Shopping-intent words; at least one must be present for a short (≤3-word) message
-# to be treated as a product query.
-_SHOPPING_SIGNALS = frozenset({
-    'buy', 'purchase', 'order', 'price', 'cost', 'cheap', 'affordable',
-    'available', 'stock', 'sell', 'need', 'want', 'find', 'show', 'search',
-    'deliver', 'shipping', 'product', 'item',
-})
-
-# Words that carry no product-noun information and are stripped before DB search
-_FILLER_WORDS = frozenset({
-    'i', 'me', 'my', 'we', 'our', 'you', 'your', 'they', 'their', 'it', 'its',
-    'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
-    'do', 'does', 'did', 'have', 'has', 'had',
-    'need', 'want', 'looking', 'for', 'find', 'show', 'get', 'buy', 'sell',
-    'can', 'could', 'would', 'should', 'will', 'may', 'might',
-    'what', 'which', 'how', 'why', 'when', 'where', 'who',
-    'please', 'some', 'any', 'in', 'on', 'at', 'to', 'from',
-    'with', 'about', 'of', 'and', 'or', 'but', 'not', 'no',
-    'much', 'many', 'more', 'most', 'very', 'just', 'also', 'too',
-    'good', 'bad', 'nice', 'great', 'best', 'new', 'cheap', 'price',
-    'search', 'like', 'here', 'there', 'that', 'this', 'these', 'those',
-    'available', 'stock', 'order', 'purchase',
-})
-
-# Multi-word shopping phrases to strip before noun extraction
-_SHOPPING_PHRASES = (
-    "i'm looking for", 'i am looking for', 'looking for',
-    'do you have', 'do you sell', 'can i buy', 'where can i get',
-    'how much is', 'how much are', 'how much does',
-    'show me', 'find me', 'i need', 'i want',
+_SEARCH_TOOL = genai.protos.Tool(
+    function_declarations=[
+        genai.protos.FunctionDeclaration(
+            name='search_inventory',
+            description=(
+                'Search the Icyuzi Market product database. '
+                'Call this ONLY when the user explicitly wants to find, buy, or browse products. '
+                'Do NOT call for greetings, thanks, or general conversation.'
+            ),
+            parameters=genai.protos.Schema(
+                type=genai.protos.Type.OBJECT,
+                properties={
+                    'query': genai.protos.Schema(
+                        type=genai.protos.Type.STRING,
+                        description=(
+                            'The core product noun(s) to search for. '
+                            'Strip filler — pass "Samsung phone" not "do you have Samsung phones".'
+                        ),
+                    ),
+                    'category': genai.protos.Schema(
+                        type=genai.protos.Type.STRING,
+                        description='Optional category filter, e.g. "phones", "laptops", "fashion".',
+                    ),
+                },
+                required=['query'],
+            ),
+        )
+    ]
 )
 
 
-def _is_conversational(message: str) -> bool:
-    """
-    Return True when the message is a greeting / chitchat that needs no DB lookup.
-    A message is conversational if:
-      - it exactly matches (or starts with) a known greeting pattern, OR
-      - it is ≤ 2 words and contains no shopping-signal word.
-    """
-    text = message.strip().lower().rstrip('!.')
-
-    if text in _GREETING_PATTERNS:
-        return True
-    for pattern in _GREETING_PATTERNS:
-        if text.startswith(pattern + ' ') or text.startswith(pattern + ','):
-            return True
-
-    words = set(text.split())
-    if len(words) <= 2 and not (words & _SHOPPING_SIGNALS):
-        return True
-
-    return False
-
-
-def _extract_search_terms(message: str) -> list:
-    """
-    Strip shopping-intent phrases and filler words; return probable product nouns.
-    E.g. "do you have Samsung phones?" → ["samsung", "phones"]
-    """
-    text = message.lower()
-    for phrase in _SHOPPING_PHRASES:
-        text = text.replace(phrase, ' ')
-
-    tokens = [w.strip('?.,!()"\'-') for w in text.split()]
-    return [w for w in tokens if len(w) > 2 and w not in _FILLER_WORDS]
-
-
 # ─────────────────────────────────────────────────────────────────────────────
-# DB product lookup + relevance filter
+# Search implementation
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _fetch_relevant_products(search_terms: list) -> tuple:
-    """
-    Search active products from visible shops and return (products, context_string).
+# Words that mark a product as an accessory
+_ACCESSORY_WORDS = frozenset({
+    'case', 'charger', 'cable', 'cover', 'strap', 'holder',
+    'adapter', 'screen protector', 'pouch', 'sleeve', 'dock',
+})
 
-    Two-stage relevance:
-      1. Wide DB query: name_en OR name_rw OR description_en contains any term.
-      2. Name-level filter: keep only products where at least one term appears in
-         name_en or name_rw. This removes description-only matches where a product
-         tangentially mentions the keyword (e.g. "good for use in your car") but is
-         actually something unrelated like a smartwatch.
+
+def _search_inventory_db(query: str, category: str = None) -> tuple:
+    """
+    Execute the DB search and return (orm_products, tool_result_list).
+
+    Relevance is scored in Python after a broad DB fetch so the SQL stays simple:
+      10 — name directly contains the query and is NOT an accessory
+       6 — name matches and IS an accessory (user explicitly asked for it)
+       4 — description match, not an accessory
+       1 — description match but is an accessory (lowest priority)
+
+    This prevents "phone charger" from outranking "Samsung Galaxy" when the
+    user searches for "phone".
     """
     from products.models import Product
     from users.models import VendorProfile
     from products.views import _public_shop_q
 
-    if not search_terms:
-        return [], ''
-
     visible_vendors = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
 
-    q = Q()
-    for term in search_terms[:6]:
-        q |= (
-            Q(name_en__icontains=term)
-            | Q(name_rw__icontains=term)
-            | Q(description_en__icontains=term)
-        )
+    # Wide initial filter (name + description + optional category)
+    search_q = (
+        Q(name_en__icontains=query)
+        | Q(name_rw__icontains=query)
+        | Q(description_en__icontains=query)
+    )
+    if category:
+        search_q |= Q(category__name_en__icontains=category)
 
     candidates = list(
         Product.objects
         .filter(is_active=True, vendor_id__in=visible_vendors)
-        .filter(q)
+        .filter(search_q)
         .select_related('vendor__vendor_profile', 'category')
         .prefetch_related('images')
         .order_by('-view_count', '-like_count')
-        [:20]  # over-fetch before the name filter
+        [:20]  # over-fetch; Python ranking narrows to 5
     )
 
-    # Name-level relevance filter
-    def _name_matches(product) -> bool:
-        combined_name = (product.name_en + ' ' + product.name_rw).lower()
-        return any(term in combined_name for term in search_terms)
+    # Determine whether the query itself is asking for an accessory
+    query_lower = query.lower()
+    query_wants_accessory = any(w in query_lower for w in _ACCESSORY_WORDS)
 
-    relevant = [p for p in candidates if _name_matches(p)][:5]
+    def _score(product) -> int:
+        name = (product.name_en + ' ' + product.name_rw).lower()
+        name_matches = query_lower in name
+        is_accessory = any(w in name for w in _ACCESSORY_WORDS)
 
-    if not relevant:
-        return [], ''
+        if name_matches and (not is_accessory or query_wants_accessory):
+            return 10
+        if name_matches and is_accessory:
+            return 6
+        if not is_accessory:
+            return 4
+        return 1  # description-only match on an accessory
 
-    lines = []
-    for p in relevant:
+    candidates.sort(key=_score, reverse=True)
+    top = candidates[:5]
+
+    # Build the JSON-serialisable tool result Gemini will read
+    tool_result = []
+    for p in top:
         try:
             shop = p.vendor.vendor_profile.shop_name
         except Exception:
             shop = 'Unknown Shop'
-        lines.append(f"- {p.name_en} ({int(p.price):,} RWF, Shop: {shop})")
+        tool_result.append({
+            'id': p.id,
+            'name': p.name_en,
+            'price': f"{int(p.price):,} RWF",
+            'shop': shop,
+            'category': p.category.name_en if p.category else None,
+            'in_stock': p.stock > 0,
+        })
 
-    context = "Database Context (use this to answer the user's product question):\n" + "\n".join(lines)
-    return relevant, context
+    return top, tool_result
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -238,8 +213,9 @@ def _serialize_products(products: list, request) -> list:
 
 def _to_gemini_history(history: list) -> list:
     """
-    Accept {role/parts} (native Gemini) or {role/content} (legacy Claude) format.
-    Maps "assistant" → "model".  Drops any entry with an invalid role.
+    Accept {role/parts} (Gemini native) or {role/content} (legacy) format.
+    Maps "assistant" → "model". Skips invalid roles.
+    Only includes text-only turns — function call internals stay server-side.
     """
     result = []
     for msg in history:
@@ -251,14 +227,19 @@ def _to_gemini_history(history: list) -> list:
         parts = msg.get('parts') or msg.get('content', '')
         if isinstance(parts, str):
             parts = [parts]
-        if parts:
-            result.append({'role': role, 'parts': parts})
+        # Keep only string parts (skip any stale function_call parts from old sessions)
+        text_parts = [p for p in parts if isinstance(p, str) and p.strip()]
+        if text_parts:
+            result.append({'role': role, 'parts': text_parts})
     return result
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # View
 # ─────────────────────────────────────────────────────────────────────────────
+
+_MAX_TOOL_LOOPS = 4  # safety cap against infinite function-call loops
+
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -268,7 +249,7 @@ def chat_endpoint(request):
     message = request.data.get('message', '')
     history = request.data.get('history', [])
 
-    # Backward compat: accept old {"messages": [...]} array
+    # Backward compat: old {"messages": [...]} format
     if not message:
         messages = request.data.get('messages', [])
         if messages:
@@ -291,29 +272,59 @@ def chat_endpoint(request):
             status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
-    # ── Smart context injection ────────────────────────────────────────────
-    products = []
-    if _is_conversational(message):
-        # Pure greeting/chitchat — no DB query, no context block in prompt
-        prompt = message
-    else:
-        search_terms = _extract_search_terms(message)
-        products, context = _fetch_relevant_products(search_terms)
-        prompt = f"{context}\n\nUser: {message}" if context else message
-
-    # ── Call Gemini ────────────────────────────────────────────────────────
+    # ── Gemini agent loop ──────────────────────────────────────────────────
     try:
         genai.configure(api_key=api_key)
         model = genai.GenerativeModel(
             model_name='gemini-1.5-flash',
+            tools=[_SEARCH_TOOL],
             system_instruction=SYSTEM_INSTRUCTION,
         )
         chat = model.start_chat(history=_to_gemini_history(history))
-        gemini_response = chat.send_message(prompt)
+        response = chat.send_message(message)
+
+        found_products = []  # ORM objects from the last tool call
+
+        for _ in range(_MAX_TOOL_LOOPS):
+            # Collect any function calls from this response
+            fn_calls = [
+                part.function_call
+                for part in response.parts
+                if hasattr(part, 'function_call') and part.function_call.name
+            ]
+
+            if not fn_calls:
+                break  # Pure text response — we're done
+
+            # Execute every requested tool call and collect responses
+            fn_response_parts = []
+            for fn_call in fn_calls:
+                fn_args = dict(fn_call.args)
+
+                if fn_call.name == 'search_inventory':
+                    orm_products, tool_result = _search_inventory_db(
+                        query=fn_args.get('query', ''),
+                        category=fn_args.get('category'),
+                    )
+                    found_products = orm_products  # last call wins
+                else:
+                    tool_result = []  # unknown tool — return empty
+
+                fn_response_parts.append(
+                    genai.protos.Part(
+                        function_response=genai.protos.FunctionResponse(
+                            name=fn_call.name,
+                            response={'result': tool_result},
+                        )
+                    )
+                )
+
+            # Feed all tool results back and continue the loop
+            response = chat.send_message(fn_response_parts)
 
         return Response({
-            'reply': gemini_response.text,
-            'products': _serialize_products(products, request),
+            'reply': response.text,
+            'products': _serialize_products(found_products, request),
         })
 
     except Exception as exc:
