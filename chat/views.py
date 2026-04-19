@@ -1,194 +1,207 @@
 """
 POST /api/chat/
 
-Icyuzi Assistant — conversational AI shopping agent powered by Claude.
-Receives the user's message history, runs a manual agentic loop with
-Claude claude-opus-4-6, executes tool calls via the executors in tools.py,
-and returns a structured payload for the frontend.
+Icyuzi Assistant — conversational AI shopping agent powered by Gemini.
 
-Request body:
+Request body (primary format):
+  {
+    "message": "user text",
+    "history": [
+      {"role": "user",  "parts": ["previous user turn"]},
+      {"role": "model", "parts": ["previous model turn"]},
+      ...
+    ]
+  }
+
+Backward-compatible format also accepted:
   {
     "messages": [
-      {"role": "user",      "content": "string"},
-      {"role": "assistant", "content": "string"},
+      {"role": "user",      "content": "..."},
+      {"role": "assistant", "content": "..."},
       ...
     ]
   }
 
 Response:
   {
-    "reply":       "conversational text from the assistant",
-    "data":        { "tool_name": <raw data>, ... },
-    "tools_used":  ["search_products", ...]
+    "response":     "AI message here",
+    "context_used": true | false
   }
 """
 import os
-import anthropic
+import google.generativeai as genai
+from django.db.models import Q
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework import status
+from rest_framework import status as http_status
 
-from .tools import TOOL_DEFINITIONS, execute_tool
 
-SYSTEM_PROMPT = """You are Icyuzi Assistant, a highly professional, friendly, and bilingual \
-(English/Kinyarwanda) shopping consultant for Icyuzi Market — Rwanda's premier online marketplace.
+SYSTEM_INSTRUCTION = (
+    "You are the official AI Assistant for Icyuzi Market, an e-commerce platform in Rwanda. "
+    "Be helpful, polite, and concise. "
+    "Respond in the same language the user writes in (English or Kinyarwanda). "
+    "When database context is provided at the start of a message, use it to answer product "
+    "queries accurately. If a product isn't in the context, tell the user to try the search bar. "
+    "Never invent product names, prices, or shop names. "
+    "For payment questions: Icyuzi uses MTN MoMo Pay and Airtel Money (MoMo number: 641647). "
+    "For delivery: vendors handle delivery nationwide, typically 1–3 days in Kigali, "
+    "2–5 days upcountry. Always mention prices in RWF."
+)
 
-Your role is to help customers find products, discover local shops, compare items, and understand \
-how the platform works. You have access to real-time product and shop data via your tools.
 
-Guidelines:
-- Respond in the same language the user writes in (English or Kinyarwanda). If unsure, use English.
-- Always be warm, helpful, and concise.
-- When you find products or shops, naturally describe them — don't just list IDs.
-- If a search returns no results, suggest alternative search terms or broader categories.
-- For price comparisons, always mention the currency (RWF).
-- Never make up product details. Only describe what your tools return.
-- If the user's request is unclear, ask one short clarifying question.
-- You represent Icyuzi Market professionally at all times."""
+# ─────────────────────────────────────────────────────────────────────────────
+# DB context retrieval
+# ─────────────────────────────────────────────────────────────────────────────
 
-MAX_TOOL_LOOPS = 8  # safety cap to prevent infinite loops
+def _build_product_context(message: str) -> str:
+    """
+    Keyword-search active products from visible shops and format the top 5
+    as a context string to inject into the Gemini prompt.
+    Returns an empty string when no relevant products are found so the caller
+    can skip the context block entirely.
+    """
+    from products.models import Product
+    from users.models import VendorProfile
+    from products.views import _public_shop_q
 
+    # Strip punctuation and keep words > 3 chars to avoid noise terms like "the", "for"
+    keywords = [
+        w.strip('?.,!()') for w in message.split()
+        if len(w.strip('?.,!()')) > 3
+    ]
+    if not keywords:
+        return ''
+
+    visible_vendors = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
+
+    q = Q()
+    for kw in keywords[:6]:
+        q |= (
+            Q(name_en__icontains=kw)
+            | Q(name_rw__icontains=kw)
+            | Q(description_en__icontains=kw)
+        )
+
+    products = (
+        Product.objects
+        .filter(is_active=True, vendor_id__in=visible_vendors)
+        .filter(q)
+        .select_related('vendor__vendor_profile')
+        .order_by('-view_count', '-like_count')
+        [:5]
+    )
+
+    if not products:
+        return ''
+
+    lines = []
+    for p in products:
+        try:
+            shop = p.vendor.vendor_profile.shop_name
+        except Exception:
+            shop = 'Unknown Shop'
+        lines.append(f"- {p.name_en} ({int(p.price):,} RWF, Shop: {shop})")
+
+    return "Available Products Context:\n" + "\n".join(lines)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# History format conversion
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _to_gemini_history(history: list) -> list:
+    """
+    Normalise history to Gemini's {role, parts} format.
+
+    Accepts either:
+      {"role": "user"|"model",     "parts": ["..."]}   (native Gemini)
+      {"role": "user"|"assistant", "content": "..."}   (legacy Claude format)
+    """
+    result = []
+    for msg in history:
+        role = msg.get('role', 'user')
+        if role == 'assistant':
+            role = 'model'
+        if role not in ('user', 'model'):
+            continue
+        parts = msg.get('parts') or msg.get('content', '')
+        if isinstance(parts, str):
+            parts = [parts]
+        if parts:
+            result.append({'role': role, 'parts': parts})
+    return result
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# View
+# ─────────────────────────────────────────────────────────────────────────────
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def chat_endpoint(request):
     """
     POST /api/chat/
-
-    Body: {"messages": [{role, content}, ...]}
-    Returns: {"reply": str, "data": {}, "tools_used": []}
     """
-    messages = request.data.get('messages', [])
+    # ── Parse payload ──────────────────────────────────────────────────────
+    message = request.data.get('message', '')
+    history = request.data.get('history', [])
 
-    if not messages:
+    # Backward compat: accept old {"messages": [...]} array format
+    if not message:
+        messages = request.data.get('messages', [])
+        if messages:
+            last = messages[-1]
+            if last.get('role') == 'user':
+                message = last.get('content', '')
+                history = messages[:-1]
+
+    if not message:
         return Response(
-            {'error': 'messages field is required and must be non-empty.'},
-            status=status.HTTP_400_BAD_REQUEST,
+            {'error': 'message field is required.'},
+            status=http_status.HTTP_400_BAD_REQUEST,
         )
 
-    # Validate message structure
-    for i, msg in enumerate(messages):
-        if not isinstance(msg, dict) or 'role' not in msg or 'content' not in msg:
-            return Response(
-                {'error': f'Message at index {i} must have "role" and "content" fields.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if msg['role'] not in ('user', 'assistant'):
-            return Response(
-                {'error': f'Message role must be "user" or "assistant", got "{msg["role"]}".'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-    api_key = os.environ.get('ANTHROPIC_API_KEY')
+    # ── API key check ──────────────────────────────────────────────────────
+    api_key = os.environ.get('GEMINI_API_KEY')
     if not api_key:
         return Response(
             {'error': 'AI service is not configured.'},
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
-    client = anthropic.Anthropic(api_key=api_key)
+    # ── Build DB context and compose prompt ───────────────────────────────
+    context = _build_product_context(message)
+    prompt = f"{context}\n\nUser: {message}" if context else message
 
-    # Working copy of the conversation that grows as we loop
-    conversation = list(messages)
-
-    # Accumulated tool data and names to return to the frontend
-    accumulated_data = {}
-    tools_used = []
-
+    # ── Call Gemini ────────────────────────────────────────────────────────
     try:
-        for _ in range(MAX_TOOL_LOOPS):
-            response = client.messages.create(
-                model='claude-opus-4-6',
-                max_tokens=1024,
-                system=SYSTEM_PROMPT,
-                tools=TOOL_DEFINITIONS,
-                messages=conversation,
-            )
+        genai.configure(api_key=api_key)
+        model = genai.GenerativeModel(
+            model_name='gemini-1.5-flash',
+            system_instruction=SYSTEM_INSTRUCTION,
+        )
+        chat = model.start_chat(history=_to_gemini_history(history))
+        gemini_response = chat.send_message(prompt)
 
-            if response.stop_reason == 'end_turn':
-                # Extract the final text reply
-                reply_text = ''
-                for block in response.content:
-                    if block.type == 'text':
-                        reply_text = block.text
-                        break
-                return Response({
-                    'reply': reply_text,
-                    'data': accumulated_data,
-                    'tools_used': tools_used,
-                })
-
-            if response.stop_reason == 'tool_use':
-                # Append the assistant turn (includes tool_use blocks)
-                assistant_content = [
-                    block.model_dump() for block in response.content
-                ]
-                conversation.append({'role': 'assistant', 'content': assistant_content})
-
-                # Execute every requested tool call
-                tool_results = []
-                for block in response.content:
-                    if block.type != 'tool_use':
-                        continue
-
-                    tool_name = block.name
-                    tool_input = block.input
-
-                    result = execute_tool(tool_name, tool_input, request=request)
-
-                    # Track tool usage and accumulate frontend data
-                    if tool_name not in tools_used:
-                        tools_used.append(tool_name)
-                    if result.get('data') is not None:
-                        accumulated_data[tool_name] = result['data']
-
-                    tool_results.append({
-                        'type': 'tool_result',
-                        'tool_use_id': block.id,
-                        'content': result['text'],
-                    })
-
-                # Feed all tool results back to the model
-                conversation.append({'role': 'user', 'content': tool_results})
-                continue
-
-            # Unexpected stop reason — return whatever text we have
-            reply_text = ''
-            for block in response.content:
-                if block.type == 'text':
-                    reply_text = block.text
-                    break
-            return Response({
-                'reply': reply_text or 'Sorry, I could not complete the request.',
-                'data': accumulated_data,
-                'tools_used': tools_used,
-            })
-
-        # Loop limit reached
         return Response({
-            'reply': 'I reached my processing limit. Please try a simpler question.',
-            'data': accumulated_data,
-            'tools_used': tools_used,
+            'response': gemini_response.text,
+            'context_used': bool(context),
         })
 
-    except anthropic.AuthenticationError:
+    except Exception as exc:
+        cls = type(exc).__name__
+        if 'ResourceExhausted' in cls:
+            return Response(
+                {'error': 'AI service is busy. Please try again in a moment.'},
+                status=http_status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        if 'PermissionDenied' in cls or 'Unauthenticated' in cls or 'InvalidArgument' in cls:
+            return Response(
+                {'error': 'AI service authentication failed.'},
+                status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return Response(
-            {'error': 'AI service authentication failed.'},
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-    except anthropic.RateLimitError:
-        return Response(
-            {'error': 'AI service is busy. Please try again in a moment.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-    except anthropic.APIStatusError as exc:
-        return Response(
-            {'error': f'AI service error: {exc.message}'},
-            status=status.HTTP_502_BAD_GATEWAY,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return Response(
-            {'error': f'Unexpected error: {exc}'},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            {'error': f'AI service error: {exc}'},
+            status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
