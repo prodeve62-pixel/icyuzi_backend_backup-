@@ -186,20 +186,25 @@ if _use_cloudinary:
 else:
     _media_backend = 'django.core.files.storage.FileSystemStorage'
 
-# Django 4.2+ / 5.x unified STORAGES dict (replaces DEFAULT_FILE_STORAGE
-# and STATICFILES_STORAGE which are deprecated in Django 4.2)
+# Django 4.2+ unified STORAGES dict — used here for the *media* backend only.
+# The static backend is kept as the standalone STATICFILES_STORAGE setting below
+# so that django-cloudinary-storage can read settings.STATICFILES_STORAGE without
+# raising AttributeError.  Django 5.x raises ImproperlyConfigured only when BOTH
+# STORAGES['staticfiles'] and STATICFILES_STORAGE are defined simultaneously; having
+# only STORAGES['default'] alongside STATICFILES_STORAGE is explicitly allowed.
 STORAGES = {
     'default': {
         'BACKEND': _media_backend,
     },
-    'staticfiles': {
-        'BACKEND': (
-            'whitenoise.storage.CompressedManifestStaticFilesStorage'
-            if not DEBUG else
-            'django.contrib.staticfiles.storage.StaticFilesStorage'
-        ),
-    },
 }
+
+# Static files backend — defined outside STORAGES so the attribute exists on the
+# settings object (fixes django-cloudinary-storage 0.3.0 AttributeError on Railway).
+STATICFILES_STORAGE = (
+    'whitenoise.storage.CompressedManifestStaticFilesStorage'
+    if not DEBUG
+    else 'django.contrib.staticfiles.storage.StaticFilesStorage'
+)
 
 if not DEBUG:
     WHITENOISE_AUTOREFRESH = False
