@@ -7,11 +7,12 @@ User = get_user_model()
 
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
-    
+    product_count = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = Category
-        fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image']
-    
+        fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image', 'product_count']
+
     def get_name(self, obj):
         return obj.name_en
 

@@ -265,7 +265,9 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
     """
-    queryset = Category.objects.annotate(product_count=Count('products')).filter(product_count__gt=0)
+    queryset = Category.objects.annotate(
+        product_count=Count('products', filter=Q(products__is_active=True))
+    ).filter(product_count__gt=0)
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
 
