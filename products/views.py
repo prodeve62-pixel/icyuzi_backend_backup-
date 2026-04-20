@@ -18,6 +18,7 @@ from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
 from rest_framework.exceptions import PermissionDenied
 from .filters import ProductFilter
+from .pagination import FlexiblePageNumberPagination
 
 
 def _public_shop_q():
@@ -290,6 +291,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser)
+    pagination_class = FlexiblePageNumberPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
@@ -331,12 +333,12 @@ class ProductViewSet(viewsets.ModelViewSet):
             if user and user.is_authenticated and (
                 user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
             ):
-                return queryset
+                return self._apply_random_ordering(queryset)
 
             # Vendors see all their products + all active public products
             if user and user.is_authenticated and user.role == 'VENDOR':
                 queryset = queryset.filter(models.Q(is_active=True) | models.Q(vendor=user))
-                return queryset
+                return self._apply_random_ordering(queryset)
 
             # Everyone else sees only active products from vendors with visible shops
             queryset = queryset.filter(is_active=True)
@@ -346,7 +348,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
             queryset = queryset.filter(vendor_id__in=visible_vendor_ids)
 
-            return queryset
+            return self._apply_random_ordering(queryset)
         except Exception:
             # Log traceback for debugging and return empty queryset to avoid 500
             import traceback
@@ -359,6 +361,17 @@ class ProductViewSet(viewsets.ModelViewSet):
                 pass
             return Product.objects.none()
     
+    def _apply_random_ordering(self, queryset):
+        """
+        If ?ordering=random is present, shuffle the queryset via ORDER BY RAND().
+        'random' is not in ordering_fields so DRF's OrderingFilter will skip it,
+        leaving this ordering intact.  All other ?ordering= values are handled
+        normally by OrderingFilter after get_queryset() returns.
+        """
+        if self.request.query_params.get('ordering') == 'random':
+            return queryset.order_by('?')
+        return queryset
+
     def perform_create(self, serializer):
         vendor_id = self.request.data.get('vendor')
         user = self.request.user
