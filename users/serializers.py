@@ -91,9 +91,15 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
     def get_plan_name(self, obj):
         """Human-readable plan label that includes multi-month duration and discount."""
         base = self.PLAN_LABELS.get(obj.package, obj.package)
-        months = obj.months or 1
+        try:
+            months = int(obj.months or 1)
+        except (TypeError, ValueError):
+            months = 1
         if months > 1:
-            discount = obj.discount_percent or 0
+            try:
+                discount = int(obj.discount_percent or 0)
+            except (TypeError, ValueError):
+                discount = 0
             return f'{base} × {months} months ({discount}% off)'
         return base
 
@@ -136,8 +142,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     owner_name = serializers.SerializerMethodField()
     username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.CharField(source='user.email', read_only=True)
-    product_count = serializers.IntegerField(read_only=True)
-    total_views = serializers.IntegerField(read_only=True)
+    product_count = serializers.IntegerField(read_only=True, default=0)
+    total_views = serializers.IntegerField(read_only=True, default=0)
 
     class Meta:
         model = VendorProfile
@@ -186,9 +192,12 @@ class VendorProfileSerializer(serializers.ModelSerializer):
 
     def get_latest_subscription(self, obj):
         """Get latest subscription details"""
-        latest = obj.subscriptions.filter(status='APPROVED').order_by('-created_at').first()
-        if latest:
-            return VendorSubscriptionSerializer(latest).data
+        try:
+            latest = obj.subscriptions.filter(status='APPROVED').order_by('-created_at').first()
+            if latest:
+                return VendorSubscriptionSerializer(latest).data
+        except Exception:
+            pass
         return None
 
     def get_province_name_en(self, obj):
