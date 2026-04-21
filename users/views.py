@@ -253,13 +253,28 @@ def request_subscription(request):
     if 'payment_proof' in request.FILES:
         payment_proof = request.FILES.get('payment_proof')
 
-    # Map package to amount
-    PACKAGE_MAP = {
+    # Validate months and apply discount tiers
+    VALID_MONTHS = {1, 3, 6, 12}
+    DISCOUNT_TIERS = {1: 0, 3: 10, 6: 15, 12: 20}
+    try:
+        months = int(request.data.get('months', 1))
+    except (TypeError, ValueError):
+        months = 1
+    if months not in VALID_MONTHS:
+        return Response(
+            {'error': f'months must be one of {sorted(VALID_MONTHS)}'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # Calculate discounted total price
+    PACKAGE_PRICES = {
         'BASIC': 3000.00,
         'STANDARD': 5000.00,
-        'PREMIUM': 10000.00
+        'PREMIUM': 10000.00,
     }
-    amount = PACKAGE_MAP.get(package, 5000.00)
+    base_price = PACKAGE_PRICES.get(package, 5000.00)
+    discount_percent = DISCOUNT_TIERS[months]
+    amount = round(base_price * months * (1 - discount_percent / 100), 2)
 
     if not payment_reference:
         return Response(
@@ -272,6 +287,8 @@ def request_subscription(request):
         subscription = VendorSubscription.objects.create(
             vendor=vendor_profile,
             package=package,
+            months=months,
+            discount_percent=discount_percent,
             amount=amount,
             payment_reference=payment_reference,
             payment_phone=payment_phone,
