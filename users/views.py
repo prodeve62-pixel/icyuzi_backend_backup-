@@ -203,14 +203,47 @@ def get_subscription_status(request):
             'is_within_grace_period': is_within_grace,
             'grace_hours_remaining': round(grace_hours_remaining, 1),
             'payment_info': {
-                'momo_code': '1883967',
+                'momo_code':    '1883967',
                 'account_name': 'Diane',
-                'currency': 'RWF',
+                'currency':     'RWF',
+                'discount_tiers': {
+                    1:  {'discount_percent': 0,  'label': '1 month  – no discount'},
+                    3:  {'discount_percent': 10, 'label': '3 months – 10% off'},
+                    6:  {'discount_percent': 15, 'label': '6 months – 15% off'},
+                    12: {'discount_percent': 20, 'label': '12 months – 20% off'},
+                },
                 'packages': {
-                    'BASIC': {'amount': 3000, 'validity_days': 30, 'label': 'VIP Basic'},
-                    'STANDARD': {'amount': 5000, 'validity_days': 30, 'label': 'VIP Standard'},
-                    'PREMIUM': {'amount': 10000, 'validity_days': 30, 'label': 'VIP Premium'},
-                }
+                    'BASIC': {
+                        'monthly_price': 3000,
+                        'label': 'VIP Basic',
+                        'multi_month_prices': {
+                            1:  3000,
+                            3:  round(3000 * 3 * 0.90),
+                            6:  round(3000 * 6 * 0.85),
+                            12: round(3000 * 12 * 0.80),
+                        },
+                    },
+                    'STANDARD': {
+                        'monthly_price': 5000,
+                        'label': 'VIP Standard',
+                        'multi_month_prices': {
+                            1:  5000,
+                            3:  round(5000 * 3 * 0.90),
+                            6:  round(5000 * 6 * 0.85),
+                            12: round(5000 * 12 * 0.80),
+                        },
+                    },
+                    'PREMIUM': {
+                        'monthly_price': 10000,
+                        'label': 'VIP Premium',
+                        'multi_month_prices': {
+                            1:  10000,
+                            3:  round(10000 * 3 * 0.90),
+                            6:  round(10000 * 6 * 0.85),
+                            12: round(10000 * 12 * 0.80),
+                        },
+                    },
+                },
             }
         }
 
@@ -232,8 +265,27 @@ def get_subscription_status(request):
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def request_subscription(request):
     """
-    Submit subscription payment request
-    Requires: payment_reference and optionally payment_phone
+    POST /api/users/subscription/request/
+
+    Submit a subscription payment request.  The backend enforces all pricing
+    and duration math — do NOT trust any price sent by the frontend.
+
+    Required body fields:
+        payment_reference  – MoMo transaction ID
+        package            – BASIC | STANDARD | PREMIUM
+        months             – 1 | 3 | 6 | 12  (defaults to 1)
+
+    Optional body fields:
+        payment_phone, payer_name, payment_message, payment_proof (file)
+
+    Discount tiers (applied server-side):
+        1  month  →  0 % discount
+        3  months → 10 % discount
+        6  months → 15 % discount
+        12 months → 20 % discount
+
+    Returns the created subscription record plus a summary of the
+    calculated values so the frontend can confirm backend math.
     """
     try:
         vendor_profile = request.user.vendor_profile
@@ -243,80 +295,100 @@ def request_subscription(request):
             status=status.HTTP_404_NOT_FOUND
         )
 
-    # Support multipart form data with optional file upload
-    payment_reference = request.data.get('payment_reference')
-    payment_phone = request.data.get('payment_phone', vendor_profile.payment_phone)
-    package = request.data.get('package', 'STANDARD')
-    payer_name = request.data.get('payer_name') or request.data.get('name')
-    payment_message = request.data.get('payment_message') or request.data.get('message')
-    payment_proof = None
-    if 'payment_proof' in request.FILES:
-        payment_proof = request.FILES.get('payment_proof')
-
-    # Validate months and apply discount tiers
-    VALID_MONTHS = {1, 3, 6, 12}
+    # ── Pricing tables (single source of truth — never read from request) ──
+    PACKAGE_PRICES = {
+        'BASIC':    3000.00,
+        'STANDARD': 5000.00,
+        'PREMIUM':  10000.00,
+    }
     DISCOUNT_TIERS = {1: 0, 3: 10, 6: 15, 12: 20}
+    VALID_MONTHS   = frozenset(DISCOUNT_TIERS)
+
+    # ── Extract and validate package ───────────────────────────────────────
+    package = str(request.data.get('package', 'STANDARD')).strip().upper()
+    if package not in PACKAGE_PRICES:
+        return Response(
+            {'error': f'Invalid package. Choose from: {", ".join(PACKAGE_PRICES)}'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # ── Extract and validate months ────────────────────────────────────────
+    raw_months = request.data.get('months', 1)
     try:
-        months = int(request.data.get('months', 1))
+        months = int(raw_months)
     except (TypeError, ValueError):
         months = 1
+
     if months not in VALID_MONTHS:
         return Response(
-            {'error': f'months must be one of {sorted(VALID_MONTHS)}'},
+            {'error': f'months must be one of {sorted(VALID_MONTHS)}, got: {raw_months}'},
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    # Calculate discounted total price
-    PACKAGE_PRICES = {
-        'BASIC': 3000.00,
-        'STANDARD': 5000.00,
-        'PREMIUM': 10000.00,
-    }
-    base_price = PACKAGE_PRICES.get(package, 5000.00)
-    discount_percent = DISCOUNT_TIERS[months]
-    amount = round(base_price * months * (1 - discount_percent / 100), 2)
+    # ── Server-side pricing math ───────────────────────────────────────────
+    base_monthly   = PACKAGE_PRICES[package]
+    discount_pct   = DISCOUNT_TIERS[months]
+    amount         = round(base_monthly * months * (1 - discount_pct / 100), 2)
 
+    # ── Proposed end date (informational; actual end_date set on approval) ─
+    from django.utils import timezone as tz
+    existing_expiry = vendor_profile.subscription_expiry
+    today           = tz.now().date()
+    base_date       = existing_expiry if (existing_expiry and existing_expiry > today) else today
+    proposed_end_date = base_date + timedelta(days=30 * months)
+
+    # ── Validate required fields ───────────────────────────────────────────
+    payment_reference = request.data.get('payment_reference', '').strip()
     if not payment_reference:
         return Response(
-            {'error': 'Payment reference is required'},
+            {'error': 'payment_reference is required'},
             status=status.HTTP_400_BAD_REQUEST
         )
 
+    payment_phone   = request.data.get('payment_phone', vendor_profile.payment_phone)
+    payer_name      = request.data.get('payer_name') or request.data.get('name')
+    payment_message = request.data.get('payment_message') or request.data.get('message')
+    payment_proof   = request.FILES.get('payment_proof')
+
+    # ── Persist ────────────────────────────────────────────────────────────
     try:
-        # Create subscription request
         subscription = VendorSubscription.objects.create(
             vendor=vendor_profile,
             package=package,
             months=months,
-            discount_percent=discount_percent,
+            discount_percent=discount_pct,
             amount=amount,
             payment_reference=payment_reference,
             payment_phone=payment_phone,
             payer_name=payer_name,
             payment_message=payment_message,
             payment_proof=payment_proof,
-            status='PENDING'
-        )
-
-        return Response(
-            {
-                'message': 'Subscription request submitted successfully',
-                'message_rw': "Icyifuzo cy'ifatabuguzi cyakiriwe neza",
-                'subscription': VendorSubscriptionSerializer(subscription).data
-            },
-            status=status.HTTP_201_CREATED
+            status='PENDING',
         )
     except Exception as e:
         import traceback
-        tb = traceback.format_exc()
-        # Return detailed error in development to aid debugging
         return Response(
-            {
-                'error': str(e),
-                'traceback': tb
-            },
+            {'error': str(e), 'traceback': traceback.format_exc()},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+    return Response(
+        {
+            'message':    'Subscription request submitted successfully',
+            'message_rw': "Icyifuzo cy'ifatabuguzi cyakiriwe neza",
+            # Echo the server-calculated values so the frontend can verify
+            'pricing_summary': {
+                'package':            package,
+                'months':             months,
+                'base_monthly_price': base_monthly,
+                'discount_percent':   discount_pct,
+                'total_amount':       amount,
+                'proposed_end_date':  proposed_end_date.isoformat(),
+            },
+            'subscription': VendorSubscriptionSerializer(subscription).data,
+        },
+        status=status.HTTP_201_CREATED
+    )
 
 
 @api_view(['GET'])
