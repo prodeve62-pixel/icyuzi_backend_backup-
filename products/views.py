@@ -294,11 +294,9 @@ class ProductViewSet(viewsets.ModelViewSet):
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser)
     pagination_class = FlexiblePageNumberPagination
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
-    ordering_fields = ['created_at', 'price']
-    ordering = ['-created_at']
 
     def get_authenticators(self):
         """
@@ -365,14 +363,19 @@ class ProductViewSet(viewsets.ModelViewSet):
     
     def _apply_random_ordering(self, queryset):
         """
-        If ?ordering=random is present, shuffle the queryset via ORDER BY RAND().
-        'random' is not in ordering_fields so DRF's OrderingFilter will skip it,
-        leaving this ordering intact.  All other ?ordering= values are handled
-        normally by OrderingFilter after get_queryset() returns.
+        Apply ordering from ?ordering= param.  OrderingFilter is NOT in
+        filter_backends so this method is the single source of ordering
+        truth — it must also apply the default so results are stable when
+        no param is supplied.
         """
-        if self.request.query_params.get('ordering') == 'random':
+        ordering = self.request.query_params.get('ordering', None)
+        if ordering == 'random':
             return queryset.order_by('?')
-        return queryset
+        _ALLOWED = {'price', '-price', 'created_at', '-created_at'}
+        if ordering in _ALLOWED:
+            return queryset.order_by(ordering)
+        # Default: newest first
+        return queryset.order_by('-created_at')
 
     def perform_create(self, serializer):
         vendor_id = self.request.data.get('vendor')
