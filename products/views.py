@@ -18,7 +18,7 @@ from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
 from rest_framework.exceptions import PermissionDenied
 from .filters import ProductFilter
-from .pagination import FlexiblePageNumberPagination
+from .pagination import FlexiblePageNumberPagination, AdminPagination
 
 
 def _public_shop_q():
@@ -293,7 +293,6 @@ class ProductViewSet(viewsets.ModelViewSet):
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser)
-    pagination_class = FlexiblePageNumberPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
@@ -314,6 +313,15 @@ class ProductViewSet(viewsets.ModelViewSet):
         if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
+
+    @property
+    def pagination_class(self):
+        user = getattr(self.request, 'user', None)
+        if user and user.is_authenticated and (
+            user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+        ):
+            return AdminPagination
+        return FlexiblePageNumberPagination
 
     def get_queryset(self):
         try:

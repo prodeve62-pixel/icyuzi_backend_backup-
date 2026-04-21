@@ -9,3 +9,14 @@ class FlexiblePageNumberPagination(PageNumberPagination):
     """
     page_size_query_param = 'page_size'
     max_page_size = 100
+
+
+class AdminPagination(PageNumberPagination):
+    """
+    Pagination for admin/privileged users.
+    Defaults to 100 items per page without the frontend needing to pass ?page_size=.
+    Still honours an explicit ?page_size= up to 500 for power-user exports.
+    """
+    page_size = 100
+    page_size_query_param = 'page_size'
+    max_page_size = 500
