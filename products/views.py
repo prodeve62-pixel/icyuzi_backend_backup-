@@ -330,13 +330,6 @@ class ProductViewSet(viewsets.ModelViewSet):
             ).prefetch_related('images')
             user = getattr(self.request, 'user', None)
 
-            # Special case: vendor=me returns current user's own products
-            vendor_id = self.request.query_params.get('vendor')
-            if vendor_id == 'me':
-                if user and user.is_authenticated:
-                    return queryset.filter(vendor=user)
-                return Product.objects.none()
-
             # ADMIN and CATALOG_MANAGER see ALL products regardless of shop visibility
             if user and user.is_authenticated and (
                 user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}

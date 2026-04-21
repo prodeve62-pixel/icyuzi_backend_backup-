@@ -8,11 +8,10 @@ class ProductFilter(django_filters.FilterSet):
     category = django_filters.CharFilter(field_name='category__slug')
 
     # ── Vendor / shop ──────────────────────────────────────────────────────
-    # Three params all resolve to vendor_id — use whichever the frontend has.
-    # ?vendor=me is handled upstream in ProductViewSet.get_queryset() before
-    # these NumberFilters run, so the string "me" never reaches them.
-    shop   = django_filters.NumberFilter(field_name='vendor_id')
-    vendor = django_filters.NumberFilter(field_name='vendor_id')
+    # CharFilter (not NumberFilter) so the string "me" doesn't cause a
+    # validation error before the method can inspect it.
+    vendor = django_filters.CharFilter(method='filter_by_vendor')
+    shop   = django_filters.CharFilter(method='filter_by_vendor')
     handle = django_filters.CharFilter(field_name='vendor__vendor_profile__handle')
 
     # ── Price range ────────────────────────────────────────────────────────
@@ -28,6 +27,19 @@ class ProductFilter(django_filters.FilterSet):
         choices=[('active', 'Active'), ('inactive', 'Inactive')],
         method='filter_status',
     )
+
+    def filter_by_vendor(self, queryset, name, value):
+        if not value:
+            return queryset
+        if value == 'me':
+            request = getattr(self, 'request', None)
+            if request and request.user and request.user.is_authenticated:
+                return queryset.filter(vendor=request.user)
+            return queryset.none()
+        if value.isdigit():
+            return queryset.filter(vendor_id=int(value))
+        # Unrecognised value — return nothing rather than silently ignoring it
+        return queryset.none()
 
     def filter_status(self, queryset, name, value):
         if value == 'active':
