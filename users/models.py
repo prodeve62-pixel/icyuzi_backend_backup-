@@ -172,8 +172,12 @@ class VendorSubscription(models.Model):
         ('FREE_TRIAL',  'Free Trial - 0 RWF'),
     )
 
+    DISCOUNT_TIERS = {1: 0, 3: 10, 6: 15, 12: 20}
+
     vendor = models.ForeignKey(VendorProfile, on_delete=models.CASCADE, related_name='subscriptions')
     package = models.CharField(max_length=20, choices=PACKAGE_CHOICES, default='STANDARD')
+    months = models.PositiveSmallIntegerField(default=1)
+    discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     amount = models.DecimalField(max_digits=10, decimal_places=2, default=5000.00)
     payment_reference = models.CharField(max_length=100, blank=True, null=True)
     payment_phone = models.CharField(max_length=15, blank=True, null=True)
@@ -228,7 +232,7 @@ class VendorSubscription(models.Model):
         from django.db import transaction
 
         today = timezone.now().date()
-        duration_days = 30  # all packages are monthly
+        duration_days = 30 * max(self.months or 1, 1)
 
         # Renewal base: extend from existing future expiry or start fresh today
         existing_expiry = self.vendor.subscription_expiry

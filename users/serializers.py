@@ -77,7 +77,7 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
         model = VendorSubscription
         fields = [
             'id', 'vendor', 'vendor_name', 'user', 'user_email',
-            'package', 'plan_name', 'amount',
+            'package', 'plan_name', 'months', 'discount_percent', 'amount',
             'payment_reference', 'transaction_id',
             'payment_phone', 'payment_phone_number',
             'payer_name', 'payment_message', 'payment_proof',
@@ -85,11 +85,17 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at', 'approved_at',
             'is_expired', 'days_remaining',
         ]
-        read_only_fields = ['id', 'status', 'is_active', 'start_date', 'end_date', 'approved_at']
+        read_only_fields = ['id', 'status', 'is_active', 'start_date', 'end_date', 'approved_at',
+                            'discount_percent']
 
     def get_plan_name(self, obj):
-        """Human-readable plan label, e.g. 'VIP Premium – 10,000 RWF/month'."""
-        return self.PLAN_LABELS.get(obj.package, obj.package)
+        """Human-readable plan label that includes multi-month duration and discount."""
+        base = self.PLAN_LABELS.get(obj.package, obj.package)
+        months = obj.months or 1
+        if months > 1:
+            discount = obj.discount_percent or 0
+            return f'{base} × {months} months ({discount}% off)'
+        return base
 
     def get_computed_status(self, obj):
         """
