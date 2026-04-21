@@ -11,7 +11,7 @@ from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
 from django.utils import timezone
 from django.db.models import Sum, Count, Q
-from django.db.models.functions import TruncDate
+from django.db.models.functions import TruncDate, Coalesce
 from datetime import timedelta
 import requests
 import secrets
@@ -512,7 +512,9 @@ def get_all_subscriptions(request):
     # Filter by status if provided
     status_filter = request.query_params.get('status')
     try:
-        subscriptions = VendorSubscription.objects.select_related('vendor', 'approved_by').order_by('-created_at')
+        subscriptions = VendorSubscription.objects.select_related(
+            'vendor', 'vendor__user', 'approved_by'
+        ).order_by('-created_at')
 
         if status_filter and status_filter in ['PENDING', 'APPROVED', 'REJECTED']:
             subscriptions = subscriptions.filter(status=status_filter)
@@ -724,6 +726,15 @@ def get_all_vendors(request):
     try:
         vendors = VendorProfile.objects.select_related(
             'user', 'province', 'district', 'sector', 'category'
+        ).prefetch_related(
+            'subscriptions', 'subscriptions__vendor', 'subscriptions__vendor__user'
+        ).annotate(
+            product_count=Count(
+                'user__products',
+                filter=Q(user__products__is_active=True),
+                distinct=True,
+            ),
+            total_views=Coalesce(Sum('user__products__view_count'), 0),
         ).all()
         serializer = VendorProfileSerializer(vendors, many=True)
         return Response(serializer.data)
