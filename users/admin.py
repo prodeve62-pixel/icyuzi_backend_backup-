@@ -39,15 +39,23 @@ class VendorSubscriptionAdmin(admin.ModelAdmin):
     actions = ['approve_subscriptions', 'reject_subscriptions']
     
     def approve_subscriptions(self, request, queryset):
+        from django.db import close_old_connections
+        close_old_connections()
+        approved = 0
         for subscription in queryset.filter(status='PENDING'):
             subscription.approve(admin_user=request.user)
-        self.message_user(request, f'{queryset.count()} subscriptions approved successfully.')
+            approved += 1
+        self.message_user(request, f'{approved} subscription(s) approved successfully.')
     approve_subscriptions.short_description = "Approve selected subscriptions"
-    
+
     def reject_subscriptions(self, request, queryset):
+        from django.db import close_old_connections
+        close_old_connections()
+        rejected = 0
         for subscription in queryset.filter(status='PENDING'):
             subscription.reject(admin_user=request.user)
-        self.message_user(request, f'{queryset.count()} subscriptions rejected.')
+            rejected += 1
+        self.message_user(request, f'{rejected} subscription(s) rejected.')
     reject_subscriptions.short_description = "Reject selected subscriptions"
 
 
