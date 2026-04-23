@@ -413,30 +413,52 @@ def get_my_subscriptions(request):
 @permission_classes([IsAdminRole])
 def approve_subscription(request, subscription_id):
     """Admin only: Approve a subscription"""
-    subscription = get_object_or_404(VendorSubscription, id=subscription_id)
-    subscription.approve(admin_user=request.user)
-
-    return Response(
-        {
+    from django.db import close_old_connections
+    close_old_connections()
+    try:
+        subscription = get_object_or_404(VendorSubscription, id=subscription_id)
+        subscription.approve(admin_user=request.user)
+        return Response({
+            'success': True,
             'message': 'Subscription approved successfully',
-            'subscription': VendorSubscriptionSerializer(subscription).data
-        }
-    )
+            'subscription': VendorSubscriptionSerializer(subscription).data,
+        })
+    except Exception as e:
+        import traceback
+        return Response(
+            {
+                'success': False,
+                'error': str(e),
+                'traceback': traceback.format_exc(),
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
 
 @api_view(['POST'])
 @permission_classes([IsAdminRole])
 def reject_subscription(request, subscription_id):
     """Admin only: Reject a subscription"""
-    subscription = get_object_or_404(VendorSubscription, id=subscription_id)
-    subscription.reject(admin_user=request.user)
-
-    return Response(
-        {
+    from django.db import close_old_connections
+    close_old_connections()
+    try:
+        subscription = get_object_or_404(VendorSubscription, id=subscription_id)
+        subscription.reject(admin_user=request.user)
+        return Response({
+            'success': True,
             'message': 'Subscription rejected',
-            'subscription': VendorSubscriptionSerializer(subscription).data
-        }
-    )
+            'subscription': VendorSubscriptionSerializer(subscription).data,
+        })
+    except Exception as e:
+        import traceback
+        return Response(
+            {
+                'success': False,
+                'error': str(e),
+                'traceback': traceback.format_exc(),
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
 
 @api_view(['PUT', 'PATCH'])
@@ -457,7 +479,12 @@ def update_subscription_status(request, subscription_id):
                   after a mistaken rejection).
 
     Returns the full updated subscription payload including plan_name and computed_status.
+    Always includes a top-level 'success' boolean so the frontend can branch without
+    inspecting the HTTP status code.
     """
+    from django.db import close_old_connections
+    close_old_connections()
+
     subscription = get_object_or_404(VendorSubscription, id=subscription_id)
 
     new_status = str(request.data.get('status', '')).strip().upper()
@@ -465,37 +492,50 @@ def update_subscription_status(request, subscription_id):
 
     if not new_status:
         return Response(
-            {'error': 'status field is required.'},
+            {'success': False, 'error': 'status field is required.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
     if new_status not in allowed:
         return Response(
             {
+                'success': False,
                 'error': f'Invalid status. Allowed values: {", ".join(sorted(allowed))}',
                 'received': request.data.get('status'),
             },
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    if new_status == 'APPROVED':
-        subscription.approve(admin_user=request.user)
-    elif new_status == 'REJECTED':
-        subscription.reject(admin_user=request.user)
-    else:
-        # PENDING — revert to unreviewed state
-        subscription.status = 'PENDING'
-        subscription.is_active = False
-        subscription.start_date = None
-        subscription.end_date = None
-        subscription.approved_by = None
-        subscription.approved_at = None
-        subscription.save(update_fields=[
-            'status', 'is_active', 'start_date', 'end_date', 'approved_by', 'approved_at'
-        ])
+    try:
+        if new_status == 'APPROVED':
+            subscription.approve(admin_user=request.user)
+        elif new_status == 'REJECTED':
+            subscription.reject(admin_user=request.user)
+        else:
+            # PENDING — revert to unreviewed state
+            subscription.status = 'PENDING'
+            subscription.is_active = False
+            subscription.start_date = None
+            subscription.end_date = None
+            subscription.approved_by = None
+            subscription.approved_at = None
+            subscription.save(update_fields=[
+                'status', 'is_active', 'start_date', 'end_date', 'approved_by', 'approved_at'
+            ])
+    except Exception as e:
+        import traceback
+        return Response(
+            {
+                'success': False,
+                'error': str(e),
+                'traceback': traceback.format_exc(),
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
 
     return Response(
         {
+            'success': True,
             'message': f'Subscription status updated to {new_status}.',
             'subscription': VendorSubscriptionSerializer(subscription).data,
         },

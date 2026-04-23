@@ -209,30 +209,33 @@ class VendorSubscription(models.Model):
         """
         Approve a subscription and extend the vendor's active period.
 
-        Duration: 30 days for every package (all plans are monthly).
+        Duration: calendar-accurate months via relativedelta (handles February,
+        31-day months, etc.) so a 1-month sub bought on Jan 31 expires Feb 28,
+        not just "30 days later".
 
         Renewal logic
         -------------
         If the vendor already has a subscription_expiry date that is still in
-        the future, the 30 days are added on top of that date so the vendor
+        the future, the new months are added on top of that date so the vendor
         doesn't lose time they already paid for.
 
-        Example:
-          Existing expiry: 2026-04-10
-          Today:           2026-03-19
-          → New expiry:    2026-05-10  (30 days from 2026-04-10)
+        If the vendor has no expiry, or it has already passed, months are
+        counted from today.
 
-        If the vendor has no expiry, or it has already passed, the 30 days
-        are calculated from today.
+        close_old_connections() is called first to avoid MySQL "Lost connection"
+        (Error 2013) errors on long-idle Railway connections.
 
         Both the Subscription and VendorProfile are saved inside an atomic
         transaction so a crash between the two saves can never leave them
         in an inconsistent state.
         """
-        from django.db import transaction
+        from django.db import transaction, close_old_connections
+        from dateutil.relativedelta import relativedelta
+
+        close_old_connections()
 
         today = timezone.now().date()
-        duration_days = 30 * max(self.months or 1, 1)
+        duration_months = max(self.months or 1, 1)
 
         # Renewal base: extend from existing future expiry or start fresh today
         existing_expiry = self.vendor.subscription_expiry
@@ -244,7 +247,7 @@ class VendorSubscription(models.Model):
         self.status = 'APPROVED'
         self.is_active = True
         self.start_date = today
-        self.end_date = base_date + timedelta(days=duration_days)
+        self.end_date = base_date + relativedelta(months=duration_months)
         self.approved_by = admin_user
         self.approved_at = timezone.now()
 
@@ -259,6 +262,8 @@ class VendorSubscription(models.Model):
 
     def reject(self, admin_user=None):
         """Reject subscription"""
+        from django.db import close_old_connections
+        close_old_connections()
         self.status = 'REJECTED'
         self.is_active = False
         self.approved_by = admin_user
