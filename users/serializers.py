@@ -144,6 +144,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     email = serializers.CharField(source='user.email', read_only=True)
     product_count = serializers.IntegerField(read_only=True, default=0)
     total_views = serializers.IntegerField(read_only=True, default=0)
+    # Explicit boolean fields so the frontend always receives true/false, never null/string.
+    is_approved = serializers.BooleanField(read_only=True)
+    is_verified = serializers.BooleanField(source='user.is_verified', read_only=True)
 
     class Meta:
         model = VendorProfile
@@ -152,7 +155,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'shop_name', 'profile_image', 'cover_image',
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'description_en', 'description_rw',
-            'is_approved', 'subscription_expiry',
+            'is_approved', 'is_verified', 'subscription_expiry',
             'handle', 'view_count', 'product_count', 'total_views',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
@@ -161,7 +164,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'latest_subscription'
         ]
-        read_only_fields = ['id', 'user_id', 'is_approved', 'subscription_expiry', 'view_count']
+        read_only_fields = ['id', 'user_id', 'is_approved', 'is_verified', 'subscription_expiry', 'view_count']
 
     def validate_handle(self, value):
         import re
