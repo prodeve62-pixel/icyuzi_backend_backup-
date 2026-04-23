@@ -260,6 +260,42 @@ class ShopViewSet(viewsets.ModelViewSet):
             raise PermissionDenied('Only vendor accounts can create a shop')
         serializer.save(user=user)
 
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='by-shop', url_name='by-shop')
+    def get_by_shop_paginated(self, request):
+        """
+        GET /api/shops/by-shop/?shop_id=<id>
+        Returns paginated products for the given shop.
+        Returns 400 when shop_id is missing, empty, or non-numeric.
+        Returns 404 when no shop with that ID exists.
+        """
+        shop_id = request.query_params.get('shop_id', '').strip()
+        if not shop_id:
+            return Response(
+                {'error': 'shop_id query parameter is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not shop_id.isdigit():
+            return Response(
+                {'error': 'shop_id must be a valid integer.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        shop = get_object_or_404(VendorProfile, pk=int(shop_id))
+        products = (
+            Product.objects
+            .filter(vendor=shop.user, is_active=True)
+            .select_related('vendor', 'vendor__vendor_profile', 'category')
+            .prefetch_related('images')
+            .order_by('-created_at')
+        )
+        paginator = FlexiblePageNumberPagination()
+        page = paginator.paginate_queryset(products, request)
+        if page is not None:
+            serializer = ProductSerializer(page, many=True, context={'request': request})
+            return paginator.get_paginated_response(serializer.data)
+        serializer = ProductSerializer(products, many=True, context={'request': request})
+        return Response(serializer.data)
+
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
