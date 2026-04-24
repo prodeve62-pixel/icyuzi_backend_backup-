@@ -97,13 +97,22 @@ class VendorProfile(models.Model):
 
     @property
     def trial_expiry(self):
-        """Datetime at which the 24-hour free trial window closes."""
-        return self.created_at + timedelta(hours=24)
+        """Datetime at which the 24-hour free trial window closes.
+        Falls back to user.date_joined if created_at is None (e.g. a row
+        added before migration 0022 ran and the column was back-filled as NULL).
+        """
+        base = self.created_at or getattr(self.user, 'date_joined', None)
+        if base is None:
+            return None
+        return base + timedelta(hours=24)
 
     def is_within_grace_period(self):
         """Return True if the shop is still inside its 24-hour free trial window."""
         from django.utils import timezone as dj_timezone
-        return dj_timezone.now() < self.trial_expiry
+        expiry = self.trial_expiry
+        if expiry is None:
+            return False
+        return dj_timezone.now() < expiry
 
     def has_active_subscription(self):
         """Check if vendor has an active subscription"""
