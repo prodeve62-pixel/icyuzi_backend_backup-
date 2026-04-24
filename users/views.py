@@ -741,7 +741,7 @@ def get_all_users(request):
                 'last_name': u.last_name,
                 'role': role,
                 'is_active': u.is_active,
-                'is_verified': getattr(u, 'is_verified', True),
+                'is_verified': getattr(u, 'is_verified', False),
                 'date_joined': u.date_joined.isoformat() if u.date_joined else None,
             })
         return Response(user_list)
