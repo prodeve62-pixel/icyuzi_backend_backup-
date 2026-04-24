@@ -290,6 +290,12 @@ class VendorSubscription(models.Model):
             self.vendor.subscription_expiry = self.end_date
             self.vendor.save(update_fields=['is_approved', 'subscription_expiry'])
 
+            # Premium plan automatically earns a Verified badge.
+            # Lower tiers never touch is_verified so a manually-set badge isn't revoked.
+            if self.package == 'PREMIUM':
+                self.vendor.user.is_verified = True
+                self.vendor.user.save(update_fields=['is_verified'])
+
     def reject(self, admin_user=None):
         """Reject subscription"""
         from django.db import close_old_connections
