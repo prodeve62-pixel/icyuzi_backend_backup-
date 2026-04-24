@@ -147,8 +147,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # Explicit boolean fields so the frontend always receives true/false, never null/string.
     is_approved = serializers.BooleanField(read_only=True)
     is_verified = serializers.BooleanField(source='user.is_verified', read_only=True)
-    # Kinyarwanda Agreement fields
-    trial_expiry = serializers.DateTimeField(read_only=True)
+    # Kinyarwanda Agreement fields — SerializerMethodField so a missing DB
+    # column (pre-migration) returns null instead of crashing the request.
+    trial_expiry = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -171,6 +172,12 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'id', 'user_id', 'is_approved', 'is_verified',
             'subscription_expiry', 'view_count', 'created_at', 'trial_expiry',
         ]
+
+    def get_trial_expiry(self, obj):
+        try:
+            return obj.trial_expiry
+        except Exception:
+            return None
 
     def validate_handle(self, value):
         import re
