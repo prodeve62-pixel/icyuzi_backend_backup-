@@ -119,31 +119,35 @@ class ShopViewSet(viewsets.ModelViewSet):
             # Public / unauthenticated: strict visibility only.
             queryset = queryset.filter(_public_shop_q()).distinct()
 
-        # Filter by province
-        province_id = self.request.query_params.get('province')
-        if province_id:
-            queryset = queryset.filter(province_id=province_id)
-        
-        # Filter by district
-        district_id = self.request.query_params.get('district')
-        if district_id:
-            queryset = queryset.filter(district_id=district_id)
-        
-        # Filter by sector
-        sector_id = self.request.query_params.get('sector')
-        if sector_id:
-            queryset = queryset.filter(sector_id=sector_id)
-        
-        # Filter by category
-        category_id = self.request.query_params.get('category')
-        if category_id:
-            queryset = queryset.filter(category_id=category_id)
-        
-        # Filter by user (get shop by vendor user ID)
-        user_id = self.request.query_params.get('user')
-        if user_id:
-            queryset = queryset.filter(user_id=user_id)
-        
+        try:
+            province_val = self.request.query_params.get('province')
+            if province_val:
+                queryset = queryset.filter(province_id=int(province_val))
+
+            district_val = self.request.query_params.get('district')
+            if district_val:
+                queryset = queryset.filter(district_id=int(district_val))
+
+            sector_val = self.request.query_params.get('sector')
+            if sector_val:
+                queryset = queryset.filter(sector_id=int(sector_val))
+
+            category_val = self.request.query_params.get('category')
+            if category_val:
+                # Accept both a numeric PK ("3") and a slug ("furniture-home-decor").
+                if category_val.isdigit():
+                    queryset = queryset.filter(category_id=int(category_val))
+                else:
+                    queryset = queryset.filter(category__slug=category_val)
+
+            user_val = self.request.query_params.get('user')
+            if user_val:
+                queryset = queryset.filter(user_id=int(user_val))
+
+        except (ValueError, TypeError) as exc:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
+
         return queryset
 
     def update(self, request, *args, **kwargs):
