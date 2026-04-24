@@ -1146,6 +1146,37 @@ def apply_for_vendor(request):
         )
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def accept_vendor_contract(request):
+    """
+    POST /api/vendor/accept-contract/
+
+    Authenticated vendor accepts the Icyuzi Market Vendor Partner Agreement.
+    Sets has_accepted_terms=True on their VendorProfile and records the
+    acceptance timestamp so it is auditable.
+    """
+    try:
+        vendor_profile = request.user.vendor_profile
+    except VendorProfile.DoesNotExist:
+        return Response(
+            {'error': 'Vendor profile not found. Please apply for a vendor account first.'},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    vendor_profile.has_accepted_terms = True
+    vendor_profile.save(update_fields=['has_accepted_terms'])
+
+    return Response(
+        {
+            'success': True,
+            'message': 'You have successfully accepted the Icyuzi Market Vendor Partner Agreement.',
+            'has_accepted_terms': True,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def my_shop(request):

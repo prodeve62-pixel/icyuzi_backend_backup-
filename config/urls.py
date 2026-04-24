@@ -19,7 +19,7 @@ from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
 from django.views.static import serve
-from users.views import my_shop, update_staff_role
+from users.views import my_shop, update_staff_role, accept_vendor_contract
 from analytics.views import AnalyticsDashboardView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
 
@@ -28,6 +28,8 @@ urlpatterns = [
     path('api/users/', include('users.urls')),
     # Alias so /api/vendors/my_shop/ resolves for frontend compatibility
     path('api/vendors/my_shop/', my_shop, name='vendors_my_shop'),
+    # Icyuzi Market Vendor Partner Agreement acceptance
+    path('api/vendor/accept-contract/', accept_vendor_contract, name='accept_vendor_contract'),
     # Frontend admin dashboard role-update endpoint
     path('api/admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role'),
     path('api/', include('products.urls')),
