@@ -18,7 +18,7 @@ from users.models import VendorProfile
 from users.serializers import VendorProfileSerializer
 from rest_framework.exceptions import PermissionDenied
 from .filters import ProductFilter
-from .pagination import FlexiblePageNumberPagination, AdminPagination
+from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination
 
 
 def _public_shop_q():
@@ -68,6 +68,7 @@ class ShopViewSet(viewsets.ModelViewSet):
     filter_backends = [filters.SearchFilter]
     search_fields = ['shop_name']
     permission_classes = [AllowAny]
+    pagination_class = StandardResultsSetPagination
 
     def get_authenticators(self):
         if self.request.method == 'GET':
@@ -300,10 +301,9 @@ class ShopViewSet(viewsets.ModelViewSet):
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
+    Returns every category that has at least one active product, annotated with
+    product_count and shop_count so the frontend can display e.g. "Electronics (12)".
     """
-    queryset = Category.objects.annotate(
-        product_count=Count('products', filter=Q(products__is_active=True))
-    ).filter(product_count__gt=0)
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
 
@@ -316,6 +316,25 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
         if self.request.method == 'GET':
             return [AllowAny()]
         return [IsAuthenticated()]
+
+    def get_queryset(self):
+        return (
+            Category.objects
+            .annotate(
+                product_count=Count(
+                    'products',
+                    filter=Q(products__is_active=True),
+                    distinct=True,
+                ),
+                shop_count=Count(
+                    'vendor_shops',
+                    filter=Q(vendor_shops__is_approved=True),
+                    distinct=True,
+                ),
+            )
+            .filter(product_count__gt=0)
+            .order_by('name_en')
+        )
 
 class ProductViewSet(viewsets.ModelViewSet):
     """
