@@ -129,16 +129,21 @@ class VendorProfile(models.Model):
     def can_shop_be_visible(self):
         """
         Returns True if this shop should be publicly visible.
-        A shop is public ONLY when one of these two conditions is met:
-          1. It is within its first 24 hours of creation (free trial), OR
-          2. It has an active paid subscription (is_approved=True AND
-             subscription_expiry >= today).
+        Mirrors _public_shop_q() in products/views.py — both must stay in sync.
+
+          1. Active paid plan: is_approved=True AND subscription_expiry >= today
+          2. Free 24-hour trial: is_approved=False AND within grace period
+
+        The is_approved=False guard on branch 2 prevents lapsed shops (which
+        keep is_approved=True) from re-entering the trial window.
         """
         from django.utils import timezone as dj_timezone
         today = dj_timezone.now().date()
         if self.is_approved and self.subscription_expiry and self.subscription_expiry >= today:
             return True
-        return self.is_within_grace_period()
+        if not self.is_approved:
+            return self.is_within_grace_period()
+        return False
 
     def get_subscription_status(self):
         """

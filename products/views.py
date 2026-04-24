@@ -25,20 +25,27 @@ def _public_shop_q():
     """
     Single source-of-truth Q filter for publicly visible VendorProfiles.
 
-    Icyuzi Kinyarwanda Agreement — a shop is public ONLY when one of these
-    two conditions is met:
-      • VendorProfile.created_at >= (now - 24h)   → free 24-hour trial
-      • is_approved=True AND subscription_expiry >= today  → active paid plan
+    Icyuzi Kinyarwanda Agreement — a shop is public ONLY when exactly one of
+    these two mutually-exclusive conditions is true:
 
-    Uses VendorProfile.created_at (not user.date_joined) so that shops
-    registered by field agents get their own independent trial window.
-    Approved-but-expired shops are intentionally hidden.
+      1. Active paid plan:
+            is_approved=True
+            AND subscription_expiry IS NOT NULL
+            AND subscription_expiry >= today
+
+      2. Free 24-hour trial (genuinely new shop, never approved):
+            is_approved=False
+            AND created_at >= (now - 24 h)
+
+    The is_approved=False guard on branch 2 is intentional: a shop whose
+    subscription has lapsed still carries is_approved=True, so it can NEVER
+    slip back into the trial window even if created_at was recently backfilled.
     """
-    today = dj_timezone.now().date()
+    today        = dj_timezone.now().date()
     grace_cutoff = dj_timezone.now() - timedelta(hours=24)
     return (
-        Q(is_approved=True, subscription_expiry__isnull=False, subscription_expiry__gte=today)
-        | Q(created_at__gte=grace_cutoff)
+        Q(is_approved=True,  subscription_expiry__isnull=False, subscription_expiry__gte=today)
+        | Q(is_approved=False, created_at__gte=grace_cutoff)
     )
 
 class IsVendorOrReadOnly(permissions.BasePermission):
@@ -396,9 +403,15 @@ class ProductViewSet(viewsets.ModelViewSet):
             ):
                 return self._apply_random_ordering(queryset)
 
-            # Vendors see all their products + all active public products
+            # Vendors see all their own products + active products from visible shops.
+            # The public portion still enforces shop visibility so expired-shop products
+            # don't bleed through to authenticated vendor sessions.
             if user and user.is_authenticated and user.role == 'VENDOR':
-                queryset = queryset.filter(models.Q(is_active=True) | models.Q(vendor=user))
+                visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
+                queryset = queryset.filter(
+                    models.Q(vendor=user)
+                    | models.Q(is_active=True, vendor_id__in=visible_vendor_ids)
+                )
                 return self._apply_random_ordering(queryset)
 
             # Everyone else sees only active products from vendors with visible shops
