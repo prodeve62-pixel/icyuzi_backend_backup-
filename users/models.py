@@ -70,6 +70,8 @@ class VendorProfile(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     # Icyuzi Kinyarwanda Agreement: vendor has read and accepted the Kinyarwanda terms.
     has_accepted_kinyarwanda_terms = models.BooleanField(default=False)
+    # Icyuzi Market Vendor Partner Agreement: vendor has accepted the platform contract.
+    has_accepted_terms = models.BooleanField(default=False)
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
