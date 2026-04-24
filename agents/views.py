@@ -18,7 +18,8 @@ from .serializers import AgentTerritorySerializer, TerritorySerializer, ShopVisi
 
 User = get_user_model()
 
-# Commission schedule: subscription amount → agent commission in RWF
+# Agent referral commission schedule (RWF paid by Icyuzi to the agent,
+# NOT a fee charged to the vendor).  Keys match VendorSubscription.PACKAGE_PRICES.
 COMMISSION_MAP = {
     3000:  1000,
     5000:  1500,

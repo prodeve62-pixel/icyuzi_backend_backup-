@@ -17,7 +17,8 @@ from .models import AgentTerritory, AgentCommission
 
 User = get_user_model()
 
-# Commission schedule: subscription amount (RWF) → agent commission (RWF)
+# Agent referral commission schedule (RWF paid by Icyuzi to the agent,
+# NOT a fee charged to the vendor).  Keys match VendorSubscription.PACKAGE_PRICES.
 COMMISSION_MAP = {
     3000:  1000,
     5000:  1500,

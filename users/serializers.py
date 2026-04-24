@@ -147,6 +147,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # Explicit boolean fields so the frontend always receives true/false, never null/string.
     is_approved = serializers.BooleanField(read_only=True)
     is_verified = serializers.BooleanField(source='user.is_verified', read_only=True)
+    # Kinyarwanda Agreement fields
+    trial_expiry = serializers.DateTimeField(read_only=True)
 
     class Meta:
         model = VendorProfile
@@ -157,6 +159,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'is_verified', 'subscription_expiry',
             'handle', 'view_count', 'product_count', 'total_views',
+            'created_at', 'trial_expiry', 'has_accepted_kinyarwanda_terms',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
@@ -164,7 +167,10 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'latest_subscription'
         ]
-        read_only_fields = ['id', 'user_id', 'is_approved', 'is_verified', 'subscription_expiry', 'view_count']
+        read_only_fields = [
+            'id', 'user_id', 'is_approved', 'is_verified',
+            'subscription_expiry', 'view_count', 'created_at', 'trial_expiry',
+        ]
 
     def validate_handle(self, value):
         import re

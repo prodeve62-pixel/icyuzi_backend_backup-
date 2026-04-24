@@ -295,12 +295,8 @@ def request_subscription(request):
             status=status.HTTP_404_NOT_FOUND
         )
 
-    # ── Pricing tables (single source of truth — never read from request) ──
-    PACKAGE_PRICES = {
-        'BASIC':    3000.00,
-        'STANDARD': 5000.00,
-        'PREMIUM':  10000.00,
-    }
+    # ── Pricing tables (canonical values from the model — never trust the request) ──
+    PACKAGE_PRICES = VendorSubscription.PACKAGE_PRICES
     DISCOUNT_TIERS = {1: 0, 3: 10, 6: 15, 12: 20}
     VALID_MONTHS   = frozenset(DISCOUNT_TIERS)
 
