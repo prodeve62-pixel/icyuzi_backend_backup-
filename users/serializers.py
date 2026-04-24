@@ -150,6 +150,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # Kinyarwanda Agreement fields — SerializerMethodField so a missing DB
     # column (pre-migration) returns null instead of crashing the request.
     trial_expiry = serializers.SerializerMethodField()
+    # True when the shop is currently visible (on trial OR active paid plan).
+    # Mirrors _public_shop_q() so the frontend can gate UI without a second call.
+    is_active_subscription = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -160,7 +163,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'address', 'tin_number', 'description_en', 'description_rw',
             'is_approved', 'is_verified', 'subscription_expiry',
             'handle', 'view_count', 'product_count', 'total_views',
-            'created_at', 'trial_expiry', 'has_accepted_kinyarwanda_terms',
+            'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
@@ -178,6 +181,24 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return obj.trial_expiry
         except Exception:
             return None
+
+    def get_is_active_subscription(self, obj):
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            grace_cutoff = timezone.now() - timedelta(hours=24)
+            on_paid = bool(
+                obj.is_approved
+                and obj.subscription_expiry
+                and obj.subscription_expiry >= today
+            )
+            on_trial = (not obj.is_approved) and bool(
+                obj.created_at and obj.created_at >= grace_cutoff
+            )
+            return bool(on_paid or on_trial)
+        except Exception:
+            return False
 
     def validate_handle(self, value):
         import re
