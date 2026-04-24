@@ -24,16 +24,21 @@ from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardR
 def _public_shop_q():
     """
     Single source-of-truth Q filter for publicly visible VendorProfiles.
-    A shop is visible when EITHER:
-      • is_approved=True AND subscription_expiry >= today  (active subscription)
-      • account was created within the last 24 hours       (new-shop grace period)
-    This is intentionally strict — approved-but-expired shops are NOT shown.
+
+    Icyuzi Kinyarwanda Agreement — a shop is public ONLY when one of these
+    two conditions is met:
+      • VendorProfile.created_at >= (now - 24h)   → free 24-hour trial
+      • is_approved=True AND subscription_expiry >= today  → active paid plan
+
+    Uses VendorProfile.created_at (not user.date_joined) so that shops
+    registered by field agents get their own independent trial window.
+    Approved-but-expired shops are intentionally hidden.
     """
     today = dj_timezone.now().date()
     grace_cutoff = dj_timezone.now() - timedelta(hours=24)
     return (
         Q(is_approved=True, subscription_expiry__isnull=False, subscription_expiry__gte=today)
-        | Q(user__date_joined__gte=grace_cutoff)
+        | Q(created_at__gte=grace_cutoff)
     )
 
 class IsVendorOrReadOnly(permissions.BasePermission):

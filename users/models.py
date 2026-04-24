@@ -64,6 +64,12 @@ class VendorProfile(models.Model):
     # Vanity handle (e.g. "infinitystore") — used for /api/shops/handle/<handle>/
     handle = models.CharField(max_length=50, unique=True, null=True, blank=True)
     view_count = models.PositiveIntegerField(default=0)
+    # Exact creation timestamp — used to calculate the 24-hour free trial window.
+    # Must NOT be derived from user.date_joined because agent-registered vendors
+    # have a User that pre-dates the VendorProfile by an arbitrary amount.
+    created_at = models.DateTimeField(auto_now_add=True)
+    # Icyuzi Kinyarwanda Agreement: vendor has read and accepted the Kinyarwanda terms.
+    has_accepted_kinyarwanda_terms = models.BooleanField(default=False)
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
@@ -80,28 +86,22 @@ class VendorProfile(models.Model):
         indexes = [
             # Covers _public_shop_q(): WHERE is_approved=TRUE AND subscription_expiry >= today
             models.Index(fields=['is_approved', 'subscription_expiry'], name='vendor_visibility_idx'),
+            # Covers _public_shop_q(): WHERE created_at >= (now - 24h)  (free-trial branch)
+            models.Index(fields=['created_at'], name='vendor_created_at_idx'),
         ]
 
     def __str__(self):
         return self.shop_name
 
+    @property
+    def trial_expiry(self):
+        """Datetime at which the 24-hour free trial window closes."""
+        return self.created_at + timedelta(hours=24)
+
     def is_within_grace_period(self):
-        """Check if vendor is still within 24-hour grace period after account creation"""
-        # Prefer vendor profile creation time if available, otherwise fall back to user.date_joined
-        created_at = getattr(self, 'created_at', None) or getattr(self.user, 'date_joined', None)
-        if not created_at:
-            return False
-
-        # Ensure we compare timezone-aware datetimes
+        """Return True if the shop is still inside its 24-hour free trial window."""
         from django.utils import timezone as dj_timezone
-        if created_at.tzinfo is None or created_at.tzinfo.utcoffset(created_at) is None:
-            try:
-                created_at = dj_timezone.make_aware(created_at)
-            except Exception:
-                created_at = dj_timezone.localtime(dj_timezone.now())
-
-        grace_period_end = created_at + timedelta(hours=24)
-        return dj_timezone.now() < grace_period_end
+        return dj_timezone.now() < self.trial_expiry
 
     def has_active_subscription(self):
         """Check if vendor has an active subscription"""
@@ -118,8 +118,10 @@ class VendorProfile(models.Model):
     def can_shop_be_visible(self):
         """
         Returns True if this shop should be publicly visible.
-        Strict rule: is_approved=True AND subscription_expiry >= today,
-        OR the shop is within the 24-hour new-account grace period.
+        A shop is public ONLY when one of these two conditions is met:
+          1. It is within its first 24 hours of creation (free trial), OR
+          2. It has an active paid subscription (is_approved=True AND
+             subscription_expiry >= today).
         """
         from django.utils import timezone as dj_timezone
         today = dj_timezone.now().date()
@@ -171,6 +173,20 @@ class VendorSubscription(models.Model):
         ('PREMIUM',     'VIP Premium - 10,000 RWF/month'),
         ('FREE_TRIAL',  'Free Trial - 0 RWF'),
     )
+
+    # ── Icyuzi Kinyarwanda Agreement: canonical pricing tiers ────────────────
+    # All subscription pricing logic must reference this dict — never hardcode
+    # amounts in views or serializers.
+    PACKAGE_PRICES = {
+        'BASIC':    3000,
+        'STANDARD': 5000,
+        'PREMIUM':  10000,
+    }
+
+    # Per the Kinyarwanda agreement, Icyuzi charges 0 % on all vendor order
+    # revenue.  This constant documents that policy; no fee deduction should
+    # ever be applied when processing or settling orders.
+    PLATFORM_ORDER_FEE_RATE = 0
 
     DISCOUNT_TIERS = {1: 0, 3: 10, 6: 15, 12: 20}
 
