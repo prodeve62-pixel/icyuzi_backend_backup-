@@ -755,7 +755,6 @@ def get_all_users(request):
 
 
 @api_view(['GET'])
-@api_view(['GET'])
 @permission_classes([IsStaffRole])
 def get_all_vendors(request):
     """Staff only: Get all vendor profiles"""
