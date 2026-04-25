@@ -755,10 +755,11 @@ def get_all_users(request):
 
 
 @api_view(['GET'])
+@api_view(['GET'])
 @permission_classes([IsStaffRole])
 def get_all_vendors(request):
     """Staff only: Get all vendor profiles"""
-    
+
     try:
         vendors = VendorProfile.objects.select_related(
             'user', 'province', 'district', 'sector', 'category'
@@ -772,7 +773,7 @@ def get_all_vendors(request):
             ),
             total_views=Coalesce(Sum('user__products__view_count'), 0),
         ).all()
-        serializer = VendorProfileSerializer(vendors, many=True)
+        serializer = VendorProfileSerializer(vendors, many=True, context={'request': request})
         return Response(serializer.data)
     except Exception as e:
         import traceback
@@ -794,6 +795,38 @@ def approve_vendor(request, vendor_id):
 
     serializer = VendorProfileSerializer(vendor, context={'request': request})
     return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminRole])
+def toggle_vendor_verify(request, vendor_id):
+    """
+    Admin only — flip the Verified badge on a vendor's account.
+
+    POST /api/users/admin/vendors/<id>/toggle-verify/
+
+    Allowed only for ADMIN role or Django superusers (IsAdminRole).
+    Returns the new boolean value plus enough shop context for the
+    frontend to update its row immediately without a full re-fetch.
+    """
+    vendor = get_object_or_404(
+        VendorProfile.objects.select_related('user'),
+        id=vendor_id,
+    )
+    user = vendor.user
+    user.is_verified = not user.is_verified
+    user.save(update_fields=['is_verified'])
+
+    return Response({
+        'success': True,
+        'vendor_id': vendor.id,
+        'shop_name': vendor.shop_name,
+        'is_verified': user.is_verified,
+        'profile_image': (
+            request.build_absolute_uri(vendor.profile_image.url)
+            if vendor.profile_image else None
+        ),
+    })
 
 
 @api_view(['PATCH', 'DELETE'])

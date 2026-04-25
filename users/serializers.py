@@ -349,7 +349,7 @@ class RegisterSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         vendor_details = validated_data.pop('vendor_details', None)
         role = validated_data.get('role', 'CUSTOMER')
-        
+
         user = User.objects.create_user(
             username=validated_data['username'],
             email=validated_data.get('email'),
@@ -359,26 +359,22 @@ class RegisterSerializer(serializers.ModelSerializer):
         )
 
         if role == 'VENDOR' and vendor_details:
-            # Map frontend keys to model fields and validate vendor details
             details = dict(vendor_details)
             # frontend sends `description` — map to `description_en`
             if 'description' in details and 'description_en' not in details:
                 details['description_en'] = details.pop('description')
 
             try:
-                # Validate foreign key ids (category, province, district, sector)
                 from products.models import Category
                 from locations.models import Province, District, Sector
 
                 fk_errors = {}
 
-                # Helper to resolve FK id to instance or record error
                 def resolve_fk(field_name, model, details_dict):
                     val = details_dict.get(field_name)
                     if val in (None, ''):
                         return None
                     try:
-                        # allow string or int
                         instance = model.objects.get(pk=val)
                         details_dict[field_name] = instance
                         return None
@@ -387,26 +383,22 @@ class RegisterSerializer(serializers.ModelSerializer):
                     except Exception as e:
                         return str(e)
 
-                for fname, model in (('category', Category), ('province', Province), ('district', District), ('sector', Sector)):
+                for fname, mdl in (('category', Category), ('province', Province), ('district', District), ('sector', Sector)):
                     if fname in details:
-                        err = resolve_fk(fname, model, details)
+                        err = resolve_fk(fname, mdl, details)
                         if err:
                             fk_errors[fname] = [err]
 
                 if fk_errors:
-                    # cleanup user then raise structured validation error
                     user.delete()
-                    from rest_framework import serializers as drf_serializers
-                    raise drf_serializers.ValidationError({'vendor_details': fk_errors})
+                    raise serializers.ValidationError({'vendor_details': fk_errors})
 
                 VendorProfile.objects.create(user=user, **details)
-            except drf_serializers.ValidationError:
-                # pass through validation errors
+
+            except serializers.ValidationError:
                 raise
             except Exception as e:
-                # If vendor profile creation fails, delete created user and raise validation error
                 user.delete()
-                from rest_framework import serializers as drf_serializers
-                raise drf_serializers.ValidationError({'vendor_details': str(e)})
-            
+                raise serializers.ValidationError({'vendor_details': str(e)})
+
         return user
