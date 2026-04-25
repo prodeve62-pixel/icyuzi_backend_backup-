@@ -551,3 +551,42 @@ class ProductCommentsView(generics.GenericAPIView):
         )
         serializer = ProductCommentSerializer(comment)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+from rest_framework.decorators import api_view, authentication_classes, permission_classes as drf_permission_classes
+
+@api_view(['GET'])
+@authentication_classes([])
+@drf_permission_classes([AllowAny])
+def sitemap_data(request):
+    """
+    GET /api/seo/sitemap-data/
+
+    Public, unauthenticated endpoint for the Next.js sitemap generator.
+    Returns the minimal set of identifiers and dates that Google needs to
+    build <url> entries — no descriptions, images, or pricing.
+
+    Shops:  id, handle, last_modified (= VendorProfile.created_at)
+    Products: id, slug, last_modified (= Product.updated_at)
+
+    Only publicly visible shops / active products are included so Google
+    never indexes pages that would return 404 or "unavailable".
+    """
+    visible_shop_qs = VendorProfile.objects.filter(_public_shop_q())
+
+    shops = list(
+        visible_shop_qs.values('id', 'handle', last_modified=models.F('created_at'))
+    )
+
+    visible_vendor_ids = visible_shop_qs.values('user_id')
+    products = list(
+        Product.objects
+        .filter(is_active=True, vendor_id__in=visible_vendor_ids)
+        .values('id', 'slug', 'updated_at')
+        .order_by()          # strip default ordering so no filesort on large tables
+    )
+    # Rename updated_at → last_modified for sitemap convention consistency
+    for p in products:
+        p['last_modified'] = p.pop('updated_at')
+
+    return Response({'shops': shops, 'products': products})
