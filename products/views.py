@@ -6,7 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import Product, Category, ProductComment
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models
 from django.db.models import F, Q, Count, Sum
 from django.db.models.functions import Coalesce
@@ -363,7 +363,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     ).prefetch_related('images')
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
-    parser_classes = (MultiPartParser, FormParser)
+    parser_classes = (MultiPartParser, FormParser, JSONParser)
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
