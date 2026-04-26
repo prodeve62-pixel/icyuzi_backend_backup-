@@ -30,6 +30,29 @@ class EmailTokenObtainPairView(TokenObtainPairView):
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
+    parser_classes = (MultiPartParser, FormParser, JSONParser)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+
+        # Issue JWT tokens immediately so the vendor can use the app right away.
+        from rest_framework_simplejwt.tokens import RefreshToken
+        refresh = RefreshToken.for_user(user)
+
+        # Return the full user profile (including vendor_profile.subscription_status)
+        # so the frontend knows the account is in "Grace Period" without a second call.
+        user_data = UserSerializer(user, context={'request': request}).data
+
+        return Response(
+            {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token),
+                'user': user_data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 class UserProfileView(generics.RetrieveUpdateAPIView):
     serializer_class = UserSerializer
