@@ -57,6 +57,7 @@ class VendorProfile(models.Model):
     whatsapp_number = models.CharField(max_length=15, blank=True, null=True)  # WhatsApp number for chat
     address = models.TextField()
     tin_number = models.CharField(max_length=20, blank=True, null=True)
+    tin_file = models.FileField(upload_to='vendors/tin/', blank=True, null=True)
     description_en = models.TextField(blank=True, default='')
     description_rw = models.TextField(blank=True, default='')
     is_approved = models.BooleanField(default=False)

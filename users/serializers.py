@@ -161,7 +161,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'id', 'user_id', 'username', 'email', 'owner_name',
             'shop_name', 'profile_image', 'cover_image',
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
-            'address', 'tin_number', 'description_en', 'description_rw',
+            'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
             'is_approved', 'is_verified', 'subscription_expiry',
             'handle', 'view_count', 'product_count', 'total_views',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
@@ -356,11 +356,30 @@ class UserSerializer(serializers.ModelSerializer):
 
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True)
+    # Accepts either a real dict (JSON body) or a JSON string (multipart form-data).
     vendor_details = serializers.DictField(write_only=True, required=False)
+    # TIN document uploaded as a file; optional at registration time.
+    tin_file = serializers.FileField(write_only=True, required=False, allow_null=True)
 
     class Meta:
         model = User
-        fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details']
+        fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details', 'tin_file']
+
+    def to_internal_value(self, data):
+        """
+        When the request is multipart/form-data, vendor_details arrives as a
+        JSON string rather than a nested object.  Parse it here so the rest of
+        the validation pipeline always sees a plain dict.
+        """
+        import json as _json
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        vd = mutable.get('vendor_details')
+        if isinstance(vd, str) and vd.strip():
+            try:
+                mutable['vendor_details'] = _json.loads(vd)
+            except _json.JSONDecodeError as exc:
+                raise serializers.ValidationError({'vendor_details': f'Invalid JSON: {exc}'})
+        return super().to_internal_value(mutable)
 
     def validate_phone_number(self, value):
         """Validate phone number is provided and in correct format"""
@@ -382,6 +401,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         vendor_details = validated_data.pop('vendor_details', None)
+        tin_file = validated_data.pop('tin_file', None)
         role = validated_data.get('role', 'CUSTOMER')
 
         user = User.objects.create_user(
@@ -426,6 +446,10 @@ class RegisterSerializer(serializers.ModelSerializer):
                 if fk_errors:
                     user.delete()
                     raise serializers.ValidationError({'vendor_details': fk_errors})
+
+                # tin_file is a top-level upload, not inside the vendor_details JSON.
+                if tin_file:
+                    details['tin_file'] = tin_file
 
                 VendorProfile.objects.create(user=user, **details)
 
