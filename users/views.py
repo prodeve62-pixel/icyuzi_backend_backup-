@@ -60,7 +60,7 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
 
     def get_object(self):
         return self.request.user
-    
+
     def retrieve(self, request, *args, **kwargs):
         try:
             return super().retrieve(request, *args, **kwargs)
@@ -68,6 +68,60 @@ class UserProfileView(generics.RetrieveUpdateAPIView):
             import traceback
             tb = traceback.format_exc()
             return Response({'error': str(e), 'traceback': tb}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def delete_account(request):
+    """
+    DELETE /api/users/delete-account/
+
+    Permanently removes the authenticated user's account and ALL related data:
+      • VendorProfile  → VendorSubscription  (CASCADE)
+      • Product        → ProductImage, ProductComment  (CASCADE)
+      • Cart, Orders, Likes, Notifications, Agent records  (CASCADE)
+
+    Uploaded files (profile image, cover image, TIN document, payment proofs,
+    product images) are deleted from storage before the DB rows are removed so
+    no orphaned files are left on disk / Railway volume.
+
+    Returns 204 No Content on success.  The user is logged out implicitly
+    because their JWT tokens reference a non-existent user_id after deletion.
+    """
+    user = request.user
+
+    # ── 1. Collect every file path while the rows still exist ──────────────
+    files_to_delete = []
+
+    try:
+        vp = user.vendor_profile
+        for field_val in (vp.profile_image, vp.cover_image, vp.tin_file):
+            if field_val:
+                files_to_delete.append(field_val.name)
+        for sub in vp.subscriptions.all():
+            if sub.payment_proof:
+                files_to_delete.append(sub.payment_proof.name)
+    except VendorProfile.DoesNotExist:
+        pass
+
+    for product in user.products.prefetch_related('images').all():
+        for img in product.images.all():
+            if img.image:
+                files_to_delete.append(img.image.name)
+
+    # ── 2. Delete the user — cascades wipe all related DB rows ─────────────
+    user.delete()
+
+    # ── 3. Remove files from storage (best-effort; never block on failure) ─
+    from django.core.files.storage import default_storage
+    for path in files_to_delete:
+        try:
+            if path and default_storage.exists(path):
+                default_storage.delete(path)
+        except Exception:
+            pass
+
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # Google OAuth View

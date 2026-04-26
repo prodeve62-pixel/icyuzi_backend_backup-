@@ -7,8 +7,8 @@ from .views import (
     approve_vendor, toggle_vendor_verify, manage_vendor, update_subscription_status,
     apply_for_vendor, my_shop,
     get_staff_list, update_staff_role,
-    # Password reset views
     request_password_reset, verify_reset_code, reset_password,
+    delete_account,
 )
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -57,4 +57,7 @@ urlpatterns = [
     # Vendor shop self-service — matches /api/users/vendors/my_shop/
     # Also exposed at /api/vendors/my_shop/ via config/urls.py alias
     path('vendors/my_shop/', my_shop, name='my_shop'),
+
+    # Account deletion — GDPR / privacy compliance
+    path('delete-account/', delete_account, name='delete_account'),
 ]
