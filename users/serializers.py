@@ -138,6 +138,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     category_slug = serializers.SerializerMethodField()
     category_image = serializers.SerializerMethodField()
     subscription_status = serializers.SerializerMethodField()
+    grace_period_hours_left = serializers.SerializerMethodField()
     latest_subscription = serializers.SerializerMethodField()
     owner_name = serializers.SerializerMethodField()
     username = serializers.CharField(source='user.username', read_only=True)
@@ -169,7 +170,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'province_name_en', 'province_name_rw',
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',
-            'subscription_status', 'latest_subscription'
+            'subscription_status', 'grace_period_hours_left', 'latest_subscription'
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -218,8 +219,41 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         return value
 
     def get_subscription_status(self, obj):
-        """Returns: active, grace_period, or expired"""
-        return obj.get_subscription_status()
+        """
+        Three-state label that mirrors _public_shop_q() exactly:
+          'Active'       — is_approved=True and subscription_expiry >= today
+          'Grace Period' — is_approved=False and within the 24-hour trial window
+          'Expired'      — everything else (lapsed subscription, trial over, etc.)
+        Intentionally ignores the model's get_subscription_status() which
+        returns 'no_subscription' for brand-new vendors and misses the trial check.
+        """
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            if obj.is_approved and obj.subscription_expiry and obj.subscription_expiry >= today:
+                return 'Active'
+            if not obj.is_approved and obj.created_at and obj.created_at >= timezone.now() - timedelta(hours=24):
+                return 'Grace Period'
+            return 'Expired'
+        except Exception:
+            return 'Expired'
+
+    def get_grace_period_hours_left(self, obj):
+        """
+        Whole hours remaining in the 24-hour free trial window.
+        Returns 0 once the trial has ended or the shop is on a paid plan.
+        """
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            if not obj.created_at or obj.is_approved:
+                return 0
+            expiry = obj.created_at + timedelta(hours=24)
+            remaining = expiry - timezone.now()
+            return max(0, int(remaining.total_seconds() // 3600))
+        except Exception:
+            return 0
 
     def get_owner_name(self, obj):
         """Get full name of the vendor owner"""
