@@ -64,6 +64,21 @@ class ProductSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
+    def to_internal_value(self, data):
+        """
+        DRF's ListField expects either indexed keys (uploaded_images[0],
+        uploaded_images[1], …) or a real Python list.  Most HTTP clients and
+        browsers send repeated flat keys instead (uploaded_images, uploaded_images, …).
+        Normalise both formats into a list before the parent validator runs so
+        all files are captured regardless of how the frontend encodes them.
+        """
+        if hasattr(data, 'getlist'):
+            files = data.getlist('uploaded_images')
+            if files:
+                data = data.copy()
+                data.setlist('uploaded_images', files)
+        return super().to_internal_value(data)
+
     def get_like_count(self, obj):
         return obj.like_count
 
