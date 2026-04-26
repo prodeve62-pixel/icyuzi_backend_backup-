@@ -139,6 +139,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     category_image = serializers.SerializerMethodField()
     subscription_status = serializers.SerializerMethodField()
     grace_period_hours_left = serializers.SerializerMethodField()
+    plan_name = serializers.SerializerMethodField()
     latest_subscription = serializers.SerializerMethodField()
     owner_name = serializers.SerializerMethodField()
     username = serializers.CharField(source='user.username', read_only=True)
@@ -170,7 +171,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'province_name_en', 'province_name_rw',
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',
-            'subscription_status', 'grace_period_hours_left', 'latest_subscription'
+            'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription'
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -255,8 +256,39 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         except Exception:
             return 0
 
+    def get_plan_name(self, obj):
+        """
+        Human-readable plan label for the frontend subscription badge.
+          'Free Trial'     — shop is in the 24-hour trial window (never approved)
+          'VIP Basic'      — active BASIC subscription
+          'VIP Standard'   — active STANDARD subscription
+          'VIP Premium'    — active PREMIUM subscription
+          'Free Trial (x days)' — admin-granted FREE_TRIAL subscription
+          None             — expired, no plan
+        """
+        _LABELS = {
+            'BASIC':      'VIP Basic',
+            'STANDARD':   'VIP Standard',
+            'PREMIUM':    'VIP Premium',
+            'FREE_TRIAL': 'Free Trial',
+        }
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            # New vendor in trial window — no subscription record needed
+            if not obj.is_approved and obj.created_at and obj.created_at >= timezone.now() - timedelta(hours=24):
+                return 'Free Trial'
+            # Active paid (or admin-granted) subscription
+            if obj.is_approved and obj.subscription_expiry and obj.subscription_expiry >= today:
+                latest = obj.subscriptions.filter(status='APPROVED').order_by('-created_at').first()
+                if latest:
+                    return _LABELS.get(latest.package, latest.package)
+            return None
+        except Exception:
+            return None
+
     def get_owner_name(self, obj):
-        """Get full name of the vendor owner"""
         user = obj.user
         full_name = f"{user.first_name} {user.last_name}".strip()
         return full_name if full_name else user.username
@@ -422,6 +454,17 @@ class RegisterSerializer(serializers.ModelSerializer):
                 details['description_en'] = details.pop('description')
             # Ensure description_rw is always a string, never absent
             details.setdefault('description_rw', '')
+
+            # Strip every field the backend controls exclusively so the
+            # frontend can never accidentally (or maliciously) pre-set
+            # subscription state, approval flags, or auto fields.
+            _SYSTEM_FIELDS = {
+                'is_approved', 'subscription_expiry', 'view_count',
+                'created_at', 'updated_at', 'user', 'user_id',
+                'onboarded_by', 'onboarded_by_id',
+            }
+            for field in _SYSTEM_FIELDS:
+                details.pop(field, None)
 
             try:
                 from products.models import Category
