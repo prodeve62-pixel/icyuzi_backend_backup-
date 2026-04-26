@@ -360,10 +360,12 @@ class RegisterSerializer(serializers.ModelSerializer):
     vendor_details = serializers.DictField(write_only=True, required=False)
     # TIN document uploaded as a file; optional at registration time.
     tin_file = serializers.FileField(write_only=True, required=False, allow_null=True)
+    # Cover image; optional at registration time.
+    cover_image = serializers.ImageField(write_only=True, required=False, allow_null=True)
 
     class Meta:
         model = User
-        fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details', 'tin_file']
+        fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details', 'tin_file', 'cover_image']
 
     def to_internal_value(self, data):
         """
@@ -402,6 +404,7 @@ class RegisterSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         vendor_details = validated_data.pop('vendor_details', None)
         tin_file = validated_data.pop('tin_file', None)
+        cover_image = validated_data.pop('cover_image', None)
         role = validated_data.get('role', 'CUSTOMER')
 
         user = User.objects.create_user(
@@ -417,6 +420,8 @@ class RegisterSerializer(serializers.ModelSerializer):
             # frontend sends `description` — map to `description_en`
             if 'description' in details and 'description_en' not in details:
                 details['description_en'] = details.pop('description')
+            # Ensure description_rw is always a string, never absent
+            details.setdefault('description_rw', '')
 
             try:
                 from products.models import Category
@@ -447,9 +452,11 @@ class RegisterSerializer(serializers.ModelSerializer):
                     user.delete()
                     raise serializers.ValidationError({'vendor_details': fk_errors})
 
-                # tin_file is a top-level upload, not inside the vendor_details JSON.
+                # File uploads are top-level multipart fields, not inside vendor_details JSON.
                 if tin_file:
                     details['tin_file'] = tin_file
+                if cover_image:
+                    details['cover_image'] = cover_image
 
                 VendorProfile.objects.create(user=user, **details)
 
