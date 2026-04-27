@@ -8,7 +8,7 @@ class ProvinceViewSet(viewsets.ReadOnlyModelViewSet):
     """
     List and retrieve provinces. Read-only for public.
     """
-    queryset = Province.objects.prefetch_related('districts__sectors')
+    queryset = Province.objects.prefetch_related('districts__sectors').order_by('id')
     serializer_class = ProvinceSerializer
     permission_classes = [AllowAny]
 
@@ -27,7 +27,7 @@ class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
     """
     List and retrieve districts.
     """
-    queryset = District.objects.prefetch_related('sectors')
+    queryset = District.objects.prefetch_related('sectors').order_by('id')
     serializer_class = DistrictSerializer
     permission_classes = [AllowAny]
 
@@ -42,7 +42,7 @@ class DistrictViewSet(viewsets.ReadOnlyModelViewSet):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        queryset = District.objects.prefetch_related('sectors')
+        queryset = District.objects.prefetch_related('sectors').order_by('id')
         province_id = self.request.query_params.get('province')
         if province_id:
             queryset = queryset.filter(province_id=province_id)
@@ -53,7 +53,7 @@ class SectorViewSet(viewsets.ReadOnlyModelViewSet):
     """
     List and retrieve sectors.
     """
-    queryset = Sector.objects.all()
+    queryset = Sector.objects.order_by('id')
     serializer_class = SectorSerializer
     permission_classes = [AllowAny]
 
@@ -68,7 +68,7 @@ class SectorViewSet(viewsets.ReadOnlyModelViewSet):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        queryset = Sector.objects.all()
+        queryset = Sector.objects.order_by('id')
         district_id = self.request.query_params.get('district')
         if district_id:
             queryset = queryset.filter(district_id=district_id)
