@@ -320,3 +320,23 @@ class VendorSubscription(models.Model):
         if not self.end_date:
             return True
         return self.end_date < timezone.now().date()
+
+
+class TargetedPremiumBrand(models.Model):
+    """
+    Teaser / 'Coming Soon' entry for a business that hasn't joined yet.
+    Admins upload these manually via the Django admin panel.
+    """
+    name = models.CharField(max_length=150)
+    logo = models.ImageField(upload_to='premium_brands/logos/', blank=True, null=True)
+    cover_image = models.ImageField(upload_to='premium_brands/covers/', blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Targeted Premium Brand'
+        verbose_name_plural = 'Targeted Premium Brands'
+
+    def __str__(self):
+        return self.name

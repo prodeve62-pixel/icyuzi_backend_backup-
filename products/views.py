@@ -317,19 +317,29 @@ class ShopViewSet(viewsets.ModelViewSet):
             url_path='premium-brands', url_name='premium-brands')
     def premium_brands(self, request):
         """
-        GET /api/shops/premium-brands/
+        GET /api/shops/premium-brands/   (also aliased at /api/vendors/premium-brands/)
 
-        Returns vendors that satisfy BOTH:
-          1. vendor_tier = 'PREMIUM'
-          2. Active, unexpired subscription (is_approved=True AND subscription_expiry >= today)
-
-        Each entry includes shop metadata and up to 4 top products (by view_count).
+        Returns:
+          active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
+          coming_soon_brands — TargetedPremiumBrand where is_active=True
         """
+        from users.models import TargetedPremiumBrand
+        from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
+
         today = dj_timezone.now().date()
-        shops = (
+
+        active_shops = (
             VendorProfile.objects
-            .select_related('user')
-            .prefetch_related('user__products__images')
+            .select_related('user', 'province', 'district', 'sector', 'category')
+            .prefetch_related('subscriptions', 'user__products__images')
+            .annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
+            )
             .filter(
                 vendor_tier='PREMIUM',
                 is_approved=True,
@@ -338,62 +348,16 @@ class ShopViewSet(viewsets.ModelViewSet):
             )
         )
 
-        result = []
-        for shop in shops:
-            profile_image_url = None
-            if shop.profile_image:
-                try:
-                    url = shop.profile_image.url
-                    profile_image_url = request.build_absolute_uri(url)
-                except Exception:
-                    pass
+        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
 
-            cover_image_url = None
-            if shop.cover_image:
-                try:
-                    url = shop.cover_image.url
-                    cover_image_url = request.build_absolute_uri(url)
-                except Exception:
-                    pass
-
-            top_products_qs = (
-                Product.objects
-                .filter(vendor=shop.user, is_active=True)
-                .prefetch_related('images')
-                .order_by('-view_count')[:4]
-            )
-            top_products = []
-            for p in top_products_qs:
-                main_image = next(
-                    (img for img in p.images.all() if img.is_main),
-                    p.images.first(),
-                )
-                image_url = None
-                if main_image and main_image.image:
-                    try:
-                        image_url = request.build_absolute_uri(main_image.image.url)
-                    except Exception:
-                        pass
-                top_products.append({
-                    'id': p.id,
-                    'name_en': p.name_en,
-                    'name_rw': p.name_rw,
-                    'price': str(p.price),
-                    'image': image_url,
-                    'view_count': p.view_count,
-                })
-
-            result.append({
-                'id': shop.id,
-                'shop_name': shop.shop_name,
-                'handle': shop.handle,
-                'profile_image': profile_image_url,
-                'cover_image': cover_image_url,
-                'vendor_tier': shop.vendor_tier,
-                'top_products': top_products,
-            })
-
-        return Response(result)
+        return Response({
+            'active_vendors': VendorProfileSerializer(
+                active_shops, many=True, context={'request': request}
+            ).data,
+            'coming_soon_brands': TargetedPremiumBrandSerializer(
+                coming_soon, many=True, context={'request': request}
+            ).data,
+        })
 
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
