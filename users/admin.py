@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, VendorProfile, VendorSubscription
+from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBrand
 
 class VendorProfileInline(admin.StackedInline):
     model = VendorProfile
@@ -87,3 +87,12 @@ class VendorProfileAdmin(admin.ModelAdmin):
 
 
 admin.site.register(User, CustomUserAdmin)
+
+
+@admin.register(TargetedPremiumBrand)
+class TargetedPremiumBrandAdmin(admin.ModelAdmin):
+    list_display = ('name', 'is_active', 'created_at')
+    list_filter = ('is_active',)
+    list_editable = ('is_active',)
+    search_fields = ('name',)
+    fields = ('name', 'logo', 'cover_image', 'is_active')
