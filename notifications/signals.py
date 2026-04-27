@@ -67,3 +67,35 @@ def notify_vendor_whatsapp_order(sender, instance, created, **kwargs):
         ])
 
     transaction.on_commit(_send)
+
+
+@receiver(post_save, sender=Order)
+def notify_customer_order_status_change(sender, instance, created, update_fields, **kwargs):
+    """Notify the customer when an order status changes."""
+    if created:
+        return
+    if update_fields is not None and 'status' not in update_fields:
+        return
+
+    def _send():
+        from .models import Notification
+
+        status_labels = {
+            'CONFIRMED':  'Your order has been confirmed',
+            'PROCESSING': 'Your order is being processed',
+            'SHIPPED':    'Your order has been shipped',
+            'DELIVERED':  'Your order has been delivered',
+            'CANCELLED':  'Your order has been cancelled',
+        }
+        label = status_labels.get(instance.status)
+        if not label or not instance.customer_id:
+            return
+
+        Notification.objects.create(
+            recipient_id=instance.customer_id,
+            title=label,
+            message=f'Order #{instance.id} status updated to {instance.status}.',
+            link=f'/orders/{instance.id}',
+        )
+
+    transaction.on_commit(_send)
