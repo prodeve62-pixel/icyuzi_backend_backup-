@@ -478,6 +478,25 @@ class ProductViewSet(viewsets.ModelViewSet):
         # Don't pass vendor here; the serializer.update() method handles it
         serializer.save()
 
+    def _do_increment_view(self, pk):
+        updated = Product.objects.filter(pk=pk, is_active=True).update(
+            view_count=F('view_count') + 1
+        )
+        if not updated:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+
+    @action(
+        detail=True,
+        methods=['post'],
+        permission_classes=[AllowAny],
+        authentication_classes=[],
+        url_path='increment-view',
+    )
+    def increment_view(self, request, pk=None):
+        """POST /api/products/<pk>/increment-view/"""
+        return self._do_increment_view(pk)
+
     @action(
         detail=True,
         methods=['post'],
@@ -486,20 +505,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         url_path='view',
     )
     def record_view(self, request, pk=None):
-        """
-        POST /api/products/<pk>/view/
-
-        Increments view_count atomically.  The retrieve() method already
-        does this on every GET, so this endpoint exists purely for
-        frontends that fire an explicit tracking call.  It is idempotent
-        — calling it multiple times just counts each call.
-        """
-        updated = Product.objects.filter(pk=pk, is_active=True).update(
-            view_count=F('view_count') + 1
-        )
-        if not updated:
-            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
-        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+        """POST /api/products/<pk>/view/ — legacy alias for increment-view."""
+        return self._do_increment_view(pk)
 
 
 class ProductCommentsView(generics.GenericAPIView):
@@ -602,7 +609,7 @@ def sitemap_data(request):
     products = list(
         Product.objects
         .filter(is_active=True, vendor_id__in=visible_vendor_ids)
-        .values('id', 'slug', 'updated_at')
+        .values('id', 'updated_at')
         .order_by()          # strip default ordering so no filesort on large tables
     )
     # Rename updated_at → last_modified for sitemap convention consistency
