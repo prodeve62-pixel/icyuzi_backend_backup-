@@ -7,8 +7,8 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
 from django.db.models import Q, Sum, Count
-from .models import Order, OrderItem, OrderMessage
-from .serializers import OrderSerializer, OrderMessageSerializer
+from .models import Order, OrderItem, OrderMessage, OrderStatusHistory
+from .serializers import OrderSerializer, OrderMessageSerializer, OrderStatusHistorySerializer
 from .emails import send_new_order_vendor_email, send_order_confirmed_customer_email
 
 
@@ -223,6 +223,14 @@ class OrderViewSet(viewsets.ModelViewSet):
             traceback.print_exc()
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
+    def _record_status_change(self, order, new_status, note=''):
+        OrderStatusHistory.objects.create(
+            order=order,
+            status=new_status,
+            note=note,
+            changed_by=self.request.user if self.request.user.is_authenticated else None,
+        )
+
     def partial_update(self, request, *args, **kwargs):
         """Handle PATCH – send customer email on any status change."""
         order = self.get_object()
@@ -236,6 +244,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         response = super().partial_update(request, *args, **kwargs)
         order.refresh_from_db()
         if order.status != old_status:
+            self._record_status_change(order, order.status, request.data.get('note', ''))
             # Django send_mail fallback (CONFIRMED only)
             if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
                 _send_email_async(send_order_confirmed_customer_email, order)
@@ -250,12 +259,39 @@ class OrderViewSet(viewsets.ModelViewSet):
         response = super().update(request, *args, **kwargs)
         order.refresh_from_db()
         if order.status != old_status:
+            self._record_status_change(order, order.status, request.data.get('note', ''))
             # Django send_mail fallback (CONFIRMED only)
             if old_status != 'CONFIRMED' and order.status == 'CONFIRMED':
                 _send_email_async(send_order_confirmed_customer_email, order)
             # Frontend /api/email for any status change
             _send_email_async(send_status_update_email, order, order.status)
         return response
+
+    @action(detail=True, methods=['get'], url_path='tracking',
+            permission_classes=[permissions.IsAuthenticated])
+    def tracking(self, request, pk=None):
+        """
+        GET /api/orders/<id>/tracking/
+        Returns current status + full status history timeline.
+        Accessible by: order owner, vendor of any item, admin.
+        """
+        order = self.get_object()
+        user = request.user
+        is_privileged = user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'MODERATOR', 'SUPPORT'}
+        is_owner = order.customer == user
+        is_vendor = (
+            not is_privileged and not is_owner
+            and OrderItem.objects.filter(order=order, product__vendor=user).exists()
+        )
+        if not (is_owner or is_privileged or is_vendor):
+            return Response({'detail': 'Forbidden.'}, status=status.HTTP_403_FORBIDDEN)
+
+        history = OrderStatusHistory.objects.filter(order=order)
+        return Response({
+            'order_id': order.id,
+            'current_status': order.status,
+            'timeline': OrderStatusHistorySerializer(history, many=True).data,
+        })
 
     # ------------------------------------------------------------------
     # Vendor dashboard – summary stats

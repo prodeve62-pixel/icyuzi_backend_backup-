@@ -6,6 +6,7 @@ class Order(models.Model):
     STATUS_CHOICES = (
         ('PENDING', 'Pending'),
         ('CONFIRMED', 'Confirmed'),
+        ('PROCESSING', 'Processing'),
         ('SHIPPED', 'Shipped'),
         ('DELIVERED', 'Delivered'),
         ('CANCELLED', 'Cancelled'),
@@ -74,6 +75,26 @@ class OrderItem(models.Model):
     def __str__(self):
         name = getattr(self.product, 'name_en', None) or getattr(self.product, 'name_rw', None) or 'Product'
         return f"{self.quantity} x {name}"
+class OrderStatusHistory(models.Model):
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='status_history')
+    status = models.CharField(max_length=20, choices=Order.STATUS_CHOICES)
+    note = models.TextField(blank=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='order_status_changes',
+    )
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['changed_at']
+
+    def __str__(self):
+        return f'Order #{self.order_id} → {self.status} at {self.changed_at}'
+
+
 class OrderMessage(models.Model):
     """Store messages between vendor and customer about orders"""
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='messages')

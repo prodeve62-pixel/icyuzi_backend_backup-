@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from decimal import Decimal
-from .models import Order, OrderItem, OrderMessage
+from .models import Order, OrderItem, OrderMessage, OrderStatusHistory
 from products.models import Product
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -399,9 +399,18 @@ class OrderMessageSerializer(serializers.ModelSerializer):
         try:
             if not obj or not hasattr(obj, 'sender') or obj.sender is None:
                 return ''
-            
+
             email = getattr(obj.sender, 'email', None)
             return email or ''
         except Exception as e:
             print(f"Error getting sender email: {e}")
             return ''
+
+
+class OrderStatusHistorySerializer(serializers.ModelSerializer):
+    changed_by_username = serializers.CharField(source='changed_by.username', read_only=True, default=None)
+
+    class Meta:
+        model = OrderStatusHistory
+        fields = ['id', 'status', 'note', 'changed_by', 'changed_by_username', 'changed_at']
+        read_only_fields = ['id', 'changed_by', 'changed_at']

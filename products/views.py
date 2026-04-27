@@ -4,8 +4,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from .models import Product, Category, ProductComment
-from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer
+from .models import Product, Category, ProductComment, Review
+from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models
 from django.db.models import F, Q, Count, Sum
@@ -551,6 +551,26 @@ class ProductCommentsView(generics.GenericAPIView):
         )
         serializer = ProductCommentSerializer(comment)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class ReviewListCreateView(generics.ListCreateAPIView):
+    serializer_class = ReviewSerializer
+
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def get_queryset(self):
+        product_id = self.kwargs['product_id']
+        return Review.objects.filter(product_id=product_id).select_related('user')
+
+    def perform_create(self, serializer):
+        product = get_object_or_404(Product, pk=self.kwargs['product_id'], is_active=True)
+        if Review.objects.filter(product=product, user=self.request.user).exists():
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({'detail': 'You have already reviewed this product.'})
+        serializer.save(product=product, user=self.request.user)
 
 
 from rest_framework.decorators import api_view, authentication_classes, permission_classes as drf_permission_classes
