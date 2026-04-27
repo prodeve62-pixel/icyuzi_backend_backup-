@@ -148,7 +148,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
 
-        return queryset
+        return queryset.order_by('-id')
 
     def update(self, request, *args, **kwargs):
         shop = self.get_object()
@@ -425,7 +425,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         """Allow public access to list/retrieve, require auth for create/update/delete"""
-        if self.action == 'record_view':
+        if self.action in ('record_view', 'increment_view'):
             return [AllowAny()]
         if self.request.method == 'GET':
             return [AllowAny()]
