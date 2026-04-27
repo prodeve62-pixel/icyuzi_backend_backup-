@@ -313,6 +313,88 @@ class ShopViewSet(viewsets.ModelViewSet):
         serializer = ProductSerializer(products, many=True, context={'request': request})
         return Response(serializer.data)
 
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='premium-brands', url_name='premium-brands')
+    def premium_brands(self, request):
+        """
+        GET /api/shops/premium-brands/
+
+        Returns vendors that satisfy BOTH:
+          1. vendor_tier = 'PREMIUM'
+          2. Active, unexpired subscription (is_approved=True AND subscription_expiry >= today)
+
+        Each entry includes shop metadata and up to 4 top products (by view_count).
+        """
+        today = dj_timezone.now().date()
+        shops = (
+            VendorProfile.objects
+            .select_related('user')
+            .prefetch_related('user__products__images')
+            .filter(
+                vendor_tier='PREMIUM',
+                is_approved=True,
+                subscription_expiry__isnull=False,
+                subscription_expiry__gte=today,
+            )
+        )
+
+        result = []
+        for shop in shops:
+            profile_image_url = None
+            if shop.profile_image:
+                try:
+                    url = shop.profile_image.url
+                    profile_image_url = request.build_absolute_uri(url)
+                except Exception:
+                    pass
+
+            cover_image_url = None
+            if shop.cover_image:
+                try:
+                    url = shop.cover_image.url
+                    cover_image_url = request.build_absolute_uri(url)
+                except Exception:
+                    pass
+
+            top_products_qs = (
+                Product.objects
+                .filter(vendor=shop.user, is_active=True)
+                .prefetch_related('images')
+                .order_by('-view_count')[:4]
+            )
+            top_products = []
+            for p in top_products_qs:
+                main_image = next(
+                    (img for img in p.images.all() if img.is_main),
+                    p.images.first(),
+                )
+                image_url = None
+                if main_image and main_image.image:
+                    try:
+                        image_url = request.build_absolute_uri(main_image.image.url)
+                    except Exception:
+                        pass
+                top_products.append({
+                    'id': p.id,
+                    'name_en': p.name_en,
+                    'name_rw': p.name_rw,
+                    'price': str(p.price),
+                    'image': image_url,
+                    'view_count': p.view_count,
+                })
+
+            result.append({
+                'id': shop.id,
+                'shop_name': shop.shop_name,
+                'handle': shop.handle,
+                'profile_image': profile_image_url,
+                'cover_image': cover_image_url,
+                'vendor_tier': shop.vendor_tier,
+                'top_products': top_products,
+            })
+
+        return Response(result)
+
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -439,20 +521,48 @@ class ProductViewSet(viewsets.ModelViewSet):
                 pass
             return Product.objects.none()
     
+    # Filter query-param names that, when absent, mean "no specific filter applied".
+    _FILTER_PARAMS = frozenset({
+        'category', 'vendor', 'search', 'min_price', 'max_price',
+        'province', 'district', 'sector',
+    })
+
     def _apply_random_ordering(self, queryset):
         """
-        Apply ordering from ?ordering= param.  OrderingFilter is NOT in
-        filter_backends so this method is the single source of ordering
-        truth — it must also apply the default so results are stable when
-        no param is supplied.
+        Apply ordering from ?ordering= param.
+
+        When no explicit ordering AND no search/filter params are present,
+        PREMIUM-tier vendors with an active subscription are boosted to the
+        top of the default list via a Case/When annotation.
         """
+        from django.db.models import Case, When, IntegerField, Value as V
+
         ordering = self.request.query_params.get('ordering', None)
         if ordering == 'random':
             return queryset.order_by('?')
         _ALLOWED = {'price', '-price', 'created_at', '-created_at'}
         if ordering in _ALLOWED:
             return queryset.order_by(ordering)
-        # Default: newest first
+
+        # Default path — apply PREMIUM boost when no filters are active
+        has_filters = bool(self._FILTER_PARAMS & set(self.request.query_params.keys()))
+        if not has_filters:
+            today = dj_timezone.now().date()
+            premium_vendor_ids = VendorProfile.objects.filter(
+                vendor_tier='PREMIUM',
+                is_approved=True,
+                subscription_expiry__isnull=False,
+                subscription_expiry__gte=today,
+            ).values('user_id')
+            queryset = queryset.annotate(
+                _boost=Case(
+                    When(vendor_id__in=premium_vendor_ids, then=V(1)),
+                    default=V(0),
+                    output_field=IntegerField(),
+                )
+            ).order_by('-_boost', '-created_at')
+            return queryset
+
         return queryset.order_by('-created_at')
 
     def perform_create(self, serializer):

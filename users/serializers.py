@@ -163,7 +163,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'shop_name', 'profile_image', 'cover_image',
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
-            'is_approved', 'is_verified', 'subscription_expiry',
+            'is_approved', 'is_verified', 'subscription_expiry', 'vendor_tier',
             'handle', 'view_count', 'product_count', 'total_views',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
