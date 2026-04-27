@@ -8,8 +8,11 @@ router.register(r'products', ProductViewSet, basename='product')
 router.register(r'categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
+    # Explicit fixed paths must come before the router's wildcard patterns
     path('products/<int:product_id>/comments/', ProductCommentsView.as_view(), name='product-comments'),
     path('products/<int:product_id>/reviews/', ReviewListCreateView.as_view(), name='product-reviews'),
     path('seo/sitemap-data/', sitemap_data, name='sitemap-data'),
+    # /api/vendors/premium-brands/ — frontend-facing alias (router generates /api/shops/premium-brands/)
+    path('vendors/premium-brands/', ShopViewSet.as_view({'get': 'premium_brands'}), name='vendor-premium-brands'),
     path('', include(router.urls)),
 ]
