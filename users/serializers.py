@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from django.contrib.auth import get_user_model
-from .models import VendorProfile, VendorSubscription
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 
 User = get_user_model()
 
@@ -549,18 +549,23 @@ class RegisterSerializer(serializers.ModelSerializer):
 
 
 class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
-    logo = serializers.SerializerMethodField()
-    cover_image = serializers.SerializerMethodField()
+    """
+    Read+write serializer for TargetedPremiumBrand.
+    logo / cover_image are writable ImageFields for multipart uploads;
+    their read representation is an absolute URL.
+    """
+    logo_url = serializers.SerializerMethodField(read_only=True)
+    cover_image_url = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
-        model = None  # set dynamically in get_fields to avoid circular import
-        fields = ['id', 'name', 'logo', 'cover_image', 'is_active', 'created_at']
-        read_only_fields = fields
-
-    def __init__(self, *args, **kwargs):
-        from users.models import TargetedPremiumBrand
-        self.Meta.model = TargetedPremiumBrand
-        super().__init__(*args, **kwargs)
+        model = TargetedPremiumBrand
+        fields = ['id', 'name', 'logo', 'logo_url', 'cover_image', 'cover_image_url',
+                  'is_active', 'created_at']
+        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url']
+        extra_kwargs = {
+            'logo':         {'required': False, 'allow_null': True},
+            'cover_image':  {'required': False, 'allow_null': True},
+        }
 
     def _abs_url(self, image_field):
         if not image_field:
@@ -572,8 +577,8 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
         except Exception:
             return None
 
-    def get_logo(self, obj):
+    def get_logo_url(self, obj):
         return self._abs_url(obj.logo)
 
-    def get_cover_image(self, obj):
+    def get_cover_image_url(self, obj):
         return self._abs_url(obj.cover_image)

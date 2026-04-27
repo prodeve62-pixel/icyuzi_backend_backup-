@@ -1,4 +1,5 @@
-from django.urls import path
+from django.urls import path, include
+from rest_framework.routers import DefaultRouter
 from .views import (
     RegisterView, UserProfileView, EmailTokenObtainPairView, google_login,
     get_subscription_status, request_subscription, get_my_subscriptions,
@@ -9,8 +10,12 @@ from .views import (
     get_staff_list, update_staff_role,
     request_password_reset, verify_reset_code, reset_password,
     delete_account,
+    TargetedBrandAdminViewSet,
 )
 from rest_framework_simplejwt.views import TokenRefreshView
+
+_admin_router = DefaultRouter()
+_admin_router.register(r'admin/targeted-brands', TargetedBrandAdminViewSet, basename='targeted-brands')
 
 urlpatterns = [
     path('register/', RegisterView.as_view(), name='register'),
@@ -60,4 +65,7 @@ urlpatterns = [
 
     # Account deletion — GDPR / privacy compliance
     path('delete-account/', delete_account, name='delete_account'),
+
+    # Admin: Targeted Premium Brands CRUD
+    path('', include(_admin_router.urls)),
 ]
