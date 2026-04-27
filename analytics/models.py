@@ -3,10 +3,7 @@ from django.conf import settings
 
 
 class AppDownloadRecord(models.Model):
-    """
-    One row per app download event.
-    user is null for unauthenticated (anonymous) downloads.
-    """
+    """One row per app download event."""
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -22,3 +19,25 @@ class AppDownloadRecord(models.Model):
     def __str__(self):
         who = self.user.email if self.user else 'Anonymous'
         return f'Download by {who} at {self.timestamp}'
+
+
+class SiteVisit(models.Model):
+    """
+    One row per tracked page hit.  Intentionally lightweight — no user FK
+    so anonymous visits count equally with authenticated ones.
+    ip_address and session_key are both optional; store whichever the
+    frontend/middleware provides.
+    """
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    session_key = models.CharField(max_length=40, blank=True, default='')
+    timestamp = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-timestamp']
+        indexes = [
+            models.Index(fields=['timestamp'], name='sitevisit_timestamp_idx'),
+        ]
+
+    def __str__(self):
+        return f'Visit from {self.ip_address or self.session_key or "unknown"} at {self.timestamp}'
+
