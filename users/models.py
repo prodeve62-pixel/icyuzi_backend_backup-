@@ -47,6 +47,11 @@ class User(AbstractUser):
         return self.is_superuser or self.role in self.STAFF_ROLES
 
 class VendorProfile(models.Model):
+    TIER_CHOICES = (
+        ('REGULAR', 'Regular'),
+        ('PREMIUM', 'Premium / Business'),
+    )
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='vendor_profile')
     shop_name = models.CharField(max_length=100)  # English only per requirements
     profile_image = models.ImageField(upload_to='vendors/profiles/', blank=True, null=True)
@@ -62,15 +67,16 @@ class VendorProfile(models.Model):
     description_rw = models.TextField(blank=True, default='')
     is_approved = models.BooleanField(default=False)
     subscription_expiry = models.DateField(null=True, blank=True)
+    vendor_tier = models.CharField(max_length=10, choices=TIER_CHOICES, default='REGULAR')
     # Vanity handle (e.g. "infinitystore") — used for /api/shops/handle/<handle>/
     handle = models.CharField(max_length=50, unique=True, null=True, blank=True)
     view_count = models.PositiveIntegerField(default=0)
     # Exact creation timestamp — used to calculate the 24-hour free trial window.
-    # Must NOT be derived from user.date_joined because agent-registered vendors
-    # have a User that pre-dates the VendorProfile by an arbitrary amount.
     created_at = models.DateTimeField(auto_now_add=True)
     # Icyuzi Kinyarwanda Agreement: vendor has read and accepted the Kinyarwanda terms.
     has_accepted_kinyarwanda_terms = models.BooleanField(default=False)
+    # Icyuzi Market Vendor Partner Agreement: vendor has accepted the platform contract.
+    has_accepted_terms = models.BooleanField(default=False)
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
@@ -192,6 +198,7 @@ class VendorSubscription(models.Model):
         ('BASIC',       'VIP Basic - 3,000 RWF/month'),
         ('STANDARD',    'VIP Standard - 5,000 RWF/month'),
         ('PREMIUM',     'VIP Premium - 10,000 RWF/month'),
+        ('BUSINESS',    'Business Premium - 40,000 RWF/month'),
         ('FREE_TRIAL',  'Free Trial - 0 RWF'),
     )
 
@@ -199,9 +206,10 @@ class VendorSubscription(models.Model):
     # All subscription pricing logic must reference this dict — never hardcode
     # amounts in views or serializers.
     PACKAGE_PRICES = {
-        'BASIC':    3000,
-        'STANDARD': 5000,
-        'PREMIUM':  10000,
+        'BASIC':     3000,
+        'STANDARD':  5000,
+        'PREMIUM':   10000,
+        'BUSINESS':  40000,
     }
 
     # Per the Kinyarwanda agreement, Icyuzi charges 0 % on all vendor order
@@ -322,6 +330,10 @@ class VendorSubscription(models.Model):
 
 class TargetedPremiumBrand(models.Model):
     """Coming-soon teaser cards shown on the premium brands homepage section."""
+    """
+    Teaser / 'Coming Soon' entry for a business that hasn't joined yet.
+    Admins upload these manually via the Django admin panel.
+    """
     name = models.CharField(max_length=150)
     logo = models.ImageField(upload_to='premium_brands/logos/', blank=True, null=True)
     cover_image = models.ImageField(upload_to='premium_brands/covers/', blank=True, null=True)
@@ -330,6 +342,8 @@ class TargetedPremiumBrand(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        verbose_name = 'Targeted Premium Brand'
+        verbose_name_plural = 'Targeted Premium Brands'
 
     def __str__(self):
         return self.name

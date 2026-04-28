@@ -18,21 +18,20 @@ urlpatterns = [
     path('google-login/', google_login, name='google_login'),
     path('profile/', UserProfileView.as_view(), name='user_profile'),
     path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
-    
+
     # Password Reset endpoints
     path('request-password-reset/', request_password_reset, name='request_password_reset'),
     path('verify-reset-code/', verify_reset_code, name='verify_reset_code'),
     path('reset-password/', reset_password, name='reset_password'),
-    
+
     # Subscription endpoints
     path('subscription/status/', get_subscription_status, name='subscription_status'),
     path('subscription/request/', request_subscription, name='request_subscription'),
     path('subscription/my-subscriptions/', get_my_subscriptions, name='my_subscriptions'),
     path('subscription/<int:subscription_id>/approve/', approve_subscription, name='approve_subscription'),
     path('subscription/<int:subscription_id>/reject/', reject_subscription, name='reject_subscription'),
-    # Finance/Admin: update status directly (APPROVED → REJECTED → PENDING)
     path('subscription/<int:subscription_id>/status/', update_subscription_status, name='update_subscription_status'),
-    
+
     # Finance endpoints
     path('finance/stats/', get_finance_stats, name='finance_stats'),
 
@@ -48,14 +47,12 @@ urlpatterns = [
     # Staff management (Admin only)
     path('admin/staff/', get_staff_list, name='staff_list'),
     path('admin/staff/<int:user_id>/role/', update_staff_role, name='update_staff_role'),
-    # Alias matching the frontend call: PUT /api/users/admin/users/:id/role/
     path('admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role_v2'),
 
     # Vendor application (customer → vendor upgrade)
     path('vendor/apply/', apply_for_vendor, name='apply_for_vendor'),
 
-    # Vendor shop self-service — matches /api/users/vendors/my_shop/
-    # Also exposed at /api/vendors/my_shop/ via config/urls.py alias
+    # Vendor shop self-service
     path('vendors/my_shop/', my_shop, name='my_shop'),
 
     # Account deletion — GDPR / privacy compliance

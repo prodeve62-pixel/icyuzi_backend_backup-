@@ -19,15 +19,21 @@ from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
 from django.views.static import serve
-from users.views import my_shop, update_staff_role
+from rest_framework.routers import DefaultRouter
+from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet
 from analytics.views import AnalyticsDashboardView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
+
+_admin_router = DefaultRouter()
+_admin_router.register(r'targeted-brands', TargetedBrandAdminViewSet, basename='targeted-brands')
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/users/', include('users.urls')),
     # Alias so /api/vendors/my_shop/ resolves for frontend compatibility
     path('api/vendors/my_shop/', my_shop, name='vendors_my_shop'),
+    # Icyuzi Market Vendor Partner Agreement acceptance
+    path('api/vendor/accept-contract/', accept_vendor_contract, name='accept_vendor_contract'),
     # Frontend admin dashboard role-update endpoint
     path('api/admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role'),
     path('api/', include('products.urls')),
@@ -43,11 +49,13 @@ urlpatterns = [
     path('api/notifications/', include('notifications.urls')),
     path('api/analytics/', include('analytics.urls')),
     path('api/', include('shares.urls')),
+    path('api/', include('reports.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
-    # Driver management — explicit paths mirror agents/admin_urls.py entries to
-    # guarantee resolution even if the agents include chain has an import issue.
+    # Driver management
     path('api/admin/drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
     path('api/admin/drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
+    # Admin CRUD routers — must be declared AFTER the explicit paths above
+    path('api/admin/', include(_admin_router.urls)),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # Force serve media files in production (Required for Railway without S3)

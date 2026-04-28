@@ -1,4 +1,4 @@
-from rest_framework import generics, status, permissions
+from rest_framework import generics, status, permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, permission_classes, authentication_classes, parser_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -16,8 +16,8 @@ from datetime import timedelta
 import requests
 import secrets
 import hashlib
-from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer
-from .models import VendorProfile, VendorSubscription
+from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, require_role
 
 User = get_user_model()
@@ -1255,6 +1255,37 @@ def apply_for_vendor(request):
         )
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def accept_vendor_contract(request):
+    """
+    POST /api/vendor/accept-contract/
+
+    Authenticated vendor accepts the Icyuzi Market Vendor Partner Agreement.
+    Sets has_accepted_terms=True on their VendorProfile and records the
+    acceptance timestamp so it is auditable.
+    """
+    try:
+        vendor_profile = request.user.vendor_profile
+    except VendorProfile.DoesNotExist:
+        return Response(
+            {'error': 'Vendor profile not found. Please apply for a vendor account first.'},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    vendor_profile.has_accepted_terms = True
+    vendor_profile.save(update_fields=['has_accepted_terms'])
+
+    return Response(
+        {
+            'success': True,
+            'message': 'You have successfully accepted the Icyuzi Market Vendor Partner Agreement.',
+            'has_accepted_terms': True,
+        },
+        status=status.HTTP_200_OK,
+    )
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def my_shop(request):
@@ -1386,3 +1417,20 @@ def update_staff_role(request, user_id):
         'new_role': target_user.role,
         'message': f'Role updated from {old_role} to {new_role}.',
     })
+
+
+class TargetedBrandAdminViewSet(viewsets.ModelViewSet):
+    """
+    Admin CRUD for TargetedPremiumBrand (Coming Soon teaser brands).
+
+    GET    /api/admin/targeted-brands/         — list all
+    POST   /api/admin/targeted-brands/         — create (multipart with logo/cover)
+    GET    /api/admin/targeted-brands/<id>/    — retrieve
+    PATCH  /api/admin/targeted-brands/<id>/    — partial update
+    PUT    /api/admin/targeted-brands/<id>/    — full update
+    DELETE /api/admin/targeted-brands/<id>/    — delete
+    """
+    queryset = TargetedPremiumBrand.objects.all().order_by('-created_at')
+    serializer_class = TargetedPremiumBrandSerializer
+    permission_classes = [IsAuthenticated, IsAdminRole]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]

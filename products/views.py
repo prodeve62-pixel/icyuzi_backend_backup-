@@ -4,8 +4,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from .models import Product, Category, ProductComment
-from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer
+from .models import Product, Category, ProductComment, Review
+from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models
 from django.db.models import F, Q, Count, Sum
@@ -148,7 +148,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
 
-        return queryset
+        return queryset.order_by('-id')
 
     def update(self, request, *args, **kwargs):
         shop = self.get_object()
@@ -349,6 +349,52 @@ class ShopViewSet(viewsets.ModelViewSet):
         serializer = ProductSerializer(products, many=True, context={'request': request})
         return Response(serializer.data)
 
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='premium-brands', url_name='premium-brands')
+    def premium_brands(self, request):
+        """
+        GET /api/shops/premium-brands/   (also aliased at /api/vendors/premium-brands/)
+
+        Returns:
+          active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
+          coming_soon_brands — TargetedPremiumBrand where is_active=True
+        """
+        from users.models import TargetedPremiumBrand
+        from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
+
+        today = dj_timezone.now().date()
+
+        active_shops = (
+            VendorProfile.objects
+            .select_related('user', 'province', 'district', 'sector', 'category')
+            .prefetch_related('subscriptions', 'user__products__images')
+            .annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
+            )
+            .filter(
+                vendor_tier='PREMIUM',
+                is_approved=True,
+                subscription_expiry__isnull=False,
+                subscription_expiry__gte=today,
+            )
+        )
+
+        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
+
+        return Response({
+            'active_vendors': VendorProfileSerializer(
+                active_shops, many=True, context={'request': request}
+            ).data,
+            'coming_soon_brands': TargetedPremiumBrandSerializer(
+                coming_soon, many=True, context={'request': request}
+            ).data,
+        })
+
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -415,7 +461,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         """Allow public access to list/retrieve, require auth for create/update/delete"""
-        if self.action == 'record_view':
+        if self.action in ('record_view', 'increment_view'):
             return [AllowAny()]
         if self.request.method == 'GET':
             return [AllowAny()]
@@ -475,20 +521,48 @@ class ProductViewSet(viewsets.ModelViewSet):
                 pass
             return Product.objects.none()
     
+    # Filter query-param names that, when absent, mean "no specific filter applied".
+    _FILTER_PARAMS = frozenset({
+        'category', 'vendor', 'search', 'min_price', 'max_price',
+        'province', 'district', 'sector',
+    })
+
     def _apply_random_ordering(self, queryset):
         """
-        Apply ordering from ?ordering= param.  OrderingFilter is NOT in
-        filter_backends so this method is the single source of ordering
-        truth — it must also apply the default so results are stable when
-        no param is supplied.
+        Apply ordering from ?ordering= param.
+
+        When no explicit ordering AND no search/filter params are present,
+        PREMIUM-tier vendors with an active subscription are boosted to the
+        top of the default list via a Case/When annotation.
         """
+        from django.db.models import Case, When, IntegerField, Value as V
+
         ordering = self.request.query_params.get('ordering', None)
         if ordering == 'random':
             return queryset.order_by('?')
         _ALLOWED = {'price', '-price', 'created_at', '-created_at'}
         if ordering in _ALLOWED:
             return queryset.order_by(ordering)
-        # Default: newest first
+
+        # Default path — apply PREMIUM boost when no filters are active
+        has_filters = bool(self._FILTER_PARAMS & set(self.request.query_params.keys()))
+        if not has_filters:
+            today = dj_timezone.now().date()
+            premium_vendor_ids = VendorProfile.objects.filter(
+                vendor_tier='PREMIUM',
+                is_approved=True,
+                subscription_expiry__isnull=False,
+                subscription_expiry__gte=today,
+            ).values('user_id')
+            queryset = queryset.annotate(
+                _boost=Case(
+                    When(vendor_id__in=premium_vendor_ids, then=V(1)),
+                    default=V(0),
+                    output_field=IntegerField(),
+                )
+            ).order_by('-_boost', '-created_at')
+            return queryset
+
         return queryset.order_by('-created_at')
 
     def perform_create(self, serializer):
@@ -514,6 +588,25 @@ class ProductViewSet(viewsets.ModelViewSet):
         # Don't pass vendor here; the serializer.update() method handles it
         serializer.save()
 
+    def _do_increment_view(self, pk):
+        updated = Product.objects.filter(pk=pk, is_active=True).update(
+            view_count=F('view_count') + 1
+        )
+        if not updated:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+
+    @action(
+        detail=True,
+        methods=['post'],
+        permission_classes=[AllowAny],
+        authentication_classes=[],
+        url_path='increment-view',
+    )
+    def increment_view(self, request, pk=None):
+        """POST /api/products/<pk>/increment-view/"""
+        return self._do_increment_view(pk)
+
     @action(
         detail=True,
         methods=['post'],
@@ -522,20 +615,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         url_path='view',
     )
     def record_view(self, request, pk=None):
-        """
-        POST /api/products/<pk>/view/
-
-        Increments view_count atomically.  The retrieve() method already
-        does this on every GET, so this endpoint exists purely for
-        frontends that fire an explicit tracking call.  It is idempotent
-        — calling it multiple times just counts each call.
-        """
-        updated = Product.objects.filter(pk=pk, is_active=True).update(
-            view_count=F('view_count') + 1
-        )
-        if not updated:
-            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
-        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+        """POST /api/products/<pk>/view/ — legacy alias for increment-view."""
+        return self._do_increment_view(pk)
 
 
 class ProductCommentsView(generics.GenericAPIView):
@@ -589,6 +670,26 @@ class ProductCommentsView(generics.GenericAPIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
+class ReviewListCreateView(generics.ListCreateAPIView):
+    serializer_class = ReviewSerializer
+
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def get_queryset(self):
+        product_id = self.kwargs['product_id']
+        return Review.objects.filter(product_id=product_id).select_related('user')
+
+    def perform_create(self, serializer):
+        product = get_object_or_404(Product, pk=self.kwargs['product_id'], is_active=True)
+        if Review.objects.filter(product=product, user=self.request.user).exists():
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({'detail': 'You have already reviewed this product.'})
+        serializer.save(product=product, user=self.request.user)
+
+
 from rest_framework.decorators import api_view, authentication_classes, permission_classes as drf_permission_classes
 
 @api_view(['GET'])
@@ -618,7 +719,7 @@ def sitemap_data(request):
     products = list(
         Product.objects
         .filter(is_active=True, vendor_id__in=visible_vendor_ids)
-        .values('id', 'slug', 'updated_at')
+        .values('id', 'updated_at')
         .order_by()          # strip default ordering so no filesort on large tables
     )
     # Rename updated_at → last_modified for sitemap convention consistency

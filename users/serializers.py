@@ -142,6 +142,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     plan_name = serializers.SerializerMethodField()
     latest_subscription = serializers.SerializerMethodField()
     owner_name = serializers.SerializerMethodField()
+    top_products = serializers.SerializerMethodField()
     username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.CharField(source='user.email', read_only=True)
     product_count = serializers.IntegerField(read_only=True, default=0)
@@ -164,7 +165,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'shop_name', 'profile_image', 'cover_image',
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
-            'is_approved', 'is_verified', 'subscription_expiry',
+            'is_approved', 'is_verified', 'subscription_expiry', 'vendor_tier',
             'handle', 'view_count', 'product_count', 'total_views',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
             'vendor_tier', 'top_products',
@@ -173,12 +174,47 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'province_name_en', 'province_name_rw',
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',
-            'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription'
+            'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription',
+            'top_products',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
             'subscription_expiry', 'view_count', 'created_at', 'trial_expiry',
         ]
+
+    def get_top_products(self, obj):
+        try:
+            from products.models import Product
+            request = self.context.get('request')
+            qs = (
+                Product.objects
+                .filter(vendor=obj.user, is_active=True)
+                .prefetch_related('images')
+                .order_by('-view_count')[:3]
+            )
+            result = []
+            for p in qs:
+                main_img = next((img for img in p.images.all() if img.is_main), p.images.first())
+                image_url = None
+                if main_img and main_img.image:
+                    try:
+                        image_url = (
+                            request.build_absolute_uri(main_img.image.url)
+                            if request else main_img.image.url
+                        )
+                    except Exception:
+                        pass
+                result.append({
+                    'id': p.id,
+                    'name_en': p.name_en,
+                    'name_rw': p.name_rw,
+                    'price': str(p.price),
+                    'image': image_url,
+                    'view_count': p.view_count,
+                })
+            return result
+        except Exception:
+            return []
 
     def get_trial_expiry(self, obj):
         try:
@@ -548,3 +584,39 @@ class RegisterSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'vendor_details': str(e)})
 
         return user
+
+
+class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
+    """
+    Read+write serializer for TargetedPremiumBrand.
+    logo / cover_image are writable ImageFields for multipart uploads;
+    their read representation is an absolute URL.
+    """
+    logo_url = serializers.SerializerMethodField(read_only=True)
+    cover_image_url = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = TargetedPremiumBrand
+        fields = ['id', 'name', 'logo', 'logo_url', 'cover_image', 'cover_image_url',
+                  'is_active', 'created_at']
+        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url']
+        extra_kwargs = {
+            'logo':         {'required': False, 'allow_null': True},
+            'cover_image':  {'required': False, 'allow_null': True},
+        }
+
+    def _abs_url(self, image_field):
+        if not image_field:
+            return None
+        try:
+            url = image_field.url
+            request = self.context.get('request')
+            return request.build_absolute_uri(url) if request else url
+        except Exception:
+            return None
+
+    def get_logo_url(self, obj):
+        return self._abs_url(obj.logo)
+
+    def get_cover_image_url(self, obj):
+        return self._abs_url(obj.cover_image)
