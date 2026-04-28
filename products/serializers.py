@@ -2,20 +2,75 @@ from rest_framework import serializers
 from .models import Category, Product, ProductImage, ProductComment, Review
 from users.serializers import VendorProfileSerializer
 from django.contrib.auth import get_user_model
+from django.db.models import Q
+from django.utils import timezone as tz
+from datetime import timedelta
 
 User = get_user_model()
+
+
+class ProductPreviewSerializer(serializers.ModelSerializer):
+    """Lightweight read-only serializer used for homepage category rows."""
+    thumbnail = serializers.SerializerMethodField()
+    vendor_shop_name = serializers.CharField(
+        source='vendor.vendor_profile.shop_name', read_only=True, default=''
+    )
+    vendor_handle = serializers.CharField(
+        source='vendor.vendor_profile.handle', read_only=True, default=''
+    )
+    category_slug = serializers.CharField(source='category.slug', read_only=True)
+
+    class Meta:
+        model = Product
+        fields = [
+            'id', 'name_en', 'name_rw', 'price',
+            'category_slug', 'vendor_shop_name', 'vendor_handle',
+            'thumbnail', 'view_count', 'like_count',
+        ]
+
+    def get_thumbnail(self, obj):
+        request = self.context.get('request')
+        first = obj.images.first()
+        if not first:
+            return None
+        return request.build_absolute_uri(first.image.url) if request else first.image.url
+
 
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     product_count = serializers.IntegerField(read_only=True, default=0)
     shop_count = serializers.IntegerField(read_only=True, default=0)
+    homepage_products = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
-        fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image', 'product_count', 'shop_count']
+        fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image',
+                  'product_count', 'shop_count', 'homepage_products']
 
     def get_name(self, obj):
         return obj.name_en
+
+    def get_homepage_products(self, obj):
+        today = tz.now().date()
+        grace_cutoff = tz.now() - timedelta(hours=24)
+        visible_q = (
+            Q(vendor__vendor_profile__is_approved=True,
+              vendor__vendor_profile__subscription_expiry__isnull=False,
+              vendor__vendor_profile__subscription_expiry__gte=today)
+            | Q(vendor__vendor_profile__is_approved=False,
+                vendor__vendor_profile__created_at__gte=grace_cutoff)
+        )
+        products = (
+            obj.products
+            .filter(is_active=True)
+            .filter(visible_q)
+            .select_related('vendor__vendor_profile', 'category')
+            .prefetch_related('images')
+            .order_by('?')[:12]
+        )
+        return ProductPreviewSerializer(
+            products, many=True, context=self.context
+        ).data
 
 class ProductImageSerializer(serializers.ModelSerializer):
     class Meta:
