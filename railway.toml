@@ -2,8 +2,10 @@
 builder = "nixpacks"
 
 [deploy]
-releaseCommand = "python manage.py migrate --noinput --skip-checks"
-startCommand = "gunicorn config.wsgi:application --bind 0.0.0.0:$PORT"
+# Migrations run inside the web container at startup, NOT during build/release.
+# Railway's release phase on Nixpacks does not have access to the private
+# MySQL network, so any migrate there fails with "Name or service not known".
+startCommand = "python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --timeout 120 --workers 2"
 healthcheckPath = "/admin/login/"
 healthcheckTimeout = 300
 restartPolicyType = "on_failure"
