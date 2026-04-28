@@ -1,3 +1,5 @@
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import cache_page
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -357,6 +359,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
+@method_decorator(cache_page(60 * 5), name='list')
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
@@ -391,7 +394,7 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                     distinct=True,
                 ),
             )
-            .filter(product_count__gt=0)
+            .filter(product_count__gte=4)
             .order_by('name_en')
         )
 
