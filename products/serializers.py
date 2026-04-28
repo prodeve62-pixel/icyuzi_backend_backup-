@@ -47,13 +47,12 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     product_count = serializers.IntegerField(read_only=True, default=0)
-    shop_count = serializers.IntegerField(read_only=True, default=0)
     homepage_products = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
         fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image',
-                  'product_count', 'shop_count', 'homepage_products']
+                  'product_count', 'homepage_products']
 
     def get_name(self, obj):
         return obj.name_en

@@ -388,11 +388,6 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                     filter=Q(products__is_active=True),
                     distinct=True,
                 ),
-                shop_count=Count(
-                    'vendor_shops',
-                    filter=Q(vendor_shops__is_approved=True),
-                    distinct=True,
-                ),
             )
             .filter(product_count__gte=6)
             .order_by('name_en')
