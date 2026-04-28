@@ -49,7 +49,7 @@ class User(AbstractUser):
 class VendorProfile(models.Model):
     TIER_CHOICES = (
         ('REGULAR', 'Regular'),
-        ('PREMIUM', 'Premium / Business'),
+        ('PREMIUM', 'Business Premium'),
     )
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='vendor_profile')
@@ -79,12 +79,6 @@ class VendorProfile(models.Model):
     has_accepted_terms = models.BooleanField(default=False)
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
-
-    TIER_CHOICES = (
-        ('REGULAR', 'Regular'),
-        ('PREMIUM', 'Business Premium'),
-    )
-    vendor_tier = models.CharField(max_length=10, choices=TIER_CHOICES, default='REGULAR')
 
     # Category field
     category = models.ForeignKey('products.Category', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
