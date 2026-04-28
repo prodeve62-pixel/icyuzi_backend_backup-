@@ -2,6 +2,7 @@ from rest_framework import serializers
 from decimal import Decimal
 from .models import Order, OrderItem, OrderMessage, OrderStatusHistory
 from products.models import Product
+from config.image_utils import safe_image_url
 
 class OrderItemSerializer(serializers.ModelSerializer):
     product_name = serializers.SerializerMethodField()
@@ -73,9 +74,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
             image_obj = next((img for img in images if img.is_main), images[0])
             if not image_obj.image:
                 return None
-            url = image_obj.image.url
-            request = self.context.get('request')
-            return request.build_absolute_uri(url) if request else url
+            return safe_image_url(image_obj.image, self.context.get('request'))
         except Exception:
             return None
 

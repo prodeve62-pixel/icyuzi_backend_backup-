@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.db.models import Q
 from django.utils import timezone as tz
 from datetime import timedelta
+from config.image_utils import safe_image_url
 
 User = get_user_model()
 
@@ -29,11 +30,10 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
         ]
 
     def get_thumbnail(self, obj):
-        request = self.context.get('request')
         first = obj.images.first()
         if not first:
             return None
-        return request.build_absolute_uri(first.image.url) if request else first.image.url
+        return safe_image_url(first.image, self.context.get('request'))
 
 
 class CategorySerializer(serializers.ModelSerializer):

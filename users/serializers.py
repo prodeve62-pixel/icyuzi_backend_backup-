@@ -2,6 +2,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from django.contrib.auth import get_user_model
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
+from config.image_utils import safe_image_url
 
 User = get_user_model()
 
@@ -196,13 +197,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
                 main_img = next((img for img in p.images.all() if img.is_main), p.images.first())
                 image_url = None
                 if main_img and main_img.image:
-                    try:
-                        image_url = (
-                            request.build_absolute_uri(main_img.image.url)
-                            if request else main_img.image.url
-                        )
-                    except Exception:
-                        pass
+                    image_url = safe_image_url(main_img.image, request)
                 result.append({
                     'id': p.id,
                     'name_en': p.name_en,
@@ -370,10 +365,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     def get_category_image(self, obj):
         if not obj.category or not obj.category.image:
             return None
-        request = self.context.get('request')
-        if request:
-            return request.build_absolute_uri(obj.category.image.url)
-        return obj.category.image.url
+        return safe_image_url(obj.category.image, self.context.get('request'))
 
     def get_top_products(self, obj):
         from products.models import Product
@@ -583,18 +575,8 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
             'is_active':    {'default': True},
         }
 
-    def _abs_url(self, image_field):
-        if not image_field:
-            return None
-        try:
-            url = image_field.url
-            request = self.context.get('request')
-            return request.build_absolute_uri(url) if request else url
-        except Exception:
-            return None
-
     def get_logo_url(self, obj):
-        return self._abs_url(obj.logo)
+        return safe_image_url(obj.logo, self.context.get('request'))
 
     def get_cover_image_url(self, obj):
-        return self._abs_url(obj.cover_image)
+        return safe_image_url(obj.cover_image, self.context.get('request'))
