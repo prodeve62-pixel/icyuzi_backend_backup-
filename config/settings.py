@@ -43,8 +43,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'cloudinary_storage',
-    'cloudinary',
+    'storages',
     'rest_framework',
     'django_filters',
     'corsheaders',
@@ -160,36 +159,36 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 104857600   # 100 MB
 FILE_UPLOAD_MAX_MEMORY_SIZE = 104857600   # 100 MB
 
 # ---------------------------------------------------------------------------
-# Cloudinary – persistent media storage for Railway deployments
-# Supports two configuration styles:
-#   1. Single URL:  CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
-#   2. Separate vars: CLOUDINARY_CLOUD_NAME + CLOUDINARY_API_KEY + CLOUDINARY_API_SECRET
+# Cloudflare R2 – media storage for Railway deployments
+# R2 is S3-compatible; boto3/django-storages handle the wire protocol.
+# All four R2_* env vars must be set for R2 to activate; otherwise the app
+# falls back to the local filesystem (useful for local dev without R2 creds).
+# Existing Cloudinary URLs stored in the database are kept intact — the
+# R2MediaStorage.url() method returns absolute URLs unchanged.
 # ---------------------------------------------------------------------------
-import cloudinary  # noqa: E402
+_r2_account_id = os.environ.get('R2_ACCOUNT_ID', '')
+_use_r2 = bool(
+    os.environ.get('R2_ACCESS_KEY_ID') and
+    os.environ.get('R2_SECRET_ACCESS_KEY') and
+    os.environ.get('R2_BUCKET_NAME') and
+    _r2_account_id
+)
 
-_cloudinary_url = os.environ.get('CLOUDINARY_URL', '')
-_cloudinary_cloud = os.environ.get('CLOUDINARY_CLOUD_NAME', '')
-_cloudinary_key = os.environ.get('CLOUDINARY_API_KEY', '')
-_cloudinary_secret = os.environ.get('CLOUDINARY_API_SECRET', '')
-
-_use_cloudinary = bool(_cloudinary_url or (_cloudinary_cloud and _cloudinary_key and _cloudinary_secret))
-
-if _use_cloudinary:
-    if _cloudinary_cloud and not _cloudinary_url:
-        # Separate env vars: configure cloudinary explicitly
-        cloudinary.config(
-            cloud_name=_cloudinary_cloud,
-            api_key=_cloudinary_key,
-            api_secret=_cloudinary_secret,
-            secure=True,
-        )
-    _media_backend = 'cloudinary_storage.storage.MediaCloudinaryStorage'
+if _use_r2:
+    AWS_ACCESS_KEY_ID     = os.environ.get('R2_ACCESS_KEY_ID')
+    AWS_SECRET_ACCESS_KEY = os.environ.get('R2_SECRET_ACCESS_KEY')
+    AWS_STORAGE_BUCKET_NAME = os.environ.get('R2_BUCKET_NAME')
+    AWS_S3_ENDPOINT_URL   = f"https://{_r2_account_id}.r2.cloudflarestorage.com"
+    AWS_S3_CUSTOM_DOMAIN  = os.environ.get('R2_CUSTOM_DOMAIN')
+    AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'max-age=86400'}
+    AWS_DEFAULT_ACL       = None  # R2 does not support ACLs
+    _media_backend = 'config.storage.R2MediaStorage'
 else:
     _media_backend = 'django.core.files.storage.FileSystemStorage'
 
 # Django 4.2+ unified STORAGES dict.
 # staticfiles → Whitenoise (required by Django 5.x system check staticfiles.E005).
-# default     → Cloudinary in production, filesystem in local dev without env vars.
+# default     → R2 in production, filesystem in local dev without env vars.
 STORAGES = {
     "default": {
         "BACKEND": _media_backend,
