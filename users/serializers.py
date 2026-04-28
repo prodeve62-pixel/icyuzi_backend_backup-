@@ -156,7 +156,6 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # True when the shop is currently visible (on trial OR active paid plan).
     # Mirrors _public_shop_q() so the frontend can gate UI without a second call.
     is_active_subscription = serializers.SerializerMethodField()
-    top_products = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile

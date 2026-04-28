@@ -17,8 +17,6 @@ class Migration(migrations.Migration):
                 max_length=10,
             ),
         ),
-        # Widen the package column to accommodate 'BUSINESS' (8 chars < existing max_length=20, no op needed)
-        # Update choices metadata on VendorSubscription.package so admin reflects BUSINESS option.
         migrations.AlterField(
             model_name='vendorsubscription',
             name='package',
