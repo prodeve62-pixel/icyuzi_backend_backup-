@@ -580,6 +580,7 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'logo':         {'required': False, 'allow_null': True},
             'cover_image':  {'required': False, 'allow_null': True},
+            'is_active':    {'default': True},
         }
 
     def _abs_url(self, image_field):

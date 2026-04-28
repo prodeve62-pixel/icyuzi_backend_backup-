@@ -302,7 +302,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             )
         )
 
-        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
+        coming_soon = TargetedPremiumBrand.objects.all()
 
         return Response({
             'active_vendors': VendorProfileSerializer(
