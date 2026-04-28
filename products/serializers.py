@@ -74,7 +74,7 @@ class CategorySerializer(serializers.ModelSerializer):
             .filter(visible_q)
             .select_related('vendor__vendor_profile', 'category')
             .prefetch_related('images')
-            .order_by('?')[:8]
+            .order_by('?')[:6]
         )
         return ProductPreviewSerializer(
             products, many=True, context=self.context

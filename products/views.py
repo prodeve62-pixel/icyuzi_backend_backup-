@@ -394,7 +394,7 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                     distinct=True,
                 ),
             )
-            .filter(product_count__gte=4)
+            .filter(product_count__gte=6)
             .order_by('name_en')
         )
 
