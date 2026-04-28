@@ -156,6 +156,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # True when the shop is currently visible (on trial OR active paid plan).
     # Mirrors _public_shop_q() so the frontend can gate UI without a second call.
     is_active_subscription = serializers.SerializerMethodField()
+    top_products = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -167,6 +168,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'is_approved', 'is_verified', 'subscription_expiry', 'vendor_tier',
             'handle', 'view_count', 'product_count', 'total_views',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
+            'vendor_tier', 'top_products',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
             'province_name_en', 'province_name_rw',
@@ -373,6 +375,42 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         if request:
             return request.build_absolute_uri(obj.category.image.url)
         return obj.category.image.url
+
+    def get_top_products(self, obj):
+        from products.models import Product
+        request = self.context.get('request')
+        qs = Product.objects.filter(vendor=obj.user, is_active=True).order_by('-view_count')[:3]
+        results = []
+        for p in qs:
+            image_url = None
+            first_image = p.images.first()
+            if first_image:
+                image_url = request.build_absolute_uri(first_image.image.url) if request else first_image.image.url
+            results.append({'id': p.id, 'name_en': p.name_en, 'price': str(p.price), 'image': image_url})
+        return results
+
+
+class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
+    logo_url = serializers.SerializerMethodField()
+    cover_image_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TargetedPremiumBrand
+        fields = ['id', 'name', 'logo', 'cover_image', 'logo_url', 'cover_image_url', 'is_active', 'created_at']
+        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url']
+
+    def get_logo_url(self, obj):
+        if not obj.logo:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.logo.url) if request else obj.logo.url
+
+    def get_cover_image_url(self, obj):
+        if not obj.cover_image:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.cover_image.url) if request else obj.cover_image.url
+
 
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()

@@ -14,8 +14,8 @@ from django.utils import timezone as dj_timezone
 from datetime import timedelta
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
-from users.models import VendorProfile
-from users.serializers import VendorProfileSerializer
+from users.models import VendorProfile, TargetedPremiumBrand
+from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
 from rest_framework.exceptions import PermissionDenied
 from .filters import ProductFilter
 from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination
@@ -269,6 +269,42 @@ class ShopViewSet(viewsets.ModelViewSet):
         shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
+
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='premium-brands', url_name='premium-brands')
+    def premium_brands(self, request):
+        """
+        GET /api/shops/premium-brands/
+        Also accessible via /api/vendors/premium-brands/ (explicit route in urls.py).
+
+        Returns two keys:
+          active_vendors   — VendorProfiles with vendor_tier='PREMIUM' that are publicly visible
+          coming_soon_brands — TargetedPremiumBrand objects (is_active=True) as teaser cards
+        """
+        vendor_qs = VendorProfile.objects.filter(
+            vendor_tier='PREMIUM'
+        ).filter(
+            _public_shop_q()
+        ).select_related(
+            'user', 'province', 'district', 'sector', 'category'
+        ).prefetch_related('subscriptions').annotate(
+            product_count=Count(
+                'user__products',
+                filter=Q(user__products__is_active=True),
+                distinct=True,
+            ),
+            total_views=Coalesce(Sum('user__products__view_count'), 0),
+        ).order_by('-id')
+
+        coming_soon_qs = TargetedPremiumBrand.objects.filter(is_active=True)
+
+        vendor_serializer = VendorProfileSerializer(vendor_qs, many=True, context={'request': request})
+        coming_soon_serializer = TargetedPremiumBrandSerializer(coming_soon_qs, many=True, context={'request': request})
+
+        return Response({
+            'active_vendors': vendor_serializer.data,
+            'coming_soon_brands': coming_soon_serializer.data,
+        })
 
     def perform_create(self, serializer):
         # Ensure only vendors or admins can create shops and associate the shop with the current user
