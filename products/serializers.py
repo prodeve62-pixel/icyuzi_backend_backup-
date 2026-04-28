@@ -33,7 +33,7 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
         first = obj.images.first()
         if not first:
             return None
-        return safe_image_url(first.image, self.context.get('request'))
+        return safe_image_url(first.image, self.context.get('request'), created_at=obj.created_at)
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -73,9 +73,15 @@ class CategorySerializer(serializers.ModelSerializer):
         ).data
 
 class ProductImageSerializer(serializers.ModelSerializer):
+    image = serializers.SerializerMethodField()
+
     class Meta:
         model = ProductImage
         fields = ['id', 'image', 'is_main']
+
+    def get_image(self, obj):
+        created_at = getattr(obj.product, 'created_at', None) if obj.product_id else None
+        return safe_image_url(obj.image, self.context.get('request'), created_at=created_at)
 
 class ProductSerializer(serializers.ModelSerializer):
     vendor = serializers.StringRelatedField(read_only=True)

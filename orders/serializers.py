@@ -74,7 +74,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
             image_obj = next((img for img in images if img.is_main), images[0])
             if not image_obj.image:
                 return None
-            return safe_image_url(image_obj.image, self.context.get('request'))
+            return safe_image_url(image_obj.image, self.context.get('request'), created_at=obj.product.created_at)
         except Exception:
             return None
 

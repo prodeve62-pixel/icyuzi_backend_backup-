@@ -18,6 +18,7 @@ import secrets
 import hashlib
 from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
+from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, require_role
 
 User = get_user_model()
@@ -898,10 +899,7 @@ def toggle_vendor_verify(request, vendor_id):
         'vendor_id': vendor.id,
         'shop_name': vendor.shop_name,
         'is_verified': user.is_verified,
-        'profile_image': (
-            request.build_absolute_uri(vendor.profile_image.url)
-            if vendor.profile_image else None
-        ),
+        'profile_image': safe_image_url(vendor.profile_image, request, created_at=vendor.created_at),
     })
 
 

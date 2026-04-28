@@ -128,6 +128,8 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
 
 
 class VendorProfileSerializer(serializers.ModelSerializer):
+    profile_image = serializers.SerializerMethodField()
+    cover_image = serializers.SerializerMethodField()
     province_name_en = serializers.SerializerMethodField()
     province_name_rw = serializers.SerializerMethodField()
     district_name_en = serializers.SerializerMethodField()
@@ -197,7 +199,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
                 main_img = next((img for img in p.images.all() if img.is_main), p.images.first())
                 image_url = None
                 if main_img and main_img.image:
-                    image_url = safe_image_url(main_img.image, request)
+                    image_url = safe_image_url(main_img.image, request, created_at=p.created_at)
                 result.append({
                     'id': p.id,
                     'name_en': p.name_en,
@@ -209,6 +211,16 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return result
         except Exception:
             return []
+
+    def get_profile_image(self, obj):
+        if not obj.profile_image:
+            return None
+        return safe_image_url(obj.profile_image, self.context.get('request'), created_at=obj.created_at)
+
+    def get_cover_image(self, obj):
+        if not obj.cover_image:
+            return None
+        return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)
 
     def get_trial_expiry(self, obj):
         try:
@@ -365,7 +377,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     def get_category_image(self, obj):
         if not obj.category or not obj.category.image:
             return None
-        return safe_image_url(obj.category.image, self.context.get('request'))
+        # Use the Category's own created_at (not the vendor's) so the cutoff
+        # decision routes the category image to the storage it actually lives on.
+        return safe_image_url(obj.category.image, self.context.get('request'), created_at=obj.category.created_at)
 
     def get_top_products(self, obj):
         from products.models import Product
@@ -375,8 +389,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         for p in qs:
             image_url = None
             first_image = p.images.first()
-            if first_image:
-                image_url = request.build_absolute_uri(first_image.image.url) if request else first_image.image.url
+            if first_image and first_image.image:
+                image_url = safe_image_url(first_image.image, request, created_at=p.created_at)
             results.append({'id': p.id, 'name_en': p.name_en, 'price': str(p.price), 'image': image_url})
         return results
 
@@ -576,7 +590,7 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
         }
 
     def get_logo_url(self, obj):
-        return safe_image_url(obj.logo, self.context.get('request'))
+        return safe_image_url(obj.logo, self.context.get('request'), created_at=obj.created_at)
 
     def get_cover_image_url(self, obj):
-        return safe_image_url(obj.cover_image, self.context.get('request'))
+        return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)

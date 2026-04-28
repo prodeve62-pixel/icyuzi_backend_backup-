@@ -25,6 +25,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status as http_status
+from config.image_utils import safe_image_url
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -183,10 +184,7 @@ def _serialize_products(products: list, request) -> list:
         main_image = next((img for img in images if img.is_main), images[0] if images else None)
         image_url = None
         if main_image and main_image.image:
-            try:
-                image_url = request.build_absolute_uri(main_image.image.url)
-            except Exception:
-                image_url = main_image.image.url
+            image_url = safe_image_url(main_image.image, request, created_at=p.created_at)
 
         shop_name = None
         try:
