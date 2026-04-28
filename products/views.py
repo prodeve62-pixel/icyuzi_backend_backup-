@@ -577,6 +577,30 @@ class ProductViewSet(viewsets.ModelViewSet):
         """POST /api/products/<pk>/view/ — legacy alias for increment-view."""
         return self._do_increment_view(pk)
 
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='popular')
+    def popular(self, request):
+        """GET /api/products/popular/ — top 10 most-viewed active products."""
+        today = dj_timezone.now().date()
+        grace_cutoff = dj_timezone.now() - timedelta(hours=24)
+        visible_q = (
+            Q(vendor__vendor_profile__is_approved=True,
+              vendor__vendor_profile__subscription_expiry__isnull=False,
+              vendor__vendor_profile__subscription_expiry__gte=today)
+            | Q(vendor__vendor_profile__is_approved=False,
+                vendor__vendor_profile__created_at__gte=grace_cutoff)
+        )
+        products = (
+            Product.objects
+            .filter(is_active=True)
+            .filter(visible_q)
+            .select_related('vendor', 'vendor__vendor_profile', 'category')
+            .prefetch_related('images')
+            .order_by('-view_count')[:10]
+        )
+        serializer = self.get_serializer(products, many=True)
+        return Response(serializer.data)
+
 
 class ProductCommentsView(generics.GenericAPIView):
     serializer_class = ProductCommentSerializer

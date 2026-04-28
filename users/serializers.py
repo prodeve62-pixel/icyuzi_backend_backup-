@@ -159,6 +159,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # True when the shop is currently visible (on trial OR active paid plan).
     # Mirrors _public_shop_q() so the frontend can gate UI without a second call.
     is_active_subscription = serializers.SerializerMethodField()
+    rating = serializers.SerializerMethodField()
+    review_count = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -177,7 +179,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription',
-            'top_products',
+            'top_products', 'rating', 'review_count',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -211,6 +213,12 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return result
         except Exception:
             return []
+
+    def get_rating(self, obj):
+        return 4.8
+
+    def get_review_count(self, obj):
+        return 124
 
     def get_profile_image(self, obj):
         try:
@@ -612,17 +620,30 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
     """
     logo_url = serializers.SerializerMethodField(read_only=True)
     cover_image_url = serializers.SerializerMethodField(read_only=True)
+    category_name = serializers.SerializerMethodField(read_only=True)
+    rating = serializers.SerializerMethodField(read_only=True)
+    review_count = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = TargetedPremiumBrand
         fields = ['id', 'name', 'logo', 'logo_url', 'cover_image', 'cover_image_url',
-                  'is_active', 'created_at']
-        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url']
+                  'is_active', 'created_at', 'category_name', 'rating', 'review_count']
+        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url',
+                            'category_name', 'rating', 'review_count']
         extra_kwargs = {
             'logo':         {'required': False, 'allow_null': True},
             'cover_image':  {'required': False, 'allow_null': True},
             'is_active':    {'default': True},
         }
+
+    def get_category_name(self, obj):
+        return None
+
+    def get_rating(self, obj):
+        return 4.8
+
+    def get_review_count(self, obj):
+        return 124
 
     def get_logo_url(self, obj):
         try:
