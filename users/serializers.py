@@ -389,28 +389,6 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         return results
 
 
-class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
-    logo_url = serializers.SerializerMethodField()
-    cover_image_url = serializers.SerializerMethodField()
-
-    class Meta:
-        model = TargetedPremiumBrand
-        fields = ['id', 'name', 'logo', 'cover_image', 'logo_url', 'cover_image_url', 'is_active', 'created_at']
-        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url']
-
-    def get_logo_url(self, obj):
-        if not obj.logo:
-            return None
-        request = self.context.get('request')
-        return request.build_absolute_uri(obj.logo.url) if request else obj.logo.url
-
-    def get_cover_image_url(self, obj):
-        if not obj.cover_image:
-            return None
-        request = self.context.get('request')
-        return request.build_absolute_uri(obj.cover_image.url) if request else obj.cover_image.url
-
-
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()
     has_signed_contract = serializers.BooleanField(read_only=True)

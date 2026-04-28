@@ -274,36 +274,43 @@ class ShopViewSet(viewsets.ModelViewSet):
             url_path='premium-brands', url_name='premium-brands')
     def premium_brands(self, request):
         """
-        GET /api/shops/premium-brands/
-        Also accessible via /api/vendors/premium-brands/ (explicit route in urls.py).
+        GET /api/shops/premium-brands/   (also aliased at /api/vendors/premium-brands/)
 
-        Returns two keys:
-          active_vendors   — VendorProfiles with vendor_tier='PREMIUM' that are publicly visible
-          coming_soon_brands — TargetedPremiumBrand objects (is_active=True) as teaser cards
+        Returns:
+          active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
+          coming_soon_brands — TargetedPremiumBrand where is_active=True
         """
-        vendor_qs = VendorProfile.objects.filter(
-            vendor_tier='PREMIUM'
-        ).filter(
-            _public_shop_q()
-        ).select_related(
-            'user', 'province', 'district', 'sector', 'category'
-        ).prefetch_related('subscriptions').annotate(
-            product_count=Count(
-                'user__products',
-                filter=Q(user__products__is_active=True),
-                distinct=True,
-            ),
-            total_views=Coalesce(Sum('user__products__view_count'), 0),
-        ).order_by('-id')
+        today = dj_timezone.now().date()
 
-        coming_soon_qs = TargetedPremiumBrand.objects.filter(is_active=True)
+        active_shops = (
+            VendorProfile.objects
+            .select_related('user', 'province', 'district', 'sector', 'category')
+            .prefetch_related('subscriptions', 'user__products__images')
+            .annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
+            )
+            .filter(
+                vendor_tier='PREMIUM',
+                is_approved=True,
+                subscription_expiry__isnull=False,
+                subscription_expiry__gte=today,
+            )
+        )
 
-        vendor_serializer = VendorProfileSerializer(vendor_qs, many=True, context={'request': request})
-        coming_soon_serializer = TargetedPremiumBrandSerializer(coming_soon_qs, many=True, context={'request': request})
+        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
 
         return Response({
-            'active_vendors': vendor_serializer.data,
-            'coming_soon_brands': coming_soon_serializer.data,
+            'active_vendors': VendorProfileSerializer(
+                active_shops, many=True, context={'request': request}
+            ).data,
+            'coming_soon_brands': TargetedPremiumBrandSerializer(
+                coming_soon, many=True, context={'request': request}
+            ).data,
         })
 
     def perform_create(self, serializer):
@@ -348,52 +355,6 @@ class ShopViewSet(viewsets.ModelViewSet):
             return paginator.get_paginated_response(serializer.data)
         serializer = ProductSerializer(products, many=True, context={'request': request})
         return Response(serializer.data)
-
-    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
-            url_path='premium-brands', url_name='premium-brands')
-    def premium_brands(self, request):
-        """
-        GET /api/shops/premium-brands/   (also aliased at /api/vendors/premium-brands/)
-
-        Returns:
-          active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
-          coming_soon_brands — TargetedPremiumBrand where is_active=True
-        """
-        from users.models import TargetedPremiumBrand
-        from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
-
-        today = dj_timezone.now().date()
-
-        active_shops = (
-            VendorProfile.objects
-            .select_related('user', 'province', 'district', 'sector', 'category')
-            .prefetch_related('subscriptions', 'user__products__images')
-            .annotate(
-                product_count=Count(
-                    'user__products',
-                    filter=Q(user__products__is_active=True),
-                    distinct=True,
-                ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
-            )
-            .filter(
-                vendor_tier='PREMIUM',
-                is_approved=True,
-                subscription_expiry__isnull=False,
-                subscription_expiry__gte=today,
-            )
-        )
-
-        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
-
-        return Response({
-            'active_vendors': VendorProfileSerializer(
-                active_shops, many=True, context={'request': request}
-            ).data,
-            'coming_soon_brands': TargetedPremiumBrandSerializer(
-                coming_soon, many=True, context={'request': request}
-            ).data,
-        })
 
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
