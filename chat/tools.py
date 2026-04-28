@@ -7,6 +7,7 @@ Each executor returns a dict with two keys:
 """
 import json
 from django.utils import timezone
+from config.image_utils import safe_image_url
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -115,12 +116,8 @@ def _product_to_dict(product, request=None):
     """Serialise a Product instance to a JSON-safe dict for the frontend."""
     main_image = product.images.filter(is_main=True).first() or product.images.first()
     image_url = None
-    if main_image:
-        image_url = (
-            request.build_absolute_uri(main_image.image.url)
-            if request and main_image.image
-            else (main_image.image.url if main_image.image else None)
-        )
+    if main_image and main_image.image:
+        image_url = safe_image_url(main_image.image, request, created_at=product.created_at)
 
     shop_name = None
     try:
@@ -148,11 +145,7 @@ def _vendor_to_dict(profile, request=None):
     """Serialise a VendorProfile instance to a JSON-safe dict for the frontend."""
     image_url = None
     if profile.profile_image:
-        image_url = (
-            request.build_absolute_uri(profile.profile_image.url)
-            if request
-            else profile.profile_image.url
-        )
+        image_url = safe_image_url(profile.profile_image, request, created_at=profile.created_at)
 
     return {
         "id": profile.id,
