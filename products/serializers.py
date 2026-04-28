@@ -30,10 +30,18 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
         ]
 
     def get_thumbnail(self, obj):
-        first = obj.images.first()
-        if not first:
-            return None
-        return safe_image_url(first.image, self.context.get('request'), created_at=obj.created_at)
+        try:
+            first = obj.images.first()
+            if not first or not first.image:
+                return None
+            return safe_image_url(first.image, self.context.get('request'), created_at=obj.created_at)
+        except Exception as e:
+            print(f"[ProductPreviewSerializer.get_thumbnail] {e}")
+            try:
+                first = obj.images.first()
+                return first.image.url if first and first.image else None
+            except Exception:
+                return None
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -80,8 +88,17 @@ class ProductImageSerializer(serializers.ModelSerializer):
         fields = ['id', 'image', 'is_main']
 
     def get_image(self, obj):
-        created_at = getattr(obj.product, 'created_at', None) if obj.product_id else None
-        return safe_image_url(obj.image, self.context.get('request'), created_at=created_at)
+        try:
+            if not obj.image:
+                return None
+            created_at = getattr(obj.product, 'created_at', None) if obj.product_id else None
+            return safe_image_url(obj.image, self.context.get('request'), created_at=created_at)
+        except Exception as e:
+            print(f"[ProductImageSerializer.get_image] {e}")
+            try:
+                return obj.image.url
+            except Exception:
+                return None
 
 class ProductSerializer(serializers.ModelSerializer):
     vendor = serializers.StringRelatedField(read_only=True)

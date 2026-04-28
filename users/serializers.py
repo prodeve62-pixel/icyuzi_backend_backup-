@@ -213,14 +213,28 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return []
 
     def get_profile_image(self, obj):
-        if not obj.profile_image:
-            return None
-        return safe_image_url(obj.profile_image, self.context.get('request'), created_at=obj.created_at)
+        try:
+            if not obj.profile_image:
+                return None
+            return safe_image_url(obj.profile_image, self.context.get('request'), created_at=obj.created_at)
+        except Exception as e:
+            print(f"[VendorProfileSerializer.get_profile_image] {e}")
+            try:
+                return obj.profile_image.url
+            except Exception:
+                return None
 
     def get_cover_image(self, obj):
-        if not obj.cover_image:
-            return None
-        return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)
+        try:
+            if not obj.cover_image:
+                return None
+            return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)
+        except Exception as e:
+            print(f"[VendorProfileSerializer.get_cover_image] {e}")
+            try:
+                return obj.cover_image.url
+            except Exception:
+                return None
 
     def get_trial_expiry(self, obj):
         try:
@@ -375,24 +389,45 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         return getattr(obj.category, 'slug', None) if obj.category else None
 
     def get_category_image(self, obj):
-        if not obj.category or not obj.category.image:
-            return None
-        # Use the Category's own created_at (not the vendor's) so the cutoff
-        # decision routes the category image to the storage it actually lives on.
-        return safe_image_url(obj.category.image, self.context.get('request'), created_at=obj.category.created_at)
+        try:
+            if not obj.category or not obj.category.image:
+                return None
+            # Use the Category's own created_at (not the vendor's) so the cutoff
+            # decision routes the category image to the storage it actually lives on.
+            return safe_image_url(obj.category.image, self.context.get('request'), created_at=obj.category.created_at)
+        except Exception as e:
+            print(f"[VendorProfileSerializer.get_category_image] {e}")
+            try:
+                return obj.category.image.url
+            except Exception:
+                return None
 
     def get_top_products(self, obj):
-        from products.models import Product
-        request = self.context.get('request')
-        qs = Product.objects.filter(vendor=obj.user, is_active=True).order_by('-view_count')[:3]
-        results = []
-        for p in qs:
-            image_url = None
-            first_image = p.images.first()
-            if first_image and first_image.image:
-                image_url = safe_image_url(first_image.image, request, created_at=p.created_at)
-            results.append({'id': p.id, 'name_en': p.name_en, 'price': str(p.price), 'image': image_url})
-        return results
+        try:
+            from products.models import Product
+            request = self.context.get('request')
+            qs = Product.objects.filter(vendor=obj.user, is_active=True).order_by('-view_count')[:3]
+            results = []
+            for p in qs:
+                image_url = None
+                try:
+                    first_image = p.images.first()
+                    if first_image and first_image.image:
+                        try:
+                            image_url = safe_image_url(first_image.image, request, created_at=p.created_at)
+                        except Exception as e:
+                            print(f"[VendorProfileSerializer.get_top_products inner] {e}")
+                            try:
+                                image_url = first_image.image.url
+                            except Exception:
+                                image_url = None
+                except Exception as e:
+                    print(f"[VendorProfileSerializer.get_top_products image lookup] {e}")
+                results.append({'id': p.id, 'name_en': p.name_en, 'price': str(p.price), 'image': image_url})
+            return results
+        except Exception as e:
+            print(f"[VendorProfileSerializer.get_top_products] {e}")
+            return []
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -590,7 +625,25 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
         }
 
     def get_logo_url(self, obj):
-        return safe_image_url(obj.logo, self.context.get('request'), created_at=obj.created_at)
+        try:
+            if not obj.logo:
+                return None
+            return safe_image_url(obj.logo, self.context.get('request'), created_at=obj.created_at)
+        except Exception as e:
+            print(f"[TargetedPremiumBrandSerializer.get_logo_url] {e}")
+            try:
+                return obj.logo.url
+            except Exception:
+                return None
 
     def get_cover_image_url(self, obj):
-        return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)
+        try:
+            if not obj.cover_image:
+                return None
+            return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)
+        except Exception as e:
+            print(f"[TargetedPremiumBrandSerializer.get_cover_image_url] {e}")
+            try:
+                return obj.cover_image.url
+            except Exception:
+                return None
