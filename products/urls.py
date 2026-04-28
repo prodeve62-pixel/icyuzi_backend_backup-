@@ -10,5 +10,7 @@ router.register(r'categories', CategoryViewSet, basename='category')
 urlpatterns = [
     path('products/<int:product_id>/comments/', ProductCommentsView.as_view(), name='product-comments'),
     path('seo/sitemap-data/', sitemap_data, name='sitemap-data'),
+    # Explicit alias so /api/vendors/premium-brands/ resolves (router generates /api/shops/premium-brands/)
+    path('vendors/premium-brands/', ShopViewSet.as_view({'get': 'premium_brands'}), name='vendor-premium-brands'),
     path('', include(router.urls)),
 ]

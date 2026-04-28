@@ -10,7 +10,6 @@ class Migration(migrations.Migration):
     """
 
     dependencies = [
-        ('users', '0023_vendorprofile_has_accepted_terms'),
         ('users', '0023_vendorprofile_tin_file'),
     ]
 

@@ -74,6 +74,12 @@ class VendorProfile(models.Model):
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
+    TIER_CHOICES = (
+        ('REGULAR', 'Regular'),
+        ('PREMIUM', 'Business Premium'),
+    )
+    vendor_tier = models.CharField(max_length=10, choices=TIER_CHOICES, default='REGULAR')
+
     # Category field
     category = models.ForeignKey('products.Category', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
 
@@ -312,3 +318,18 @@ class VendorSubscription(models.Model):
         if not self.end_date:
             return True
         return self.end_date < timezone.now().date()
+
+
+class TargetedPremiumBrand(models.Model):
+    """Coming-soon teaser cards shown on the premium brands homepage section."""
+    name = models.CharField(max_length=150)
+    logo = models.ImageField(upload_to='premium_brands/logos/', blank=True, null=True)
+    cover_image = models.ImageField(upload_to='premium_brands/covers/', blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.name
