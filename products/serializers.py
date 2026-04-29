@@ -20,22 +20,14 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
         source='vendor.vendor_profile.handle', read_only=True, default=''
     )
     category_slug = serializers.CharField(source='category.slug', read_only=True)
-    rating = serializers.SerializerMethodField()
-    review_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
         fields = [
             'id', 'name_en', 'name_rw', 'price',
             'category_slug', 'vendor_shop_name', 'vendor_handle',
-            'thumbnail', 'view_count', 'like_count', 'rating', 'review_count',
+            'thumbnail', 'view_count', 'like_count',
         ]
-
-    def get_rating(self, obj):
-        return 4.8
-
-    def get_review_count(self, obj):
-        return 124
 
     def get_thumbnail(self, obj):
         try:
@@ -135,8 +127,6 @@ class ProductSerializer(serializers.ModelSerializer):
     admin_vendor_id = serializers.IntegerField(write_only=True, required=False)
     like_count = serializers.SerializerMethodField()
     is_liked = serializers.SerializerMethodField()
-    rating = serializers.SerializerMethodField()
-    review_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -147,7 +137,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'price', 'stock', 'is_active', 'created_at', 'view_count', 'images', 'uploaded_images', 'delete_images',
-            'admin_vendor_id', 'like_count', 'is_liked', 'rating', 'review_count',
+            'admin_vendor_id', 'like_count', 'is_liked',
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
@@ -174,12 +164,6 @@ class ProductSerializer(serializers.ModelSerializer):
         if request and request.user and request.user.is_authenticated:
             return obj.likes.filter(user=request.user).exists()
         return False
-
-    def get_rating(self, obj):
-        return 4.8
-
-    def get_review_count(self, obj):
-        return 124
 
     def validate_name_en(self, value):
         if not value or not value.strip():
