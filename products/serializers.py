@@ -127,6 +127,9 @@ class ProductSerializer(serializers.ModelSerializer):
     admin_vendor_id = serializers.IntegerField(write_only=True, required=False)
     like_count = serializers.SerializerMethodField()
     is_liked = serializers.SerializerMethodField()
+    discount_percentage = serializers.SerializerMethodField()
+    rating = serializers.SerializerMethodField()
+    review_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -136,8 +139,10 @@ class ProductSerializer(serializers.ModelSerializer):
             'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
             'name_en', 'name_rw', 'description_en', 'description_rw',
-            'price', 'stock', 'is_active', 'created_at', 'view_count', 'images', 'uploaded_images', 'delete_images',
+            'price', 'original_price', 'discount_percentage',
+            'stock', 'is_active', 'created_at', 'view_count', 'images', 'uploaded_images', 'delete_images',
             'admin_vendor_id', 'like_count', 'is_liked',
+            'rating', 'review_count',
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
@@ -164,6 +169,21 @@ class ProductSerializer(serializers.ModelSerializer):
         if request and request.user and request.user.is_authenticated:
             return obj.likes.filter(user=request.user).exists()
         return False
+
+    def get_discount_percentage(self, obj):
+        if obj.original_price and obj.original_price > obj.price:
+            pct = round((1 - obj.price / obj.original_price) * 100)
+            return f'-{pct}%'
+        return None
+
+    def get_rating(self, obj):
+        from django.db.models import Avg
+        result = obj.reviews.aggregate(avg=Avg('rating'))
+        avg = result.get('avg')
+        return round(avg, 1) if avg is not None else None
+
+    def get_review_count(self, obj):
+        return obj.reviews.count()
 
     def validate_name_en(self, value):
         if not value or not value.strip():

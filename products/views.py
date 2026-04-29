@@ -150,7 +150,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
 
-        return queryset.order_by('-id')
+        return queryset.order_by('?')
 
     def update(self, request, *args, **kwargs):
         shop = self.get_object()
@@ -235,7 +235,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
-            url_path='handle/(?P<handle>[a-z0-9_-]+)', url_name='by-handle')
+            url_path='handle/(?P<handle>[a-zA-Z0-9_-]+)', url_name='by-handle')
     def by_handle(self, request, handle=None):
         """
         GET /api/shops/handle/<handle>/
@@ -253,7 +253,45 @@ class ShopViewSet(viewsets.ModelViewSet):
                 ),
                 total_views=Coalesce(Sum('user__products__view_count'), 0),
             ),
-            handle=handle
+            handle__iexact=handle
+        )
+        user = request.user
+        is_owner = user and user.is_authenticated and shop.user_id == user.pk
+        is_admin = user and user.is_authenticated and (
+            user.is_superuser or getattr(user, 'role', None) in {'ADMIN', 'CATALOG_MANAGER'}
+        )
+
+        if not (is_owner or is_admin) and not shop.can_shop_be_visible():
+            return Response(
+                {'error': 'This shop is currently unavailable.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
+        shop.refresh_from_db(fields=['view_count'])
+        serializer = self.get_serializer(shop)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='username/(?P<username>[^/]+)', url_name='by-username')
+    def by_username(self, request, username=None):
+        """
+        GET /api/shops/username/<username>/
+        Case-insensitive lookup by the vendor's User.username.
+        Applies the same visibility rules as by_handle().
+        """
+        shop = get_object_or_404(
+            VendorProfile.objects.select_related(
+                'user', 'province', 'district', 'sector', 'category'
+            ).prefetch_related('subscriptions').annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
+            ),
+            user__username__iexact=username,
         )
         user = request.user
         is_owner = user and user.is_authenticated and shop.user_id == user.pk
@@ -302,9 +340,10 @@ class ShopViewSet(viewsets.ModelViewSet):
                 subscription_expiry__isnull=False,
                 subscription_expiry__gte=today,
             )
+            .order_by('?')
         )
 
-        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
+        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True).order_by('?')
 
         active_data = VendorProfileSerializer(
             active_shops, many=True, context={'request': request}
@@ -328,6 +367,42 @@ class ShopViewSet(viewsets.ModelViewSet):
         if not user.is_authenticated or user.role not in ['VENDOR', 'ADMIN']:
             raise PermissionDenied('Only vendor accounts can create a shop')
         serializer.save(user=user)
+
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='explore', url_name='explore')
+    def explore(self, request):
+        """
+        GET /api/shops/explore/
+        Lightweight list of active shops for the "Shops to Explore" row.
+        Returns up to 20 randomly ordered visible shops with minimal fields.
+        Supports optional ?limit=N (max 40) to override the default 20.
+        """
+        try:
+            limit = min(int(request.query_params.get('limit', 20)), 40)
+        except (ValueError, TypeError):
+            limit = 20
+
+        shops = (
+            VendorProfile.objects
+            .filter(_public_shop_q())
+            .select_related('user')
+            .only('id', 'shop_name', 'profile_image', 'handle', 'user_id')
+            .order_by('?')[:limit]
+        )
+        data = [
+            {
+                'id': s.id,
+                'shop_name': s.shop_name,
+                'handle': s.handle,
+                'username': s.user.username,
+                'profile_image': (
+                    request.build_absolute_uri(s.profile_image.url)
+                    if s.profile_image else None
+                ),
+            }
+            for s in shops
+        ]
+        return Response(data)
 
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
             url_path='by-shop', url_name='by-shop')
@@ -366,7 +441,6 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-@method_decorator(cache_page(60 * 5), name='list')
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
@@ -397,7 +471,7 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                 ),
             )
             .filter(product_count__gte=1)
-            .order_by('name_en')
+            .order_by('?')
         )
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -597,13 +671,19 @@ class ProductViewSet(viewsets.ModelViewSet):
             | Q(vendor__vendor_profile__is_approved=False,
                 vendor__vendor_profile__created_at__gte=grace_cutoff)
         )
-        products = (
+        top_ids = list(
             Product.objects
             .filter(is_active=True)
             .filter(visible_q)
+            .order_by('-view_count')
+            .values_list('id', flat=True)[:50]
+        )
+        products = (
+            Product.objects
+            .filter(id__in=top_ids)
             .select_related('vendor', 'vendor__vendor_profile', 'category')
             .prefetch_related('images')
-            .order_by('-view_count')[:10]
+            .order_by('?')[:10]
         )
         serializer = self.get_serializer(products, many=True)
         return Response(serializer.data)

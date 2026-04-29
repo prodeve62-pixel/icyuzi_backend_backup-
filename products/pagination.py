@@ -16,9 +16,11 @@ class _TotalPagesMixin:
 
 class FlexiblePageNumberPagination(_TotalPagesMixin, PageNumberPagination):
     """
-    Public product pagination. Allows ?page_size= up to 50; defaults to global
-    PAGE_SIZE (12). Response includes total_pages and next for infinite scroll.
+    Default pagination for the public products listing page (infinite scroll).
+    Returns 12 items per page; the frontend fetches ?page=1, ?page=2, etc.
+    Accepts an optional ?page_size=N override up to 50.
     """
+    page_size = 12
     page_size_query_param = 'page_size'
     max_page_size = 50
 
