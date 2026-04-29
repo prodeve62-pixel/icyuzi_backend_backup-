@@ -612,17 +612,21 @@ class TargetedPremiumBrandSerializer(serializers.ModelSerializer):
     """
     logo_url = serializers.SerializerMethodField(read_only=True)
     cover_image_url = serializers.SerializerMethodField(read_only=True)
+    category_name = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = TargetedPremiumBrand
         fields = ['id', 'name', 'logo', 'logo_url', 'cover_image', 'cover_image_url',
-                  'is_active', 'created_at']
-        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url']
+                  'is_active', 'created_at', 'category_name']
+        read_only_fields = ['id', 'created_at', 'logo_url', 'cover_image_url', 'category_name']
         extra_kwargs = {
             'logo':         {'required': False, 'allow_null': True},
             'cover_image':  {'required': False, 'allow_null': True},
             'is_active':    {'default': True},
         }
+
+    def get_category_name(self, obj):
+        return None
 
     def get_logo_url(self, obj):
         try:
