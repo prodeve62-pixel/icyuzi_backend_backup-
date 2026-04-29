@@ -1,31 +1,41 @@
+from collections import OrderedDict
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
 
 
-class FlexiblePageNumberPagination(PageNumberPagination):
+class _TotalPagesMixin:
+    def get_paginated_response(self, data):
+        return Response(OrderedDict([
+            ('count', self.page.paginator.count),
+            ('total_pages', self.page.paginator.num_pages),
+            ('next', self.get_next_link()),
+            ('previous', self.get_previous_link()),
+            ('results', data),
+        ]))
+
+
+class FlexiblePageNumberPagination(_TotalPagesMixin, PageNumberPagination):
     """
-    Drop-in replacement for the global PageNumberPagination.
-    Allows the frontend to request up to 50 items per page via ?page_size=N.
-    Falls back to the global PAGE_SIZE (12) when the param is absent.
+    Public product pagination. Allows ?page_size= up to 50; defaults to global
+    PAGE_SIZE (12). Response includes total_pages and next for infinite scroll.
     """
     page_size_query_param = 'page_size'
     max_page_size = 50
 
 
-class AdminPagination(PageNumberPagination):
+class AdminPagination(_TotalPagesMixin, PageNumberPagination):
     """
-    Pagination for admin/privileged users.
-    Defaults to 100 items per page without the frontend needing to pass ?page_size=.
-    Still honours an explicit ?page_size= up to 500 for power-user exports.
+    Admin/CatalogManager pagination. Defaults to 100 items; honours ?page_size=
+    up to 500 for bulk exports.
     """
     page_size = 100
     page_size_query_param = 'page_size'
     max_page_size = 500
 
 
-class StandardResultsSetPagination(PageNumberPagination):
+class StandardResultsSetPagination(_TotalPagesMixin, PageNumberPagination):
     """
-    Standard pagination for public list endpoints such as the shop directory.
-    Returns 12 items per page; the frontend can request up to 50 via ?page_size=N.
+    Shop directory pagination. Returns 12 items per page; ?page_size= up to 50.
     """
     page_size = 12
     page_size_query_param = 'page_size'
