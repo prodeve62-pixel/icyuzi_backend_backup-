@@ -83,6 +83,7 @@ class ShopViewSet(viewsets.ModelViewSet):
     search_fields = ['shop_name']
     permission_classes = [AllowAny]
     pagination_class = StandardResultsSetPagination
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_authenticators(self):
         if self.request.method == 'GET':
