@@ -16,5 +16,7 @@ urlpatterns = [
     path('vendors/', ShopViewSet.as_view({'get': 'list'}), name='vendor-list'),
     # /api/vendors/premium-brands/ — frontend-facing alias (router generates /api/shops/premium-brands/)
     path('vendors/premium-brands/', ShopViewSet.as_view({'get': 'premium_brands'}), name='vendor-premium-brands'),
+    # /api/vendors/<username>/ — case-insensitive lookup by User.username (e.g. /@4bsolution → 4bsolution)
+    path('vendors/<str:username>/', ShopViewSet.as_view({'get': 'by_username'}), name='vendor-by-username'),
     path('', include(router.urls)),
 ]
