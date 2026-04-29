@@ -4,8 +4,8 @@ from .models import Product
 
 class ProductFilter(django_filters.FilterSet):
     # ── Category ───────────────────────────────────────────────────────────
-    # ?category=<slug>
-    category = django_filters.CharFilter(field_name='category__slug')
+    # ?category=<slug-or-id>
+    category = django_filters.CharFilter(method='filter_by_category')
 
     # ── Vendor / shop ──────────────────────────────────────────────────────
     # CharFilter (not NumberFilter) so the string "me" doesn't cause a
@@ -15,8 +15,11 @@ class ProductFilter(django_filters.FilterSet):
     handle = django_filters.CharFilter(field_name='vendor__vendor_profile__handle')
 
     # ── Price range ────────────────────────────────────────────────────────
-    min_price = django_filters.NumberFilter(field_name='price', lookup_expr='gte')
-    max_price = django_filters.NumberFilter(field_name='price', lookup_expr='lte')
+    min_price    = django_filters.NumberFilter(field_name='price', lookup_expr='gte')
+    max_price    = django_filters.NumberFilter(field_name='price', lookup_expr='lte')
+    # Standard REST convention aliases (?price__gte=N / ?price__lte=N)
+    price__gte   = django_filters.NumberFilter(field_name='price', lookup_expr='gte')
+    price__lte   = django_filters.NumberFilter(field_name='price', lookup_expr='lte')
 
     # ── Active status ──────────────────────────────────────────────────────
     # Boolean form:  ?is_active=true | false
@@ -27,6 +30,13 @@ class ProductFilter(django_filters.FilterSet):
         choices=[('active', 'Active'), ('inactive', 'Inactive')],
         method='filter_status',
     )
+
+    def filter_by_category(self, queryset, name, value):
+        if not value:
+            return queryset
+        if value.isdigit():
+            return queryset.filter(category_id=int(value))
+        return queryset.filter(category__slug=value)
 
     def filter_by_vendor(self, queryset, name, value):
         if not value:
@@ -53,6 +63,6 @@ class ProductFilter(django_filters.FilterSet):
         fields = [
             'category',
             'shop', 'vendor', 'handle',
-            'min_price', 'max_price',
+            'min_price', 'max_price', 'price__gte', 'price__lte',
             'is_active', 'status',
         ]

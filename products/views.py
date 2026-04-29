@@ -369,6 +369,42 @@ class ShopViewSet(viewsets.ModelViewSet):
         serializer.save(user=user)
 
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='explore', url_name='explore')
+    def explore(self, request):
+        """
+        GET /api/shops/explore/
+        Lightweight list of active shops for the "Shops to Explore" row.
+        Returns up to 20 randomly ordered visible shops with minimal fields.
+        Supports optional ?limit=N (max 40) to override the default 20.
+        """
+        try:
+            limit = min(int(request.query_params.get('limit', 20)), 40)
+        except (ValueError, TypeError):
+            limit = 20
+
+        shops = (
+            VendorProfile.objects
+            .filter(_public_shop_q())
+            .select_related('user')
+            .only('id', 'shop_name', 'profile_image', 'handle', 'user_id')
+            .order_by('?')[:limit]
+        )
+        data = [
+            {
+                'id': s.id,
+                'shop_name': s.shop_name,
+                'handle': s.handle,
+                'username': s.user.username,
+                'profile_image': (
+                    request.build_absolute_uri(s.profile_image.url)
+                    if s.profile_image else None
+                ),
+            }
+            for s in shops
+        ]
+        return Response(data)
+
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
             url_path='by-shop', url_name='by-shop')
     def get_by_shop_paginated(self, request):
         """
