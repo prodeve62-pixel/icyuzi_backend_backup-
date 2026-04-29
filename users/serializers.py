@@ -159,6 +159,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # True when the shop is currently visible (on trial OR active paid plan).
     # Mirrors _public_shop_q() so the frontend can gate UI without a second call.
     is_active_subscription = serializers.SerializerMethodField()
+    # True for both paid subscribers AND vendors on their 24-hour free trial.
+    # Use this to gate Analytics, Studio, Delivery, and other premium dashboard features.
+    has_full_access = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -177,7 +180,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription',
-            'top_products',
+            'top_products', 'has_full_access',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -268,6 +271,29 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return None
 
     def get_is_active_subscription(self, obj):
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            grace_cutoff = timezone.now() - timedelta(hours=24)
+            on_paid = bool(
+                obj.is_approved
+                and obj.subscription_expiry
+                and obj.subscription_expiry >= today
+            )
+            on_trial = (not obj.is_approved) and bool(
+                obj.created_at and obj.created_at >= grace_cutoff
+            )
+            return bool(on_paid or on_trial)
+        except Exception:
+            return False
+
+    def get_has_full_access(self, obj):
+        """
+        True when the vendor can use Analytics, Studio, Delivery, and all premium
+        dashboard features — i.e. they have an active paid subscription OR are
+        currently within their 24-hour free trial window.
+        """
         try:
             from django.utils import timezone
             from datetime import timedelta
