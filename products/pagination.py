@@ -3,10 +3,11 @@ from rest_framework.pagination import PageNumberPagination
 
 class FlexiblePageNumberPagination(PageNumberPagination):
     """
-    Drop-in replacement for the global PageNumberPagination.
-    Allows the frontend to request up to 50 items per page via ?page_size=N.
-    Falls back to the global PAGE_SIZE (12) when the param is absent.
+    Default pagination for the public products listing page (infinite scroll).
+    Returns 12 items per page; the frontend fetches ?page=1, ?page=2, etc.
+    Accepts an optional ?page_size=N override up to 50.
     """
+    page_size = 12
     page_size_query_param = 'page_size'
     max_page_size = 50
 
