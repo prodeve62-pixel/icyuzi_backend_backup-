@@ -235,7 +235,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
-            url_path='handle/(?P<handle>[a-z0-9_-]+)', url_name='by-handle')
+            url_path='handle/(?P<handle>[a-zA-Z0-9_-]+)', url_name='by-handle')
     def by_handle(self, request, handle=None):
         """
         GET /api/shops/handle/<handle>/
@@ -253,7 +253,45 @@ class ShopViewSet(viewsets.ModelViewSet):
                 ),
                 total_views=Coalesce(Sum('user__products__view_count'), 0),
             ),
-            handle=handle
+            handle__iexact=handle
+        )
+        user = request.user
+        is_owner = user and user.is_authenticated and shop.user_id == user.pk
+        is_admin = user and user.is_authenticated and (
+            user.is_superuser or getattr(user, 'role', None) in {'ADMIN', 'CATALOG_MANAGER'}
+        )
+
+        if not (is_owner or is_admin) and not shop.can_shop_be_visible():
+            return Response(
+                {'error': 'This shop is currently unavailable.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
+        shop.refresh_from_db(fields=['view_count'])
+        serializer = self.get_serializer(shop)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            url_path='username/(?P<username>[^/]+)', url_name='by-username')
+    def by_username(self, request, username=None):
+        """
+        GET /api/shops/username/<username>/
+        Case-insensitive lookup by the vendor's User.username.
+        Applies the same visibility rules as by_handle().
+        """
+        shop = get_object_or_404(
+            VendorProfile.objects.select_related(
+                'user', 'province', 'district', 'sector', 'category'
+            ).prefetch_related('subscriptions').annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
+            ),
+            user__username__iexact=username,
         )
         user = request.user
         is_owner = user and user.is_authenticated and shop.user_id == user.pk
