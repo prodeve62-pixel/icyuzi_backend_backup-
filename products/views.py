@@ -304,15 +304,22 @@ class ShopViewSet(viewsets.ModelViewSet):
             )
         )
 
-        coming_soon = TargetedPremiumBrand.objects.all()
+        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
+
+        active_data = VendorProfileSerializer(
+            active_shops, many=True, context={'request': request}
+        ).data
+        coming_soon_data = TargetedPremiumBrandSerializer(
+            coming_soon, many=True, context={'request': request}
+        ).data
+
+        for item in active_data:
+            item['type'] = 'active'
+        for item in coming_soon_data:
+            item['type'] = 'coming_soon'
 
         return Response({
-            'active_vendors': VendorProfileSerializer(
-                active_shops, many=True, context={'request': request}
-            ).data,
-            'coming_soon_brands': TargetedPremiumBrandSerializer(
-                coming_soon, many=True, context={'request': request}
-            ).data,
+            'premium_vendors': list(active_data) + list(coming_soon_data),
         })
 
     def perform_create(self, serializer):
