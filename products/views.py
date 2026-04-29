@@ -150,7 +150,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
 
-        return queryset.order_by('-id')
+        return queryset.order_by('?')
 
     def update(self, request, *args, **kwargs):
         shop = self.get_object()
@@ -340,9 +340,10 @@ class ShopViewSet(viewsets.ModelViewSet):
                 subscription_expiry__isnull=False,
                 subscription_expiry__gte=today,
             )
+            .order_by('?')
         )
 
-        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True)
+        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True).order_by('?')
 
         active_data = VendorProfileSerializer(
             active_shops, many=True, context={'request': request}
@@ -404,7 +405,6 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-@method_decorator(cache_page(60 * 5), name='list')
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
@@ -435,7 +435,7 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                 ),
             )
             .filter(product_count__gte=1)
-            .order_by('name_en')
+            .order_by('?')
         )
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -635,13 +635,19 @@ class ProductViewSet(viewsets.ModelViewSet):
             | Q(vendor__vendor_profile__is_approved=False,
                 vendor__vendor_profile__created_at__gte=grace_cutoff)
         )
-        products = (
+        top_ids = list(
             Product.objects
             .filter(is_active=True)
             .filter(visible_q)
+            .order_by('-view_count')
+            .values_list('id', flat=True)[:50]
+        )
+        products = (
+            Product.objects
+            .filter(id__in=top_ids)
             .select_related('vendor', 'vendor__vendor_profile', 'category')
             .prefetch_related('images')
-            .order_by('-view_count')[:10]
+            .order_by('?')[:10]
         )
         serializer = self.get_serializer(products, many=True)
         return Response(serializer.data)
