@@ -159,6 +159,11 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # True when the shop is currently visible (on trial OR active paid plan).
     # Mirrors _public_shop_q() so the frontend can gate UI without a second call.
     is_active_subscription = serializers.SerializerMethodField()
+    # True for both paid subscribers AND vendors on their 24-hour free trial.
+    # Use this to gate Analytics, Studio, Delivery, and other premium dashboard features.
+    has_full_access = serializers.SerializerMethodField()
+    # Admin-facing billing label: "Premium" | "Trial" | "Expired"
+    billing_status = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -177,7 +182,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription',
-            'top_products',
+            'top_products', 'has_full_access', 'billing_status',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -284,6 +289,64 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return bool(on_paid or on_trial)
         except Exception:
             return False
+
+    def get_has_full_access(self, obj):
+        """
+        True when the vendor can use Analytics, Studio, Delivery, and all premium
+        dashboard features — i.e. they have an active paid subscription OR are
+        currently within their 24-hour free trial window.
+        """
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            grace_cutoff = timezone.now() - timedelta(hours=24)
+            on_paid = bool(
+                obj.is_approved
+                and obj.subscription_expiry
+                and obj.subscription_expiry >= today
+            )
+            on_trial = (not obj.is_approved) and bool(
+                obj.created_at and obj.created_at >= grace_cutoff
+            )
+            return bool(on_paid or on_trial)
+        except Exception:
+            return False
+
+    def get_billing_status(self, obj):
+        """
+        Admin-facing billing label — three strict values the dashboard renders:
+          "Premium" — active paid subscription (BASIC / STANDARD / PREMIUM package)
+          "Trial"   — admin-granted FREE_TRIAL sub OR automatic 24-hour trial window
+          "Expired" — no active subscription and outside the trial window
+        """
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            grace_cutoff = timezone.now() - timedelta(hours=24)
+
+            # Automatic 24-hour trial (no subscription row, never approved)
+            on_auto_trial = (
+                not obj.is_approved
+                and obj.created_at
+                and obj.created_at >= grace_cutoff
+            )
+            if on_auto_trial:
+                return 'Trial'
+
+            if obj.is_approved and obj.subscription_expiry and obj.subscription_expiry >= today:
+                # Check whether the active sub is a FREE_TRIAL grant
+                latest_active = obj.subscriptions.filter(
+                    status='APPROVED', is_active=True
+                ).order_by('-created_at').first()
+                if latest_active and latest_active.package == 'FREE_TRIAL':
+                    return 'Trial'
+                return 'Premium'
+
+            return 'Expired'
+        except Exception:
+            return 'Expired'
 
     def validate_handle(self, value):
         import re
