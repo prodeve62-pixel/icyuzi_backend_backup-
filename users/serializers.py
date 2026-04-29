@@ -184,6 +184,31 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'subscription_expiry', 'view_count', 'created_at', 'trial_expiry',
         ]
 
+    def update(self, instance, validated_data):
+        # profile_image and cover_image are SerializerMethodFields (read-only URL
+        # getters), so they are stripped from validated_data before reaching here.
+        # Read the raw uploaded files directly from the request instead.
+        request = self.context.get('request')
+        if request:
+            profile_img = request.FILES.get('profile_image')
+            cover_img = request.FILES.get('cover_image')
+        else:
+            profile_img = cover_img = None
+
+        instance = super().update(instance, validated_data)
+
+        update_fields = []
+        if profile_img:
+            instance.profile_image = profile_img
+            update_fields.append('profile_image')
+        if cover_img:
+            instance.cover_image = cover_img
+            update_fields.append('cover_image')
+        if update_fields:
+            instance.save(update_fields=update_fields)
+
+        return instance
+
     def get_top_products(self, obj):
         try:
             from products.models import Product

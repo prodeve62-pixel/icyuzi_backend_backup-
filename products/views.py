@@ -83,6 +83,7 @@ class ShopViewSet(viewsets.ModelViewSet):
     search_fields = ['shop_name']
     permission_classes = [AllowAny]
     pagination_class = StandardResultsSetPagination
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_authenticators(self):
         if self.request.method == 'GET':
@@ -750,7 +751,41 @@ class ReviewListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         product_id = self.kwargs['product_id']
-        return Review.objects.filter(product_id=product_id).select_related('user')
+        return Review.objects.filter(product_id=product_id).select_related('user').order_by('-created_at')
+
+    def list(self, request, *args, **kwargs):
+        from django.db.models import Avg, Count
+        qs = self.get_queryset()
+
+        # Aggregate in one query: average + per-star counts
+        agg = qs.aggregate(
+            average=Avg('rating'),
+            total=Count('id'),
+            star5=Count('id', filter=Q(rating=5)),
+            star4=Count('id', filter=Q(rating=4)),
+            star3=Count('id', filter=Q(rating=3)),
+            star2=Count('id', filter=Q(rating=2)),
+            star1=Count('id', filter=Q(rating=1)),
+        )
+        total = agg['total'] or 0
+
+        def pct(n):
+            return round(n / total * 100) if total else 0
+
+        summary = {
+            'average_rating': round(agg['average'], 1) if agg['average'] else 0,
+            'total_reviews': total,
+            'distribution': {
+                5: {'count': agg['star5'], 'percentage': pct(agg['star5'])},
+                4: {'count': agg['star4'], 'percentage': pct(agg['star4'])},
+                3: {'count': agg['star3'], 'percentage': pct(agg['star3'])},
+                2: {'count': agg['star2'], 'percentage': pct(agg['star2'])},
+                1: {'count': agg['star1'], 'percentage': pct(agg['star1'])},
+            },
+        }
+
+        serializer = self.get_serializer(qs, many=True)
+        return Response({'summary': summary, 'reviews': serializer.data})
 
     def perform_create(self, serializer):
         product = get_object_or_404(Product, pk=self.kwargs['product_id'], is_active=True)

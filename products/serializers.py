@@ -327,22 +327,14 @@ class ProductCommentSerializer(serializers.ModelSerializer):
 
 
 class ReviewSerializer(serializers.ModelSerializer):
-    username = serializers.CharField(source='user.username', read_only=True)
-    average_rating = serializers.SerializerMethodField()
+    reviewer_name = serializers.CharField(source='user.username', read_only=True)
 
     class Meta:
         model = Review
-        fields = ['id', 'user', 'username', 'rating', 'comment', 'created_at', 'average_rating']
-        read_only_fields = ['id', 'user', 'created_at', 'average_rating']
-
-    def get_average_rating(self, obj):
-        # Expose avg for the whole product on each review row for convenience
-        from django.db.models import Avg
-        result = obj.product.reviews.aggregate(avg=Avg('rating'))
-        avg = result.get('avg')
-        return round(avg, 1) if avg is not None else None
+        fields = ['id', 'user', 'reviewer_name', 'rating', 'comment', 'created_at']
+        read_only_fields = ['id', 'user', 'created_at']
 
     def validate_rating(self, value):
-        if value < 1 or value > 5:
+        if not 1 <= value <= 5:
             raise serializers.ValidationError('Rating must be between 1 and 5.')
         return value
