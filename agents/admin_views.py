@@ -13,6 +13,7 @@ from rest_framework.response import Response
 
 from users.models import VendorProfile, VendorSubscription
 from users.permissions import IsAdminRole, IsFinanceOrAdmin
+from config.image_utils import safe_image_url
 from .models import AgentTerritory, AgentCommission
 
 User = get_user_model()
@@ -566,23 +567,41 @@ def admin_vendor_list(request):
     GET /api/admin/vendors/
 
     Returns vendors with optional ?status= filter:
-      - inactive : no active subscription (no_subscription | expired | grace_period)
-      - active   : has a live approved subscription
+      - inactive : no active subscription
+      - active   : has a live approved subscription or trial
       - (omitted): all vendors
 
-    Used by the frontend to populate the trial-grant dropdown.
+    Used by the frontend to populate the trial-grant dropdown and admin table.
     """
-    from django.utils import timezone as tz
+    from datetime import timedelta
 
-    today = tz.now().date()
+    today = timezone.now().date()
+    grace_cutoff = timezone.now() - timedelta(hours=24)
     status_filter = request.query_params.get('status', '').lower()
 
-    qs = VendorProfile.objects.select_related('user').order_by('shop_name')
+    qs = VendorProfile.objects.select_related('user').prefetch_related('subscriptions').order_by('shop_name')
+
+    def billing_status(vendor):
+        on_auto_trial = (
+            not vendor.is_approved
+            and vendor.created_at
+            and vendor.created_at >= grace_cutoff
+        )
+        if on_auto_trial:
+            return 'Trial'
+        if vendor.is_approved and vendor.subscription_expiry and vendor.subscription_expiry >= today:
+            latest_active = vendor.subscriptions.filter(
+                status='APPROVED', is_active=True
+            ).order_by('-created_at').first()
+            if latest_active and latest_active.package == 'FREE_TRIAL':
+                return 'Trial'
+            return 'Premium'
+        return 'Expired'
 
     rows = []
     for vendor in qs:
-        sub_status = vendor.get_subscription_status()
-        is_active = sub_status == 'active'
+        b_status = billing_status(vendor)
+        is_active = b_status in ('Premium', 'Trial')
 
         if status_filter == 'active' and not is_active:
             continue
@@ -594,9 +613,12 @@ def admin_vendor_list(request):
             'shop_name': vendor.shop_name,
             'email': vendor.user.email,
             'phone_number': vendor.phone_number,
-            'subscription_status': sub_status,
-            'subscription_expiry': vendor.subscription_expiry,
             'is_approved': vendor.is_approved,
+            'approval_status': 'Approved' if vendor.is_approved else 'Pending',
+            'billing_status': b_status,
+            'subscription_expiry': vendor.subscription_expiry,
+            'logo_url': safe_image_url(vendor.profile_image, request, created_at=vendor.created_at),
+            'cover_image_url': safe_image_url(vendor.cover_image, request, created_at=vendor.created_at),
         })
 
     return Response({'vendors': rows, 'count': len(rows)})
