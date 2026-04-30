@@ -16,6 +16,10 @@ urlpatterns = [
     path('vendors/', ShopViewSet.as_view({'get': 'list'}), name='vendor-list'),
     # /api/vendors/premium-brands/ — frontend-facing alias (router generates /api/shops/premium-brands/)
     path('vendors/premium-brands/', ShopViewSet.as_view({'get': 'premium_brands'}), name='vendor-premium-brands'),
+    # /api/vendors/<pk>/track-whatsapp-click/ — hyphen form (DRF convention)
+    path('vendors/<int:pk>/track-whatsapp-click/', ShopViewSet.as_view({'post': 'track_whatsapp_click'}), name='vendor-track-whatsapp'),
+    # /api/vendors/<pk>/track_whatsapp_click/ — underscore form (matches frontend call)
+    path('vendors/<int:pk>/track_whatsapp_click/', ShopViewSet.as_view({'post': 'track_whatsapp_click'}), name='vendor-track-whatsapp-us'),
     # /api/vendors/<username>/ — case-insensitive lookup by User.username (e.g. /@4bsolution → 4bsolution)
     path('vendors/<str:username>/', ShopViewSet.as_view({'get': 'by_username'}), name='vendor-by-username'),
     path('', include(router.urls)),
