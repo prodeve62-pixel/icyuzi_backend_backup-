@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from django.contrib.auth import get_user_model
+from django.core import signing
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
 
@@ -45,6 +46,15 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         if not user.check_password(password):
             raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
+
+        # When 2FA is active, don't issue tokens yet — return a short-lived
+        # signed token the client must exchange after passing the TOTP check.
+        if user.is_2fa_enabled:
+            temp_token = signing.dumps(
+                {'user_id': user.id},
+                salt='2fa-login',
+            )
+            return {'requires_2fa': True, 'temp_token': temp_token}
 
         refresh = self.get_token(user)
         return {

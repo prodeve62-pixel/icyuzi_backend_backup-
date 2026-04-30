@@ -28,6 +28,18 @@ class EmailTokenObtainPairView(TokenObtainPairView):
     serializer_class = EmailTokenObtainPairSerializer
     permission_classes = [AllowAny]
 
+    def post(self, request, *args, **kwargs):
+        from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except TokenError as e:
+            raise InvalidToken(e.args[0])
+        data = serializer.validated_data
+        if data.get('requires_2fa'):
+            return Response(data, status=status.HTTP_202_ACCEPTED)
+        return Response(data, status=status.HTTP_200_OK)
+
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
@@ -1432,3 +1444,165 @@ class TargetedBrandAdminViewSet(viewsets.ModelViewSet):
     serializer_class = TargetedPremiumBrandSerializer
     permission_classes = [IsAuthenticated, IsAdminRole]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+
+# ── Two-Factor Authentication (TOTP) ─────────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def twofa_generate(request):
+    """
+    POST /api/auth/2fa/generate/
+
+    Generates a fresh TOTP secret, persists it on the user (without enabling
+    2FA yet), and returns the provisioning URI so the frontend can render a
+    QR code for authenticator apps (Google Authenticator, Authy, etc.).
+    """
+    import pyotp
+    secret = pyotp.random_base32()
+    user = request.user
+    user.totp_secret = secret
+    user.save(update_fields=['totp_secret'])
+
+    uri = pyotp.TOTP(secret).provisioning_uri(
+        name=user.email or user.username,
+        issuer_name='Icyuzi',
+    )
+    return Response({'provisioning_uri': uri, 'secret': secret})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def twofa_verify_setup(request):
+    """
+    POST /api/auth/2fa/verify-setup/
+
+    Accepts {"code": "123456"}.  Verifies the code against the stored secret
+    and, on success, flips is_2fa_enabled=True so future logins require TOTP.
+    """
+    import pyotp
+    user = request.user
+    code = (request.data.get('code') or '').strip()
+
+    if not user.totp_secret:
+        return Response(
+            {'detail': 'No TOTP secret found. Call /generate/ first.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not code:
+        return Response(
+            {'detail': 'code is required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    totp = pyotp.TOTP(user.totp_secret)
+    # valid_window=1 accepts the previous and next 30-second window to tolerate
+    # minor clock drift between the server and the user's authenticator app.
+    if not totp.verify(code, valid_window=1):
+        return Response(
+            {'detail': 'Invalid code. Please try again.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    user.is_2fa_enabled = True
+    user.save(update_fields=['is_2fa_enabled'])
+    return Response({'detail': '2FA has been enabled on your account.'})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@authentication_classes([])
+def twofa_disable(request):
+    """
+    POST /api/auth/2fa/disable/
+
+    Authenticated endpoint — requires a valid TOTP code to prevent someone
+    with a stolen session token from silently disabling 2FA.
+    Accepts {"code": "123456"}.
+    """
+    import pyotp
+    from rest_framework_simplejwt.authentication import JWTAuthentication
+    # Manually authenticate — the view has no auth class so an expired/missing
+    # token doesn't produce a 401 before we even read the body.
+    jwt_auth = JWTAuthentication()
+    try:
+        result = jwt_auth.authenticate(request)
+    except Exception:
+        result = None
+    if result is None:
+        return Response({'detail': 'Authentication required.'}, status=status.HTTP_401_UNAUTHORIZED)
+    user, _ = result
+
+    code = (request.data.get('code') or '').strip()
+    if not user.is_2fa_enabled:
+        return Response({'detail': '2FA is not enabled on this account.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not code:
+        return Response({'detail': 'code is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    totp = pyotp.TOTP(user.totp_secret)
+    if not totp.verify(code, valid_window=1):
+        return Response({'detail': 'Invalid code.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    user.is_2fa_enabled = False
+    user.totp_secret = None
+    user.save(update_fields=['is_2fa_enabled', 'totp_secret'])
+    return Response({'detail': '2FA has been disabled.'})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@authentication_classes([])
+def twofa_login(request):
+    """
+    POST /api/auth/2fa/login/
+
+    Second step of a 2FA-gated login.
+    Accepts {"temp_token": "<signed token from login response>", "code": "123456"}.
+    Verifies the TOTP code and, on success, issues the JWT access + refresh tokens.
+    The temp_token is valid for 5 minutes.
+    """
+    import pyotp
+    from django.core import signing
+    from django.core.signing import BadSignature, SignatureExpired
+
+    temp_token = (request.data.get('temp_token') or '').strip()
+    code = (request.data.get('code') or '').strip()
+
+    if not temp_token or not code:
+        return Response(
+            {'detail': 'temp_token and code are required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        payload = signing.loads(temp_token, salt='2fa-login', max_age=300)
+    except SignatureExpired:
+        return Response(
+            {'detail': 'Session expired. Please log in again.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    except BadSignature:
+        return Response(
+            {'detail': 'Invalid token.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    user = User.objects.filter(pk=payload.get('user_id')).first()
+    if not user or not user.is_active:
+        return Response({'detail': 'User not found.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    if not user.totp_secret:
+        return Response({'detail': 'TOTP not configured for this account.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    totp = pyotp.TOTP(user.totp_secret)
+    if not totp.verify(code, valid_window=1):
+        return Response(
+            {'detail': 'Invalid authentication code.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    refresh = RefreshToken.for_user(user)
+    return Response({
+        'refresh': str(refresh),
+        'access': str(refresh.access_token),
+    })
