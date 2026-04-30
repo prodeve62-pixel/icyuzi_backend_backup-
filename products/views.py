@@ -88,10 +88,14 @@ class ShopViewSet(viewsets.ModelViewSet):
     def get_authenticators(self):
         if self.request.method == 'GET':
             return []
+        if getattr(self, 'action', None) == 'track_whatsapp_click':
+            return []
         return super().get_authenticators()
 
     def get_permissions(self):
         if self.request.method == 'GET':
+            return [AllowAny()]
+        if getattr(self, 'action', None) == 'track_whatsapp_click':
             return [AllowAny()]
         return [IsAuthenticated()]
 
