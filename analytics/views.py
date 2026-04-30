@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 
 from users.permissions import IsAdminRole
 from users.models import VendorProfile
-from orders.models import Order
+from orders.models import Order, OrderItem
 from delivery.models import DeliveryDriver
 from .models import AppDownloadRecord, SiteVisit
 
@@ -101,65 +101,96 @@ class AnalyticsDashboardView(APIView):
 
         # ── Date-range filters ──────────────────────────────────────────────
         visit_qs = SiteVisit.objects.all()
-        order_qs = Order.objects.all()
         download_qs = AppDownloadRecord.objects.all()
 
         if start_dt:
             visit_qs = visit_qs.filter(timestamp__gte=start_dt)
-            order_qs = order_qs.filter(created_at__gte=start_dt)
             download_qs = download_qs.filter(timestamp__gte=start_dt)
         if end_dt:
             visit_qs = visit_qs.filter(timestamp__lte=end_dt)
-            order_qs = order_qs.filter(created_at__lte=end_dt)
             download_qs = download_qs.filter(timestamp__lte=end_dt)
 
-        # ── Aggregates ──────────────────────────────────────────────────────
-        total_visits = visit_qs.count()
-        total_downloads = download_qs.count()
-        total_system_orders = order_qs.filter(
-            order_source__in=['WEBSITE', 'MANUAL']
-        ).count()
-        total_whatsapp_orders = order_qs.filter(order_source='WHATSAPP').count()
+        # ── Order counts via OrderItem (same path as vendor breakdown) ───────
+        # Using OrderItem → Order instead of querying Order directly keeps
+        # the timezone handling identical to the per-vendor annotation queries,
+        # which prevents the summary totals from diverging from the row sums.
+        oi_date_q = Q()
+        if start_dt:
+            oi_date_q &= Q(order__created_at__gte=start_dt)
+        if end_dt:
+            oi_date_q &= Q(order__created_at__lte=end_dt)
+
+        def _distinct_orders(extra_q):
+            return (
+                OrderItem.objects
+                .filter(oi_date_q & extra_q)
+                .values('order_id')
+                .distinct()
+                .count()
+            )
+
+        total_orders = _distinct_orders(Q(order__order_source__in=['WEBSITE', 'MANUAL']))
+        total_whatsapp_orders = _distinct_orders(Q(order__order_source='WHATSAPP'))
         total_whatsapp_button_clicks = (
             VendorProfile.objects.aggregate(total=Sum('whatsapp_order_count'))['total'] or 0
         )
+        total_visits = visit_qs.count()
+        total_downloads = download_qs.count()
 
         # ── Vendor performance ──────────────────────────────────────────────
-        # Annotate each VendorProfile with system and whatsapp order counts
-        # in the selected date range.  Uses conditional aggregation so both
-        # counts come from a single query.
-        vendor_qs = VendorProfile.objects.select_related('user').annotate(
-            system_orders=Count(
-                'user__products__orderitem__order',
-                filter=Q(
-                    user__products__orderitem__order__order_source__in=['WEBSITE', 'MANUAL'],
-                    **({'user__products__orderitem__order__created_at__gte': start_dt} if start_dt else {}),
-                    **({'user__products__orderitem__order__created_at__lte': end_dt} if end_dt else {}),
-                ),
-                distinct=True,
-            ),
-            whatsapp_orders=Count(
-                'user__products__orderitem__order',
-                filter=Q(
-                    user__products__orderitem__order__order_source='WHATSAPP',
-                    **({'user__products__orderitem__order__created_at__gte': start_dt} if start_dt else {}),
-                    **({'user__products__orderitem__order__created_at__lte': end_dt} if end_dt else {}),
-                ),
-                distinct=True,
-            ),
-        ).values('id', 'shop_name', 'system_orders', 'whatsapp_orders', 'whatsapp_order_count')
+        # Single query: annotate each VendorProfile with system/whatsapp order
+        # counts for the date range using the same OrderItem join path.
+        date_filter = {}
+        if start_dt:
+            date_filter['user__products__orderitem__order__created_at__gte'] = start_dt
+        if end_dt:
+            date_filter['user__products__orderitem__order__created_at__lte'] = end_dt
 
-        vendor_performance = [
-            {
+        vendor_qs = (
+            VendorProfile.objects
+            .select_related('user')
+            .annotate(
+                system_orders=Count(
+                    'user__products__orderitem__order',
+                    filter=Q(
+                        user__products__orderitem__order__order_source__in=['WEBSITE', 'MANUAL'],
+                        **date_filter,
+                    ),
+                    distinct=True,
+                ),
+                whatsapp_orders=Count(
+                    'user__products__orderitem__order',
+                    filter=Q(
+                        user__products__orderitem__order__order_source='WHATSAPP',
+                        **date_filter,
+                    ),
+                    distinct=True,
+                ),
+            )
+            .values(
+                'id', 'shop_name', 'whatsapp_order_count',
+                'user__first_name', 'user__last_name', 'user__username', 'user__email',
+                'system_orders', 'whatsapp_orders',
+            )
+        )
+
+        vendor_performance = []
+        for v in vendor_qs:
+            first = (v['user__first_name'] or '').strip()
+            last = (v['user__last_name'] or '').strip()
+            vendor_name = f'{first} {last}'.strip() or v['user__username'] or ''
+            sys_orders = v['system_orders'] or 0
+            wa_orders = v['whatsapp_orders'] or 0
+            vendor_performance.append({
                 'vendor_id': v['id'],
                 'shop_name': v['shop_name'],
-                'system_orders': v['system_orders'],
-                'whatsapp_orders': v['whatsapp_orders'],
-                'total_orders': v['system_orders'] + v['whatsapp_orders'],
+                'vendor_name': vendor_name,
+                'vendor_email': v['user__email'] or '',
+                'system_orders': sys_orders,
+                'whatsapp_orders': wa_orders,
                 'whatsapp_button_clicks': v['whatsapp_order_count'] or 0,
-            }
-            for v in vendor_qs
-        ]
+                'total_orders': sys_orders + wa_orders,
+            })
         vendor_performance.sort(key=lambda v: v['total_orders'], reverse=True)
 
         # ── Recent download records (not date-filtered) ─────────────────────
@@ -177,7 +208,8 @@ class AnalyticsDashboardView(APIView):
         return Response({
             'total_visits': total_visits,
             'total_downloads': total_downloads,
-            'total_system_orders': total_system_orders,
+            'total_orders': total_orders,
+            'total_system_orders': total_orders,          # backward-compat alias
             'total_whatsapp_orders': total_whatsapp_orders,
             'total_whatsapp_button_clicks': total_whatsapp_button_clicks,
             'total_drivers': DeliveryDriver.objects.filter(is_active=True).count(),
