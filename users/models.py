@@ -60,6 +60,7 @@ class VendorProfile(models.Model):
     payment_phone = models.CharField(max_length=15)  # MoMo payment number
     payment_name = models.CharField(max_length=100, blank=True, null=True)  # Name on MoMo account
     whatsapp_number = models.CharField(max_length=15, blank=True, null=True)  # WhatsApp number for chat
+    whatsapp_clicks = models.IntegerField(default=0)  # Total WhatsApp lead taps from product/order pages
     address = models.TextField()
     tin_number = models.CharField(max_length=20, blank=True, null=True)
     tin_file = models.FileField(upload_to='vendors/tin/', blank=True, null=True)

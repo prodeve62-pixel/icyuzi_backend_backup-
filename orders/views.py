@@ -412,3 +412,24 @@ class OrderViewSet(viewsets.ModelViewSet):
         except Exception as e:
             print(f"Error retrieving messages: {e}")
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=['post'], permission_classes=[permissions.AllowAny],
+            url_path='track-whatsapp')
+    def track_whatsapp(self, request, pk=None):
+        """POST /api/orders/<pk>/track-whatsapp/ — record a WhatsApp notification tap."""
+        from django.db.models import F
+        from users.models import VendorProfile
+
+        order = self.get_object()
+
+        if not order.whatsapp_notified:
+            order.whatsapp_notified = True
+            order.save(update_fields=['whatsapp_notified'])
+
+        # Increment whatsapp_clicks on the vendor whose product(s) are in the order
+        vendor_ids = order.items.values_list('product__vendor_id', flat=True).distinct()
+        VendorProfile.objects.filter(user_id__in=vendor_ids).update(
+            whatsapp_clicks=F('whatsapp_clicks') + 1
+        )
+
+        return Response({'status': 'success'})
