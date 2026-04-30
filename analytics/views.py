@@ -1,6 +1,6 @@
 from datetime import datetime, time
 
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.parsers import JSONParser
@@ -120,6 +120,9 @@ class AnalyticsDashboardView(APIView):
             order_source__in=['WEBSITE', 'MANUAL']
         ).count()
         total_whatsapp_orders = order_qs.filter(order_source='WHATSAPP').count()
+        total_whatsapp_button_clicks = (
+            VendorProfile.objects.aggregate(total=Sum('whatsapp_order_count'))['total'] or 0
+        )
 
         # ── Vendor performance ──────────────────────────────────────────────
         # Annotate each VendorProfile with system and whatsapp order counts
@@ -144,7 +147,7 @@ class AnalyticsDashboardView(APIView):
                 ),
                 distinct=True,
             ),
-        ).values('id', 'shop_name', 'system_orders', 'whatsapp_orders')
+        ).values('id', 'shop_name', 'system_orders', 'whatsapp_orders', 'whatsapp_order_count')
 
         vendor_performance = [
             {
@@ -153,6 +156,7 @@ class AnalyticsDashboardView(APIView):
                 'system_orders': v['system_orders'],
                 'whatsapp_orders': v['whatsapp_orders'],
                 'total_orders': v['system_orders'] + v['whatsapp_orders'],
+                'whatsapp_button_clicks': v['whatsapp_order_count'] or 0,
             }
             for v in vendor_qs
         ]
@@ -175,6 +179,7 @@ class AnalyticsDashboardView(APIView):
             'total_downloads': total_downloads,
             'total_system_orders': total_system_orders,
             'total_whatsapp_orders': total_whatsapp_orders,
+            'total_whatsapp_button_clicks': total_whatsapp_button_clicks,
             'total_drivers': DeliveryDriver.objects.filter(is_active=True).count(),
             'active_drivers': DeliveryDriver.objects.filter(is_online=True, is_active=True).count(),
             'vendor_performance': vendor_performance,
