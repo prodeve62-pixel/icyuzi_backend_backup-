@@ -448,8 +448,13 @@ class ShopViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[AllowAny],
             authentication_classes=[], url_path='track-whatsapp-click')
     def track_whatsapp_click(self, request, pk=None):
-        """POST /api/shops/<pk>/track-whatsapp-click/ — atomic vendor WhatsApp click counter."""
-        VendorProfile.objects.filter(pk=pk).update(
+        """POST /api/shops/<pk>/track-whatsapp-click/ — atomic vendor WhatsApp click counter.
+
+        pk is treated as User.id (vendor.id from ProductSerializer) so the
+        frontend can call this directly from the product page without needing
+        a separate VendorProfile pk lookup.
+        """
+        VendorProfile.objects.filter(user_id=pk).update(
             whatsapp_order_count=F('whatsapp_order_count') + 1
         )
         return Response({'status': 'success', 'message': '+1 WhatsApp order counted'})
