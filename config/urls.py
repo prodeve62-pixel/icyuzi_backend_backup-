@@ -30,6 +30,7 @@ _admin_router.register(r'targeted-brands', TargetedBrandAdminViewSet, basename='
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/users/', include('users.urls')),
+    path('api/auth/', include('users.auth_urls')),
     # Alias so /api/vendors/my_shop/ resolves for frontend compatibility
     path('api/vendors/my_shop/', my_shop, name='vendors_my_shop'),
     # Icyuzi Market Vendor Partner Agreement acceptance

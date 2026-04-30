@@ -27,6 +27,8 @@ class User(AbstractUser):
         help_text='MTN MoMo or Airtel Money number for commission payouts',
     )
     is_verified = models.BooleanField(default=False)
+    totp_secret = models.CharField(max_length=32, blank=True, null=True)
+    is_2fa_enabled = models.BooleanField(default=False)
 
     # Field Agent digital contract fields
     national_id = models.CharField(max_length=20, blank=True, null=True)
