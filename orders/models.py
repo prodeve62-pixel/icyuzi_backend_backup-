@@ -61,6 +61,8 @@ class Order(models.Model):
         related_name='assigned_orders',
     )
 
+    whatsapp_notified = models.BooleanField(default=False)
+
     def __str__(self):
         if self.customer:
             return f"Order {self.id} by {self.customer.username}"
