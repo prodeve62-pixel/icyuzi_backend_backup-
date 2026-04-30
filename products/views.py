@@ -441,6 +441,15 @@ class ShopViewSet(viewsets.ModelViewSet):
         serializer = ProductSerializer(products, many=True, context={'request': request})
         return Response(serializer.data)
 
+    @action(detail=True, methods=['post'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='track-whatsapp-click')
+    def track_whatsapp_click(self, request, pk=None):
+        """POST /api/shops/<pk>/track-whatsapp-click/ — atomic vendor WhatsApp click counter."""
+        VendorProfile.objects.filter(pk=pk).update(
+            whatsapp_order_count=F('whatsapp_order_count') + 1
+        )
+        return Response({'status': 'success', 'message': '+1 WhatsApp order counted'})
+
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
