@@ -247,6 +247,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         Same visibility rules as retrieve(): owners/admins bypass the check,
         everyone else gets 404 if the subscription is expired.
         """
+        handle = (handle or '').lstrip('@')
         shop = get_object_or_404(
             VendorProfile.objects.select_related(
                 'user', 'province', 'district', 'sector', 'category'
@@ -285,6 +286,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         Case-insensitive lookup by the vendor's User.username.
         Applies the same visibility rules as by_handle().
         """
+        username = (username or '').lstrip('@')
         shop = get_object_or_404(
             VendorProfile.objects.select_related(
                 'user', 'province', 'district', 'sector', 'category'
