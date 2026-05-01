@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Your Performance Report — Icyuzi</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f9;padding:40px 0;">
+  <tr><td align="center">
+    <table width="620" cellpadding="0" cellspacing="0" style="max-width:620px;width:100%;">
+
+      <!-- ── Header ─────────────────────────────────────────────────────── -->
+      <tr><td style="background:linear-gradient(135deg,#1a56db 0%,#1e40af 100%);border-radius:10px 10px 0 0;padding:32px 40px 28px;">
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td>
+              <span style="color:#fff;font-size:26px;font-weight:700;letter-spacing:.5px;">Icyuzi</span>
+              <span style="color:#93c5fd;font-size:13px;display:block;margin-top:2px;">Market Platform</span>
+            </td>
+            <td align="right">
+              <span style="background:rgba(255,255,255,.15);color:#fff;font-size:11px;font-weight:600;padding:5px 12px;border-radius:20px;letter-spacing:.5px;text-transform:uppercase;">
+                Performance Report
+              </span>
+            </td>
+          </tr>
+        </table>
+      </td></tr>
+
+      <!-- ── Greeting ───────────────────────────────────────────────────── -->
+      <tr><td style="background:#fff;padding:36px 40px 0;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <h1 style="margin:0 0 6px;font-size:22px;color:#111827;font-weight:700;">
+          Hello, {{ vendor.shop_name }} 👋
+        </h1>
+        {% if date_label %}
+        <p style="margin:0 0 28px;font-size:14px;color:#6b7280;">
+          Performance summary for <strong style="color:#374151;">{{ date_label }}</strong>
+        </p>
+        {% else %}
+        <p style="margin:0 0 28px;font-size:14px;color:#6b7280;">Here is your latest performance summary.</p>
+        {% endif %}
+      </td></tr>
+
+      <!-- ── Stats cards ────────────────────────────────────────────────── -->
+      <tr><td style="background:#fff;padding:0 40px 32px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+
+            <!-- Card: Total Views -->
+            <td width="25%" style="padding:0 6px 0 0;">
+              <table width="100%" cellpadding="0" cellspacing="0"
+                     style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;text-align:center;">
+                <tr><td style="padding:18px 10px 14px;">
+                  <div style="font-size:28px;font-weight:700;color:#1a56db;line-height:1;">{{ total_views }}</div>
+                  <div style="font-size:11px;color:#3b82f6;margin-top:6px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;">
+                    Product Views
+                  </div>
+                </td></tr>
+              </table>
+            </td>
+
+            <!-- Card: System Orders -->
+            <td width="25%" style="padding:0 6px;">
+              <table width="100%" cellpadding="0" cellspacing="0"
+                     style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;text-align:center;">
+                <tr><td style="padding:18px 10px 14px;">
+                  <div style="font-size:28px;font-weight:700;color:#16a34a;line-height:1;">{{ system_orders }}</div>
+                  <div style="font-size:11px;color:#22c55e;margin-top:6px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;">
+                    System Orders
+                  </div>
+                </td></tr>
+              </table>
+            </td>
+
+            <!-- Card: WhatsApp Orders -->
+            <td width="25%" style="padding:0 6px;">
+              <table width="100%" cellpadding="0" cellspacing="0"
+                     style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;text-align:center;">
+                <tr><td style="padding:18px 10px 14px;">
+                  <div style="font-size:28px;font-weight:700;color:#16a34a;line-height:1;">{{ whatsapp_orders }}</div>
+                  <div style="font-size:11px;color:#22c55e;margin-top:6px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;">
+                    WhatsApp Orders
+                  </div>
+                </td></tr>
+              </table>
+            </td>
+
+            <!-- Card: WA Clicks -->
+            <td width="25%" style="padding:0 0 0 6px;">
+              <table width="100%" cellpadding="0" cellspacing="0"
+                     style="background:#fefce8;border:1px solid #fde68a;border-radius:8px;text-align:center;">
+                <tr><td style="padding:18px 10px 14px;">
+                  <div style="font-size:28px;font-weight:700;color:#d97706;line-height:1;">{{ whatsapp_button_clicks }}</div>
+                  <div style="font-size:11px;color:#f59e0b;margin-top:6px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;">
+                    WA Button Taps
+                  </div>
+                </td></tr>
+              </table>
+            </td>
+
+          </tr>
+        </table>
+      </td></tr>
+
+      <!-- ── Top Products ───────────────────────────────────────────────── -->
+      {% if top_products %}
+      <tr><td style="background:#fff;padding:0 40px 32px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <h3 style="margin:0 0 16px;font-size:14px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:.6px;border-top:1px solid #f3f4f6;padding-top:24px;">
+          🏆 Your Top Products by Views
+        </h3>
+        <table width="100%" cellpadding="0" cellspacing="0"
+               style="border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;border-collapse:separate;border-spacing:0;">
+          <!-- Table header -->
+          <tr style="background:#f9fafb;">
+            <td style="padding:10px 16px;font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #e5e7eb;">#</td>
+            <td style="padding:10px 16px;font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #e5e7eb;">Product</td>
+            <td style="padding:10px 16px;font-size:11px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid #e5e7eb;" align="right">Views</td>
+          </tr>
+          {% for product in top_products %}
+          <tr style="{% if not forloop.last %}border-bottom:1px solid #f3f4f6;{% endif %}">
+            <td style="padding:12px 16px;font-size:14px;color:#9ca3af;font-weight:600;">{{ forloop.counter }}</td>
+            <td style="padding:12px 16px;">
+              <span style="font-size:14px;color:#111827;font-weight:500;">
+                {{ product.name_en }}{% if product.name_rw %} / {{ product.name_rw }}{% endif %}
+              </span>
+              <span style="display:block;font-size:12px;color:#6b7280;margin-top:2px;">
+                {{ product.price }} RWF
+              </span>
+            </td>
+            <td style="padding:12px 16px;" align="right">
+              <span style="background:#eff6ff;color:#1a56db;font-size:13px;font-weight:700;padding:3px 10px;border-radius:20px;">
+                {{ product.view_count }}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </table>
+      </td></tr>
+      {% endif %}
+
+      <!-- ── CTA ───────────────────────────────────────────────────────── -->
+      <tr><td style="background:#fff;padding:0 40px 40px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <table width="100%" cellpadding="0" cellspacing="0"
+               style="background:linear-gradient(135deg,#eff6ff 0%,#e0f2fe 100%);border-radius:8px;border:1px solid #bfdbfe;">
+          <tr><td style="padding:24px 28px;">
+            <p style="margin:0 0 16px;font-size:15px;color:#1e40af;font-weight:600;">
+              Want to boost your numbers?
+            </p>
+            <p style="margin:0 0 20px;font-size:13px;color:#374151;line-height:1.6;">
+              Add more products, update your shop profile, and share your link on social media to drive more traffic.
+            </p>
+            <table cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="background:#1a56db;border-radius:6px;margin-right:8px;">
+                  <a href="{{ dashboard_url }}" style="display:inline-block;padding:11px 24px;color:#fff;font-size:13px;font-weight:600;text-decoration:none;">
+                    Open Dashboard →
+                  </a>
+                </td>
+                <td style="padding-left:10px;background:#fff;border-radius:6px;border:1px solid #bfdbfe;">
+                  <a href="{{ shop_url }}" style="display:inline-block;padding:10px 24px;color:#1a56db;font-size:13px;font-weight:600;text-decoration:none;">
+                    View My Shop
+                  </a>
+                </td>
+              </tr>
+            </table>
+          </td></tr>
+        </table>
+
+        <p style="margin:28px 0 0;font-size:14px;color:#6b7280;line-height:1.6;">
+          Keep up the great work!<br>
+          <strong style="color:#1a56db;">The Icyuzi Team</strong>
+        </p>
+      </td></tr>
+
+      <!-- ── Footer ────────────────────────────────────────────────────── -->
+      <tr><td style="background:#f9fafb;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px;padding:20px 40px;text-align:center;">
+        <p style="margin:0 0 6px;font-size:12px;color:#9ca3af;">
+          © 2026 Icyuzi Market &nbsp;·&nbsp;
+          <a href="{{ frontend_url }}" style="color:#1a56db;text-decoration:none;">icyuzi.rw</a>
+          &nbsp;·&nbsp; Kigali, Rwanda
+        </p>
+        <p style="margin:0;font-size:11px;color:#d1d5db;">
+          You received this email because you are a registered vendor on Icyuzi Market.
+        </p>
+      </td></tr>
+
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>
