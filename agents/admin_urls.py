@@ -4,6 +4,7 @@ from .admin_views import (
     admin_agent_vendors, admin_agent_territories, admin_agent_payouts,
     admin_vendor_list, admin_grant_trial,
 )
+from .storage_views import StorageStatsView, StorageMigrateView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
 
 urlpatterns = [
@@ -26,4 +27,8 @@ urlpatterns = [
     # Driver management
     path('drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
     path('drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
+
+    # Storage migration — Cloudinary → Cloudflare R2
+    path('storage/stats/', StorageStatsView.as_view(), name='admin_storage_stats'),
+    path('storage/migrate/', StorageMigrateView.as_view(), name='admin_storage_migrate'),
 ]
