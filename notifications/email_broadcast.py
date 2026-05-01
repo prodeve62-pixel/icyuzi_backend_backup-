@@ -272,8 +272,8 @@ class BroadcastEmailView(APIView):
             errors['campaign_type'] = f"Must be one of: {', '.join(self.CAMPAIGN_TYPES)}."
         if not subject:
             errors['subject'] = 'This field is required.'
-        if campaign_type in ('standard', 'shop_links') and not message:
-            errors['message'] = 'Required for standard and shop_links campaigns.'
+        if campaign_type == 'standard' and not message:
+            errors['message'] = 'Required for standard broadcasts.'
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
