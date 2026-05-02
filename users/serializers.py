@@ -541,8 +541,11 @@ class UserSerializer(serializers.ModelSerializer):
             'national_id', 'address', 'contract_signed_at', 'has_signed_contract',
             'is_verified', 'is_superuser', 'vendor_profile',
         ]
-        read_only_fields = ['is_verified', 'username', 'email', 'is_superuser',
-                            'contract_signed_at', 'has_signed_contract']
+        read_only_fields = [
+            'id', 'username', 'email',
+            'role', 'is_verified', 'is_superuser', 'is_staff', 'is_active',
+            'contract_signed_at', 'has_signed_contract',
+        ]
 
     def get_role(self, obj):
         try:
@@ -588,6 +591,10 @@ class RegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details', 'tin_file', 'cover_image']
+        # Privilege-escalation guard: these fields must never be set by a
+        # registration request even if they are somehow included in the payload.
+        read_only_fields = ['is_staff', 'is_superuser', 'is_active', 'is_verified',
+                            'date_joined', 'last_login', 'groups', 'user_permissions']
 
     def to_internal_value(self, data):
         """
@@ -604,6 +611,18 @@ class RegisterSerializer(serializers.ModelSerializer):
             except _json.JSONDecodeError as exc:
                 raise serializers.ValidationError({'vendor_details': f'Invalid JSON: {exc}'})
         return super().to_internal_value(mutable)
+
+    # Only these two roles may be self-selected at registration.
+    # Every other role (ADMIN, MODERATOR, SUPPORT, FINANCE, AGENT, DRIVER, …)
+    # must be assigned by an admin after the account is created.
+    _ALLOWED_ROLES = {'CUSTOMER', 'VENDOR'}
+
+    def validate_role(self, value):
+        if value not in self._ALLOWED_ROLES:
+            raise serializers.ValidationError(
+                "Invalid role. Allowed values at registration: CUSTOMER, VENDOR."
+            )
+        return value
 
     def validate_phone_number(self, value):
         """Validate phone number is provided and in correct format"""
@@ -627,7 +646,13 @@ class RegisterSerializer(serializers.ModelSerializer):
         vendor_details = validated_data.pop('vendor_details', None)
         tin_file = validated_data.pop('tin_file', None)
         cover_image = validated_data.pop('cover_image', None)
+
+        # Hard clamp: regardless of what validated_data contains, only
+        # CUSTOMER and VENDOR may be assigned at registration time.
+        # This is the second line of defence after validate_role().
         role = validated_data.get('role', 'CUSTOMER')
+        if role not in self._ALLOWED_ROLES:
+            role = 'CUSTOMER'
 
         user = User.objects.create_user(
             username=validated_data['username'],
