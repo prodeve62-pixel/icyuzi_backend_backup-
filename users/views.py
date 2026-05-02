@@ -1,6 +1,6 @@
 from rest_framework import generics, status, permissions, viewsets
 from rest_framework.response import Response
-from rest_framework.decorators import api_view, permission_classes, authentication_classes, parser_classes
+from rest_framework.decorators import api_view, permission_classes, authentication_classes, parser_classes, throttle_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.views import TokenObtainPairView
@@ -20,6 +20,7 @@ from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionS
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, require_role
+from .throttles import AuthRateThrottle
 
 User = get_user_model()
 
@@ -27,6 +28,7 @@ class EmailTokenObtainPairView(TokenObtainPairView):
     """Custom JWT view that uses email instead of username"""
     serializer_class = EmailTokenObtainPairSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
 
     def post(self, request, *args, **kwargs):
         from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
@@ -43,6 +45,7 @@ class EmailTokenObtainPairView(TokenObtainPairView):
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def create(self, request, *args, **kwargs):
@@ -1552,6 +1555,7 @@ def twofa_disable(request):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 @authentication_classes([])
+@throttle_classes([AuthRateThrottle])
 def twofa_login(request):
     """
     POST /api/auth/2fa/login/

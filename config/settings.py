@@ -25,10 +25,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-o*vax!vyi9w6(_1zc+b5h2p^66%n#&&41m1anovjzpidl$s@+g'
+# Must be set via SECRET_KEY env var in all non-dev environments.
+_SECRET_KEY_FALLBACK = 'django-insecure-o*vax!vyi9w6(_1zc+b5h2p^66%n#&&41m1anovjzpidl$s@+g'
+SECRET_KEY = os.environ.get('SECRET_KEY', _SECRET_KEY_FALLBACK)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get('DEBUG', 'True') == 'True'
+
+# Refuse to start in production with the hardcoded fallback key.
+if not DEBUG and SECRET_KEY == _SECRET_KEY_FALLBACK:
+    raise RuntimeError(
+        "SECRET_KEY env var is not set. "
+        "Refusing to start in production with the insecure default key."
+    )
 
 ALLOWED_HOSTS = ['*']
 
@@ -285,8 +294,9 @@ REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 12,
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '5/minute',
-        'user': '30/minute',
+        'anon': '100/minute',
+        'user': '300/minute',
+        'auth': '5/minute',   # login / register / 2fa-login endpoints
     },
     'DEFAULT_FILTER_BACKENDS': [
         'django_filters.rest_framework.DjangoFilterBackend',
@@ -295,8 +305,8 @@ REST_FRAMEWORK = {
 
 # Simple JWT
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=48),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
 }
