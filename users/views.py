@@ -9,6 +9,8 @@ from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
+from django.core.mail import send_mail
+from django.conf import settings
 from django.utils import timezone
 from django.db.models import Sum, Count, Q
 from django.db.models.functions import TruncDate, Coalesce
@@ -963,6 +965,7 @@ def _get_email_cache_key(email):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def request_password_reset(request):
     """
     Request a password reset code.
@@ -1009,15 +1012,26 @@ def request_password_reset(request):
         }, timeout=900)  # 15 minutes
         
         cache.set(email_key, reset_code, timeout=900)
-        
-        response_data = {'message': success_message}
-        
-        # In debug mode, include the code for testing
-        import os
-        if os.environ.get('DEBUG', 'False').lower() == 'true' or True:  # Always include for now
-            response_data['reset_code'] = reset_code
-        
-        return Response(response_data)
+
+        # Send the code via email. Failures are logged but never surfaced —
+        # we always return the same generic message to avoid leaking whether
+        # the email exists in our database.
+        try:
+            send_mail(
+                subject='Icyuzi password reset code',
+                message=(
+                    f'Your Icyuzi password reset code is: {reset_code}\n\n'
+                    f'This code expires in 15 minutes.\n\n'
+                    f'If you did not request a password reset, you can ignore this email.'
+                ),
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[email],
+                fail_silently=False,
+            )
+        except Exception as exc:
+            print(f'Password reset email send failed for {email}: {exc}')
+
+        return Response({'message': success_message})
         
     except Exception as e:
         import traceback
@@ -1028,6 +1042,7 @@ def request_password_reset(request):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def verify_reset_code(request):
     """
     Verify a password reset code without resetting the password.
@@ -1073,6 +1088,7 @@ def verify_reset_code(request):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def reset_password(request):
     """
     Reset password using the verification code.
@@ -1174,7 +1190,7 @@ def reset_password(request):
         email_key = _get_email_cache_key(email)
         cache.delete(email_key)
         
-        print(f"✅ Password reset successful for user: {email}")
+        print(f"Password reset successful for user: {email}")
         
         return Response({
             'message': 'Password has been reset successfully. You can now log in with your new password.'
@@ -1183,7 +1199,7 @@ def reset_password(request):
     except Exception as e:
         import traceback
         error_trace = traceback.format_exc()
-        print(f"❌ Password reset error for {email}: {e}")
+        print(f"Password reset error for {email}: {e}")
         print(error_trace)
         
         return Response(
@@ -1260,7 +1276,7 @@ def apply_for_vendor(request):
 
     except Exception as e:
         import traceback
-        print(f"❌ apply_for_vendor error for {user.username}: {e}")
+        print(f"apply_for_vendor error for {user.username}: {e}")
         print(traceback.format_exc())
         return Response(
             {'error': 'An unexpected error occurred. Please try again.'},

@@ -22,3 +22,4 @@ google-generativeai==0.8.4
 anthropic==0.52.0
 django-filter==24.3
 python-dateutil==2.9.0
+python-dotenv==1.0.1
