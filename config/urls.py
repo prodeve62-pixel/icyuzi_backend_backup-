@@ -28,7 +28,7 @@ _admin_router = DefaultRouter()
 _admin_router.register(r'targeted-brands', TargetedBrandAdminViewSet, basename='targeted-brands')
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
+    path('icyuzi-secure-portal-77X/', admin.site.urls),
     path('api/users/', include('users.urls')),
     path('api/auth/', include('users.auth_urls')),
     # Alias so /api/vendors/my_shop/ resolves for frontend compatibility
