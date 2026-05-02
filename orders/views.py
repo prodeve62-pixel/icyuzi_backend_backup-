@@ -252,6 +252,13 @@ class OrderViewSet(viewsets.ModelViewSet):
             _send_email_async(send_status_update_email, order, order.status)
         return response
 
+    def perform_destroy(self, instance):
+        """Only admins/superusers may delete orders."""
+        user = self.request.user
+        if not (user.is_superuser or getattr(user, 'role', '') == 'ADMIN'):
+            raise PermissionDenied("Only admins can delete orders.")
+        instance.delete()
+
     def update(self, request, *args, **kwargs):
         """Handle PUT – send customer email on any status change."""
         order = self.get_object()

@@ -3,6 +3,7 @@ from django.views.decorators.cache import cache_page
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from users.permissions import IsOwnerOrReadOnly
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -97,9 +98,32 @@ class ShopViewSet(viewsets.ModelViewSet):
             return [AllowAny()]
         if getattr(self, 'action', None) == 'track_whatsapp_click':
             return [AllowAny()]
+        if self.action in ('update', 'partial_update', 'destroy'):
+            return [IsAuthenticated(), IsOwnerOrReadOnly()]
         return [IsAuthenticated()]
 
     def get_queryset(self):
+        # ── BOLA guard ────────────────────────────────────────────────
+        # For mutating actions, narrow to the requesting vendor's own
+        # profile so get_object() returns 404 for any foreign shop ID.
+        if self.action in ('update', 'partial_update', 'destroy'):
+            user = getattr(self.request, 'user', None)
+            if not (user and user.is_authenticated):
+                return VendorProfile.objects.none()
+            _write_qs = VendorProfile.objects.select_related(
+                'user', 'province', 'district', 'sector', 'category'
+            ).prefetch_related('subscriptions').annotate(
+                product_count=Count(
+                    'user__products',
+                    filter=Q(user__products__is_active=True),
+                    distinct=True,
+                ),
+                total_views=Coalesce(Sum('user__products__view_count'), 0),
+            )
+            if user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}:
+                return _write_qs
+            return _write_qs.filter(user=user)
+
         queryset = VendorProfile.objects.select_related(
             'user', 'province', 'district', 'sector', 'category'
         ).prefetch_related('subscriptions').annotate(
@@ -521,12 +545,12 @@ class ProductViewSet(viewsets.ModelViewSet):
         return super().get_authenticators()
 
     def get_permissions(self):
-        """Allow public access to list/retrieve, require auth for create/update/delete"""
+        """Allow public access to list/retrieve, require auth + ownership for writes."""
         if self.action in ('record_view', 'increment_view'):
             return [AllowAny()]
         if self.request.method == 'GET':
             return [AllowAny()]
-        return [IsAuthenticated()]
+        return [IsAuthenticated(), IsOwnerOrReadOnly()]
 
     @property
     def pagination_class(self):
@@ -539,6 +563,22 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         try:
+            # ── BOLA guard ────────────────────────────────────────────────
+            # For mutating actions, narrow the queryset to the requesting
+            # user's own products so that get_object() returns 404 for any
+            # product they don't own — guessing a foreign product ID never
+            # resolves to a writable object.
+            if self.action in ('update', 'partial_update', 'destroy'):
+                user = getattr(self.request, 'user', None)
+                if not (user and user.is_authenticated):
+                    return Product.objects.none()
+                _write_qs = Product.objects.select_related(
+                    'vendor', 'vendor__vendor_profile', 'category'
+                ).prefetch_related('images')
+                if user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}:
+                    return _write_qs
+                return _write_qs.filter(vendor=user)
+
             queryset = Product.objects.select_related(
                 'vendor', 'vendor__vendor_profile', 'category'
             ).prefetch_related('images')

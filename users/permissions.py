@@ -136,3 +136,37 @@ class IsAgentOrAdmin(BasePermission):
         if not (user and user.is_authenticated):
             return False
         return user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'AGENT'}
+
+
+class IsOwnerOrReadOnly(BasePermission):
+    """
+    Object-level permission — safe HTTP methods (GET, HEAD, OPTIONS) are always
+    allowed; writes (POST, PUT, PATCH, DELETE) are restricted to the object's
+    owner and elevated admin roles.
+
+    Owner detection (duck-typed, in priority order):
+      obj.vendor_id   — Product (vendor FK → User)
+      obj.user_id     — VendorProfile, Notification, …
+      obj.customer_id — Order
+
+    Apply by including this class in a view's permission_classes *and* ensuring
+    the view calls self.get_object() (which triggers check_object_permissions).
+    """
+    from rest_framework.permissions import SAFE_METHODS as _SAFE
+
+    _ADMIN_ROLES = frozenset({'ADMIN', 'MODERATOR', 'CATALOG_MANAGER'})
+
+    def has_object_permission(self, request, view, obj):
+        if request.method in self._SAFE:
+            return True
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        if user.is_superuser or getattr(user, 'role', '') in self._ADMIN_ROLES:
+            return True
+        # Resolve owner by duck-typing — avoids coupling this class to specific models.
+        for attr in ('vendor_id', 'user_id', 'customer_id'):
+            owner_pk = getattr(obj, attr, None)
+            if owner_pk is not None:
+                return owner_pk == user.pk
+        return False
