@@ -239,6 +239,10 @@ USE_X_FORWARDED_HOST = True
 # For production, enforce HTTPS
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
+    # Railway's internal healthcheck hits the container over plain HTTP and
+    # does not set X-Forwarded-Proto, so the redirect would fail it. Exempt
+    # the health path while keeping HTTPS enforcement on every real route.
+    SECURE_REDIRECT_EXEMPT = [r'^api/health/$']
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = 31536000
