@@ -17,6 +17,15 @@ import dj_database_url
 import pymysql
 pymysql.install_as_MySQLdb()
 
+# Load .env from project root for local development.
+# In production (Railway), env vars are set directly and no .env file exists,
+# so this is a no-op there.
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent.parent / '.env')
+except ImportError:
+    pass
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -25,19 +34,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-# Must be set via SECRET_KEY env var in all non-dev environments.
-_SECRET_KEY_FALLBACK = 'django-insecure-o*vax!vyi9w6(_1zc+b5h2p^66%n#&&41m1anovjzpidl$s@+g'
-SECRET_KEY = os.environ.get('SECRET_KEY', _SECRET_KEY_FALLBACK)
+# SECRET_KEY is mandatory in every environment. There is no committed fallback —
+# any past fallback is in git history and must be considered public, so we
+# refuse to boot without an explicitly-set key. Local dev sets it via .env.
+SECRET_KEY = os.environ.get('SECRET_KEY')
+if not SECRET_KEY:
+    raise RuntimeError(
+        'SECRET_KEY environment variable is not set. '
+        'Set it via the .env file (local dev) or service env vars (production). '
+        'Refusing to start.'
+    )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG', 'True') == 'True'
-
-# Refuse to start in production with the hardcoded fallback key.
-if not DEBUG and SECRET_KEY == _SECRET_KEY_FALLBACK:
-    raise RuntimeError(
-        "SECRET_KEY env var is not set. "
-        "Refusing to start in production with the insecure default key."
-    )
+# Defaults to False so that forgetting to set DEBUG never boots a debug build
+# in production. Local dev must explicitly set DEBUG=True in .env.
+DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
 ALLOWED_HOSTS = ['*']
 
