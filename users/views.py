@@ -15,9 +15,12 @@ from django.utils import timezone
 from django.db.models import Sum, Count, Q
 from django.db.models.functions import TruncDate, Coalesce
 from datetime import timedelta
+import logging
 import requests
 import secrets
 import hashlib
+
+logger = logging.getLogger(__name__)
 from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
@@ -1041,7 +1044,7 @@ def request_password_reset(request):
                 fail_silently=False,
             )
         except Exception as exc:
-            print(f'Password reset email send failed for {email}: {exc}')
+            logger.exception('Password reset email send failed for %s: %s', email, exc)
 
         return Response({'message': success_message})
         
