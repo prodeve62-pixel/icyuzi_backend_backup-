@@ -269,7 +269,12 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         try:
             if not obj.profile_image:
                 return None
-            return safe_image_url(obj.profile_image, self.context.get('request'), created_at=obj.created_at)
+            # Do NOT pass created_at here. VendorProfile.created_at is the
+            # vendor's registration date, not the image upload date. Legacy
+            # Cloudinary images are stored as absolute URLs and are handled
+            # by safe_image_url's absolute-URL passthrough. New R2 images
+            # are relative paths and must go through the storage backend.
+            return safe_image_url(obj.profile_image, self.context.get('request'))
         except Exception as e:
             print(f"[VendorProfileSerializer.get_profile_image] {e}")
             try:
@@ -281,7 +286,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         try:
             if not obj.cover_image:
                 return None
-            return safe_image_url(obj.cover_image, self.context.get('request'), created_at=obj.created_at)
+            return safe_image_url(obj.cover_image, self.context.get('request'))
         except Exception as e:
             print(f"[VendorProfileSerializer.get_cover_image] {e}")
             try:
