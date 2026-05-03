@@ -307,7 +307,8 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'anon': '100/minute',
         'user': '300/minute',
-        'auth': '5/minute',   # login / register / 2fa-login endpoints
+        'auth': '5/minute',           # login / register / 2fa-login endpoints
+        'product_feed': '60/minute',  # infinite-scroll feed endpoint
     },
     'DEFAULT_FILTER_BACKENDS': [
         'django_filters.rest_framework.DjangoFilterBackend',

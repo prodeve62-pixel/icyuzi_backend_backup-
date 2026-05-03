@@ -1,9 +1,12 @@
+import random
+from django.core.cache import cache
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_page
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from users.permissions import IsOwnerOrReadOnly
+from users.throttles import ProductFeedAnonThrottle
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -11,7 +14,7 @@ from .models import Product, Category, ProductComment, Review
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models
-from django.db.models import F, Q, Count, Sum
+from django.db.models import F, Q, Count, Sum, Case, When, IntegerField
 from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
 from datetime import timedelta
@@ -21,7 +24,7 @@ from users.models import VendorProfile, TargetedPremiumBrand
 from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
 from rest_framework.exceptions import PermissionDenied
 from .filters import ProductFilter
-from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination
+from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination, InfiniteScrollPagination
 
 
 def _public_shop_q():
@@ -636,7 +639,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         PREMIUM-tier vendors with an active subscription are boosted to the
         top of the default list via a Case/When annotation.
         """
-        from django.db.models import Case, When, IntegerField, Value as V
+        from django.db.models import Value as V
 
         ordering = self.request.query_params.get('ordering', None)
         if ordering == 'random':
@@ -748,6 +751,60 @@ class ProductViewSet(viewsets.ModelViewSet):
         )
         serializer = self.get_serializer(products, many=True)
         return Response(serializer.data)
+
+    @action(
+        detail=False,
+        methods=['get'],
+        permission_classes=[AllowAny],
+        authentication_classes=[],
+        throttle_classes=[ProductFeedAnonThrottle],
+        url_path='feed',
+    )
+    def feed(self, request):
+        """
+        GET /api/products/feed/?page=N&page_size=N
+
+        Stable randomized product feed for infinite scroll. Product order is
+        determined once per day via a seeded shuffle and cached, so the same
+        item is never shown twice across consecutive page calls on the same day.
+
+        New products added during the day do not appear until the cache
+        refreshes at midnight (next cache miss). This is an intentional
+        trade-off to avoid per-request ORDER BY RAND() file-sorts.
+        """
+        today = dj_timezone.now().date()
+        cache_key = f'products:feed:ids:{today.isoformat()}'
+
+        ids = cache.get(cache_key)
+        if ids is None:
+            visible_vendor_ids = VendorProfile.objects.filter(
+                _public_shop_q()
+            ).values('user_id')
+            ids = list(
+                Product.objects
+                .filter(is_active=True, vendor_id__in=visible_vendor_ids)
+                .values_list('id', flat=True)
+            )
+            random.Random(int(today.strftime('%Y%m%d'))).shuffle(ids)
+            cache.set(cache_key, ids, 60 * 60 * 24)
+
+        paginator = InfiniteScrollPagination()
+        page_ids = paginator.paginate_queryset(ids, request, view=self)
+
+        preserved_order = Case(
+            *[When(pk=pk, then=pos) for pos, pk in enumerate(page_ids)],
+            output_field=IntegerField(),
+        )
+        products = (
+            Product.objects
+            .filter(id__in=page_ids)
+            .select_related('vendor', 'vendor__vendor_profile', 'category')
+            .prefetch_related('images')
+            .order_by(preserved_order)
+        )
+
+        serializer = self.get_serializer(products, many=True)
+        return paginator.get_paginated_response(serializer.data)
 
 
 class ProductCommentsView(generics.GenericAPIView):
