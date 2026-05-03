@@ -6,7 +6,7 @@ builder = "nixpacks"
 # Railway's release phase on Nixpacks does not have access to the private
 # MySQL network, so any migrate there fails with "Name or service not known".
 startCommand = "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --timeout 120 --workers 2"
-healthcheckPath = "/icyuzi-secure-portal-77X/login/"
+healthcheckPath = "/api/health/"
 healthcheckTimeout = 300
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 10

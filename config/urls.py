@@ -18,6 +18,7 @@ from django.contrib import admin
 from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
+from django.http import JsonResponse
 from django.views.static import serve
 from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet
@@ -27,7 +28,14 @@ from delivery.views import AdminDriverListView, AdminDriverStatusView
 _admin_router = DefaultRouter()
 _admin_router.register(r'targeted-brands', TargetedBrandAdminViewSet, basename='targeted-brands')
 
+
+def health(_request):
+    """Lightweight liveness check — no DB, no templates, no auth."""
+    return JsonResponse({'status': 'ok'})
+
+
 urlpatterns = [
+    path('api/health/', health, name='health'),
     path('icyuzi-secure-portal-77X/', admin.site.urls),
     path('api/users/', include('users.urls')),
     path('api/auth/', include('users.auth_urls')),
