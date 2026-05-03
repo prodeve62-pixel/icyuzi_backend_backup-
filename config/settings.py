@@ -204,13 +204,14 @@ _use_r2 = bool(
 )
 
 if _use_r2:
-    AWS_ACCESS_KEY_ID     = os.environ.get('R2_ACCESS_KEY_ID')
-    AWS_SECRET_ACCESS_KEY = os.environ.get('R2_SECRET_ACCESS_KEY')
-    AWS_STORAGE_BUCKET_NAME = os.environ.get('R2_BUCKET_NAME')
-    AWS_S3_ENDPOINT_URL   = f"https://{_r2_account_id}.r2.cloudflarestorage.com"
-    AWS_S3_CUSTOM_DOMAIN  = os.environ.get('R2_CUSTOM_DOMAIN')
+    AWS_ACCESS_KEY_ID        = os.environ.get('R2_ACCESS_KEY_ID')
+    AWS_SECRET_ACCESS_KEY    = os.environ.get('R2_SECRET_ACCESS_KEY')
+    AWS_STORAGE_BUCKET_NAME  = os.environ.get('R2_BUCKET_NAME')
+    AWS_S3_ENDPOINT_URL      = f"https://{_r2_account_id}.r2.cloudflarestorage.com"
+    AWS_S3_CUSTOM_DOMAIN     = os.environ.get('R2_CUSTOM_DOMAIN')
     AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'max-age=86400'}
-    AWS_DEFAULT_ACL       = None  # R2 does not support ACLs
+    AWS_DEFAULT_ACL          = None   # R2 does not support ACLs
+    AWS_S3_FILE_OVERWRITE    = False  # unique filenames — prevents vendors clobbering each other's uploads
     _media_backend = 'config.storage.R2MediaStorage'
 else:
     _media_backend = 'django.core.files.storage.FileSystemStorage'
