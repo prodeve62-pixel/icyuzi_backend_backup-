@@ -8,6 +8,7 @@ from .views import (
     apply_for_vendor, my_shop,
     get_staff_list, update_staff_role,
     request_password_reset, verify_reset_code, reset_password,
+    verify_email, resend_verification_email,
     delete_account,
 )
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -23,6 +24,10 @@ urlpatterns = [
     path('request-password-reset/', request_password_reset, name='request_password_reset'),
     path('verify-reset-code/', verify_reset_code, name='verify_reset_code'),
     path('reset-password/', reset_password, name='reset_password'),
+
+    # Email verification endpoints (gate for newly registered accounts)
+    path('verify-email/', verify_email, name='verify_email'),
+    path('resend-verification-email/', resend_verification_email, name='resend_verification_email'),
 
     # Subscription endpoints
     path('subscription/status/', get_subscription_status, name='subscription_status'),

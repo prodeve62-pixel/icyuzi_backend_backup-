@@ -47,6 +47,19 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
         if not user.check_password(password):
             raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
 
+        # Email verification gate: refuse to issue tokens to users who have
+        # not proven ownership of their email address. Existing users were
+        # grandfathered in by migration 0032; only accounts created after
+        # that migration that haven't yet completed verification get blocked.
+        # We return (not raise) the structured payload so the view can emit
+        # a clean 400 with proper booleans, not DRF's list-wrapped error shape.
+        if not user.is_verified:
+            return {
+                'requires_verification': True,
+                'email': user.email,
+                'detail': 'Please verify your email address before logging in.',
+            }
+
         # When 2FA is active, don't issue tokens yet — return a short-lived
         # signed token the client must exchange after passing the TOTP check.
         if user.is_2fa_enabled:
@@ -723,6 +736,12 @@ class RegisterSerializer(serializers.ModelSerializer):
             except Exception as e:
                 user.delete()
                 raise serializers.ValidationError({'vendor_details': str(e)})
+
+        # New users start unverified and must complete the email-verification
+        # flow before they can log in. Send the verification code now.
+        # Imported lazily to avoid a circular import (views imports serializers).
+        from .views import send_verification_email
+        send_verification_email(user)
 
         return user
 
