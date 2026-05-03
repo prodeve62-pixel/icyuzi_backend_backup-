@@ -372,10 +372,17 @@ JAZZMIN_SETTINGS = {
 # ============================================================================
 import os
 
-EMAIL_BACKEND = os.environ.get(
-    'EMAIL_BACKEND',
-    'django.core.mail.backends.smtp.EmailBackend'
-)
+# When RESEND_API_KEY is set (production/Railway), use the Resend HTTP backend
+# which avoids the Railway outbound SMTP block (Errno 101 on port 587).
+# Falls back to SMTP for local dev where the env var is absent.
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+if RESEND_API_KEY:
+    EMAIL_BACKEND = 'config.email_backend.ResendEmailBackend'
+else:
+    EMAIL_BACKEND = os.environ.get(
+        'EMAIL_BACKEND',
+        'django.core.mail.backends.smtp.EmailBackend'
+    )
 EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 587))
 EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True') == 'True'
