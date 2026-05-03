@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.utils import timezone as _tz
 from datetime import datetime as _dt
 
@@ -6,6 +7,21 @@ from datetime import datetime as _dt
 R2_CUTOFF = _tz.make_aware(_dt(2026, 4, 28, 0, 0, 0))
 
 CLOUDINARY_BASE = 'https://res.cloudinary.com/dzjid0ndq/image/upload/v1/'
+
+
+def _absolutize(url, request):
+    """Promote a relative URL to absolute. Prefers ``request``; otherwise
+    falls back to ``settings.BACKEND_BASE_URL`` so callers without an HTTP
+    request (signals, management commands, internal serializer reuse) still
+    return an absolute URL the frontend can load."""
+    if not url or not url.startswith('/'):
+        return url
+    if request is not None:
+        return request.build_absolute_uri(url)
+    base = (getattr(settings, 'BACKEND_BASE_URL', '') or '').rstrip('/')
+    if base:
+        return base + url
+    return url
 
 
 def safe_image_url(image_field, request=None, created_at=None):
@@ -40,10 +56,10 @@ def safe_image_url(image_field, request=None, created_at=None):
         if created_at is not None and created_at < R2_CUTOFF:
             return f'{CLOUDINARY_BASE}{name}'
 
-        # Post-R2 image → let the storage backend (R2MediaStorage) handle it
-        url = image_field.url
-        if request is not None:
-            return request.build_absolute_uri(url)
-        return url
+        # Post-R2 image → let the storage backend (R2MediaStorage) handle it.
+        # If R2 is configured, ``url`` is already absolute and _absolutize
+        # returns it unchanged. If not (local dev / misconfigured prod), it
+        # gets promoted to absolute via request or BACKEND_BASE_URL.
+        return _absolutize(image_field.url, request)
     except Exception:
         return None

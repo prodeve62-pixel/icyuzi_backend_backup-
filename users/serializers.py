@@ -574,7 +574,7 @@ class UserSerializer(serializers.ModelSerializer):
         except VendorProfile.DoesNotExist:
             return None
         try:
-            return VendorProfileSerializer(vp).data
+            return VendorProfileSerializer(vp, context=self.context).data
         except Exception:
             # Fall back to a minimal, safe representation to avoid bubbling serialization errors
             return {

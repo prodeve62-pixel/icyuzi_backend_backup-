@@ -172,6 +172,15 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Public base URL of the API. Used by ``safe_image_url`` to absolutize
+# relative URLs when no DRF request is available (signals, management
+# commands, nested serializer instantiations missing context). When R2 is
+# active, ``image.url`` is already absolute and this is unused.
+BACKEND_BASE_URL = os.environ.get(
+    'BACKEND_BASE_URL',
+    'https://icyuzi-backend-production.up.railway.app',
+)
+
 # ---------------------------------------------------------------------------
 # Large file upload limits (e.g. Android APK — up to 100 MB)
 # ---------------------------------------------------------------------------
