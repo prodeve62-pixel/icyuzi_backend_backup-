@@ -396,6 +396,39 @@ FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://www.icyuzi.rw')
 # END EMAIL CONFIGURATION
 # ============================================================================
 
+# Logging — route everything to stdout so Railway captures it.
+# Without this, application-level logger calls and tracebacks never
+# show up in the Railway log viewer (only the default Django/gunicorn
+# system logs do).
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'simple': {
+            'format': '[{levelname}] {name}: {message}',
+            'style': '{',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'simple',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': 'INFO',
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}
+
+
 # Cache Configuration (for password reset tokens)
 CACHES = {
     'default': {
