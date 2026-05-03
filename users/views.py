@@ -40,6 +40,10 @@ class EmailTokenObtainPairView(TokenObtainPairView):
         except TokenError as e:
             raise InvalidToken(e.args[0])
         data = serializer.validated_data
+        # Verification gate: serializer returns this shape (not raises) so we
+        # can emit clean booleans in the response, not DRF list-wrapped errors.
+        if isinstance(data, dict) and data.get('requires_verification'):
+            return Response(data, status=status.HTTP_400_BAD_REQUEST)
         if data.get('requires_2fa'):
             return Response(data, status=status.HTTP_202_ACCEPTED)
         return Response(data, status=status.HTTP_200_OK)
@@ -55,19 +59,16 @@ class RegisterView(generics.CreateAPIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
 
-        # Issue JWT tokens immediately so the vendor can use the app right away.
-        from rest_framework_simplejwt.tokens import RefreshToken
-        refresh = RefreshToken.for_user(user)
-
-        # Return the full user profile (including vendor_profile.subscription_status)
-        # so the frontend knows the account is in "Grace Period" without a second call.
-        user_data = UserSerializer(user, context={'request': request}).data
-
+        # No JWT is issued at registration. The user must verify their email
+        # via the code sent in RegisterSerializer.create() before they can log
+        # in. The frontend reads `requires_verification` and `email` to route
+        # the user to the /verify-email page.
         return Response(
             {
-                'refresh': str(refresh),
-                'access': str(refresh.access_token),
-                'user': user_data,
+                'message': 'Account created. Please check your email for a verification code.',
+                'requires_verification': True,
+                'email': user.email,
+                'user_id': user.id,
             },
             status=status.HTTP_201_CREATED,
         )
@@ -212,22 +213,33 @@ def google_login(request):
             username = f"{base_username}{counter}"
             counter += 1
 
-        # Get or create user
+        # Get or create user. Google has already proven the user owns the
+        # email address, so newly created accounts skip the verification gate.
         user, created = User.objects.get_or_create(
             email=email,
             defaults={
                 'username': username,
                 'first_name': first_name,
                 'last_name': last_name,
+                'is_verified': True,
             },
         )
 
         if not created:
+            updated_fields = []
             if first_name and not user.first_name:
                 user.first_name = first_name
+                updated_fields.append('first_name')
             if last_name and not user.last_name:
                 user.last_name = last_name
-            user.save()
+                updated_fields.append('last_name')
+            # Existing users who somehow remained unverified get auto-verified
+            # by virtue of completing a successful Google OAuth flow.
+            if not user.is_verified:
+                user.is_verified = True
+                updated_fields.append('is_verified')
+            if updated_fields:
+                user.save(update_fields=updated_fields)
 
         refresh = RefreshToken.for_user(user)
 
@@ -1201,11 +1213,153 @@ def reset_password(request):
         error_trace = traceback.format_exc()
         print(f"Password reset error for {email}: {e}")
         print(error_trace)
-        
+
         return Response(
             {'error': 'An error occurred while resetting your password. Please try again.'},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
         )
+
+
+# ============= EMAIL VERIFICATION VIEWS =============
+
+def _get_verification_cache_key(email):
+    """Generate a stable cache key for the verification code keyed by email."""
+    return f"email_verification:{hashlib.sha256(email.lower().strip().encode()).hexdigest()}"
+
+
+def send_verification_email(user):
+    """
+    Generate a 6-digit verification code, cache it for 24h keyed by the
+    user's email, and send it via Django send_mail.
+
+    Called from RegisterSerializer.create() and from the resend endpoint.
+    Safe to call multiple times — each call replaces any prior code.
+
+    Returns True on successful send, False on any failure. Failures are
+    logged but never raised so the caller (e.g. registration) doesn't
+    fail just because email delivery is degraded.
+    """
+    email = (user.email or '').lower().strip()
+    if not email:
+        return False
+
+    code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
+    cache_key = _get_verification_cache_key(email)
+    cache.set(cache_key, {'user_id': user.id, 'email': email, 'code': code}, timeout=86400)  # 24h
+
+    try:
+        send_mail(
+            subject='Verify your Icyuzi email address',
+            message=(
+                f'Welcome to Icyuzi.\n\n'
+                f'Your email verification code is: {code}\n\n'
+                f'This code expires in 24 hours.\n\n'
+                f'If you did not create an account on Icyuzi, you can ignore this email.'
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=False,
+        )
+        return True
+    except Exception as exc:
+        print(f'Verification email send failed for {email}: {exc}')
+        return False
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
+def verify_email(request):
+    """
+    Verify a user's email address using a code sent to that address.
+
+    POST /api/users/verify-email/
+    { "email": "user@example.com", "code": "123456" }
+    """
+    email = request.data.get('email', '').lower().strip()
+    code = request.data.get('code', '').strip()
+
+    if not email or not code:
+        return Response(
+            {'error': 'Email and code are required.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    if len(code) != 6 or not code.isdigit():
+        return Response(
+            {'error': 'Invalid code format. Must be 6 digits.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    cache_key = _get_verification_cache_key(email)
+    entry = cache.get(cache_key)
+    if not entry:
+        return Response(
+            {'error': 'Invalid or expired verification code. Please request a new one.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # The cached entry stores the issued code under a hashed key; we also
+    # store the user id and email. We need to re-derive the cache key from
+    # the submitted code to confirm this submission matches what we issued.
+    # Approach: cache key includes only the email; the code itself is the
+    # secret stored alongside. So we must compare directly.
+    expected_code = entry.get('code')
+    if expected_code != code:
+        return Response(
+            {'error': 'Invalid or expired verification code. Please request a new one.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    if entry.get('email') != email:
+        return Response(
+            {'error': 'Invalid verification code.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    try:
+        user = User.objects.get(id=entry['user_id'], email=email)
+    except User.DoesNotExist:
+        return Response(
+            {'error': 'User not found.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not user.is_verified:
+        user.is_verified = True
+        user.save(update_fields=['is_verified'])
+
+    cache.delete(cache_key)
+
+    return Response({'message': 'Email verified successfully. You can now log in.'})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
+def resend_verification_email(request):
+    """
+    Resend a verification code to an unverified user.
+
+    POST /api/users/resend-verification-email/
+    { "email": "user@example.com" }
+
+    Always returns the same generic success message regardless of whether
+    the email exists or is already verified, so callers can't enumerate
+    the user table.
+    """
+    email = request.data.get('email', '').lower().strip()
+    success_message = 'If an unverified account exists with this email, a new code has been sent.'
+
+    if not email:
+        return Response(
+            {'error': 'Email is required.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    user = User.objects.filter(email__iexact=email).first()
+    if user and not user.is_verified:
+        send_verification_email(user)
+
+    return Response({'message': success_message})
 
 
 @api_view(['POST'])
