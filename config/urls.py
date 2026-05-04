@@ -22,7 +22,7 @@ from django.http import JsonResponse
 from django.views.static import serve
 from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet
-from analytics.views import AnalyticsDashboardView, DashboardSummaryView
+from analytics.views import AnalyticsDashboardView, DashboardSummaryView, DashboardStatsView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
 
 _admin_router = DefaultRouter()
@@ -61,6 +61,7 @@ urlpatterns = [
     path('api/', include('reports.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
     path('api/admin/analytics/dashboard-summary/', DashboardSummaryView.as_view(), name='admin_dashboard_summary'),
+    path('api/admin/dashboard-stats/', DashboardStatsView.as_view(), name='admin_dashboard_stats'),
     # Driver management
     path('api/admin/drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
     path('api/admin/drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
