@@ -26,7 +26,22 @@ class User(AbstractUser):
         max_length=20, blank=True, null=True,
         help_text='MTN MoMo or Airtel Money number for commission payouts',
     )
-    is_verified = models.BooleanField(default=False)
+    is_verified = models.BooleanField(
+        default=False,
+        help_text=(
+            'Vendor "verified seller" badge. Set by admin manual approval, '
+            'or auto-set when a vendor reaches the PREMIUM tier. '
+            'NOT to be confused with email_verified.'
+        ),
+    )
+    email_verified = models.BooleanField(
+        default=False,
+        help_text=(
+            'True once the user has proven ownership of their email address '
+            'via the registration verification code. Required to log in. '
+            'Existing users at deploy time were grandfathered to True.'
+        ),
+    )
     totp_secret = models.CharField(max_length=32, blank=True, null=True)
     is_2fa_enabled = models.BooleanField(default=False)
 
