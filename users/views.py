@@ -217,14 +217,16 @@ def google_login(request):
             counter += 1
 
         # Get or create user. Google has already proven the user owns the
-        # email address, so newly created accounts skip the verification gate.
+        # email address, so newly created accounts pass the email-verification
+        # gate immediately. The vendor badge (is_verified) is left untouched —
+        # admin approval or PREMIUM tier still controls that.
         user, created = User.objects.get_or_create(
             email=email,
             defaults={
                 'username': username,
                 'first_name': first_name,
                 'last_name': last_name,
-                'is_verified': True,
+                'email_verified': True,
             },
         )
 
@@ -236,11 +238,12 @@ def google_login(request):
             if last_name and not user.last_name:
                 user.last_name = last_name
                 updated_fields.append('last_name')
-            # Existing users who somehow remained unverified get auto-verified
-            # by virtue of completing a successful Google OAuth flow.
-            if not user.is_verified:
-                user.is_verified = True
-                updated_fields.append('is_verified')
+            # Existing users who never went through the email-verification
+            # flow get implicitly verified by completing a successful Google
+            # OAuth — Google has already attested email ownership.
+            if not user.email_verified:
+                user.email_verified = True
+                updated_fields.append('email_verified')
             if updated_fields:
                 user.save(update_fields=updated_fields)
 
@@ -1326,9 +1329,12 @@ def verify_email(request):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    if not user.is_verified:
-        user.is_verified = True
-        user.save(update_fields=['is_verified'])
+    # Flip email_verified (the email-ownership flag), NOT is_verified.
+    # is_verified is reserved for the vendor "verified seller" badge,
+    # which is awarded by admin approval or by reaching PREMIUM tier.
+    if not user.email_verified:
+        user.email_verified = True
+        user.save(update_fields=['email_verified'])
 
     cache.delete(cache_key)
 
@@ -1359,7 +1365,7 @@ def resend_verification_email(request):
         )
 
     user = User.objects.filter(email__iexact=email).first()
-    if user and not user.is_verified:
+    if user and not user.email_verified:
         send_verification_email(user)
 
     return Response({'message': success_message})
