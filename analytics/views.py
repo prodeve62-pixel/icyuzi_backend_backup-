@@ -1,6 +1,8 @@
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
+from django.core.cache import cache
 from django.db.models import Count, Q, Sum
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.parsers import JSONParser
@@ -8,10 +10,11 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from users.permissions import IsAdminRole
+from users.permissions import IsAdminRole, IsStaffRole
 from users.models import VendorProfile
 from orders.models import Order, OrderItem
 from delivery.models import DeliveryDriver
+from products.models import Product, Category
 from .models import AppDownloadRecord, SiteVisit
 
 
@@ -217,3 +220,199 @@ class AnalyticsDashboardView(APIView):
             'vendor_performance': vendor_performance,
             'downloaders': downloaders,
         })
+
+
+def _percentages(rows, total):
+    """Attach a percentage field to each row of an aggregation result."""
+    if not total:
+        for r in rows:
+            r['percentage'] = 0.0
+        return rows
+    for r in rows:
+        r['percentage'] = round((r['count'] / total) * 100, 2)
+    return rows
+
+
+class DashboardSummaryView(APIView):
+    """
+    GET /api/admin/analytics/dashboard-summary/?days=30
+
+    Single high-density payload that powers the New Relic-style admin
+    dashboard. Restricted to staff roles. Cached for 5 minutes per
+    `days` value to keep the heavy aggregations off the hot path.
+
+    Query params
+        days: int, 7..90 (default 30) — window for time series & revenue.
+
+    Response
+        kpi_metrics              dict of headline numbers
+        time_series_data         list[{date, orders, signups}] — zero-filled
+        categorical_distribution {orders_by_status, vendors_by_district,
+                                  products_by_category}
+        recent_activity          list[{id, status, created_at, total_amount}]
+        meta                     {window_start, window_end, days, generated_at}
+    """
+    permission_classes = [IsAuthenticated, IsStaffRole]
+
+    _CACHE_TTL = 60 * 5
+
+    def get(self, request):
+        try:
+            days = int(request.query_params.get('days', 30))
+        except (TypeError, ValueError):
+            return Response({'detail': '`days` must be an integer.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        days = max(7, min(days, 90))
+
+        cache_key = f'admin:dashboard-summary:days={days}'
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached)
+
+        payload = self._build_payload(days)
+        cache.set(cache_key, payload, self._CACHE_TTL)
+        return Response(payload)
+
+    # ------------------------------------------------------------------ #
+    #  Internals
+    # ------------------------------------------------------------------ #
+    def _build_payload(self, days):
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+
+        end_dt = timezone.now()
+        # Window start = midnight `days-1` days ago, so the response covers
+        # exactly `days` calendar days including today.
+        start_date = (end_dt - timedelta(days=days - 1)).date()
+        start_dt = timezone.make_aware(datetime.combine(start_date, time.min))
+
+        # ------------------------------------------------------------- #
+        #  1. KPI metrics
+        # ------------------------------------------------------------- #
+        # Revenue = sum(total_amount) of DELIVERED orders. This avoids
+        # double-counting refunded/cancelled orders and matches "money in
+        # hand" semantics for cash-on-delivery + paid online orders.
+        total_revenue = (
+            Order.objects
+            .filter(status='DELIVERED')
+            .aggregate(s=Sum('total_amount'))['s']
+            or 0
+        )
+
+        kpi_metrics = {
+            'total_active_users': User.objects.filter(is_active=True).count(),
+            'total_vendors': VendorProfile.objects.count(),
+            'total_revenue': float(total_revenue),
+            'pending_orders': Order.objects.filter(status='PENDING').count(),
+        }
+
+        # ------------------------------------------------------------- #
+        #  2. Time series — orders & signups per day
+        # ------------------------------------------------------------- #
+        # Orders are counted via the OrderItem→Order join (project rule:
+        # see CLAUDE.md "Analytics Counting Pattern") — direct Order
+        # filtering on created_at races the timezone boundary.
+        order_rows = (
+            OrderItem.objects
+            .filter(order__created_at__gte=start_dt)
+            .annotate(day=TruncDate('order__created_at'))
+            .values('day')
+            .annotate(orders=Count('order_id', distinct=True))
+            .order_by('day')
+        )
+        orders_by_day = {r['day']: r['orders'] for r in order_rows}
+
+        signup_rows = (
+            User.objects
+            .filter(date_joined__gte=start_dt)
+            .annotate(day=TruncDate('date_joined'))
+            .values('day')
+            .annotate(signups=Count('id'))
+            .order_by('day')
+        )
+        signups_by_day = {r['day']: r['signups'] for r in signup_rows}
+
+        # Zero-fill the window so the chart never has visual gaps.
+        time_series_data = []
+        for i in range(days):
+            d = start_date + timedelta(days=i)
+            time_series_data.append({
+                'date': d.isoformat(),
+                'orders': orders_by_day.get(d, 0),
+                'signups': signups_by_day.get(d, 0),
+            })
+
+        # ------------------------------------------------------------- #
+        #  3. Categorical distribution
+        # ------------------------------------------------------------- #
+        status_rows = list(
+            Order.objects
+            .values('status')
+            .annotate(count=Count('id'))
+            .order_by('-count')
+        )
+        orders_by_status_total = sum(r['count'] for r in status_rows)
+        orders_by_status = _percentages(
+            [{'label': r['status'], 'count': r['count']} for r in status_rows],
+            orders_by_status_total,
+        )
+
+        district_rows = list(
+            VendorProfile.objects
+            .filter(district__isnull=False)
+            .values('district__name_en')
+            .annotate(count=Count('id'))
+            .order_by('-count')[:10]
+        )
+        district_total = sum(r['count'] for r in district_rows)
+        vendors_by_district = _percentages(
+            [{'label': r['district__name_en'], 'count': r['count']}
+             for r in district_rows],
+            district_total,
+        )
+
+        category_rows = list(
+            Product.objects
+            .filter(category__isnull=False)
+            .values('category__name_en')
+            .annotate(count=Count('id'))
+            .order_by('-count')[:10]
+        )
+        category_total = sum(r['count'] for r in category_rows)
+        products_by_category = _percentages(
+            [{'label': r['category__name_en'], 'count': r['count']}
+             for r in category_rows],
+            category_total,
+        )
+
+        categorical_distribution = {
+            'orders_by_status': orders_by_status,
+            'vendors_by_district': vendors_by_district,
+            'products_by_category': products_by_category,
+        }
+
+        # ------------------------------------------------------------- #
+        #  4. Recent activity — last 5 orders
+        # ------------------------------------------------------------- #
+        recent_activity = list(
+            Order.objects
+            .order_by('-created_at')
+            .values('id', 'status', 'created_at', 'total_amount')[:5]
+        )
+        for r in recent_activity:
+            r['created_at'] = r['created_at'].isoformat()
+            r['total_amount'] = float(r['total_amount'])
+
+        return {
+            'kpi_metrics': kpi_metrics,
+            'time_series_data': time_series_data,
+            'categorical_distribution': categorical_distribution,
+            'recent_activity': recent_activity,
+            'meta': {
+                'window_start': start_date.isoformat(),
+                'window_end': end_dt.date().isoformat(),
+                'days': days,
+                'generated_at': end_dt.isoformat(),
+                'cache_ttl_seconds': self._CACHE_TTL,
+            },
+        }
