@@ -598,6 +598,14 @@ class UserSerializer(serializers.ModelSerializer):
         return getattr(related_obj, attr_name, None)
 
 class RegisterSerializer(serializers.ModelSerializer):
+    # The frontend collects a single "Full name" field and sends it as
+    # `username`. Treat it as a display name — split into first_name/last_name
+    # and generate a unique URL-safe slug for User.username server-side so two
+    # users with the same name never collide.
+    # Declared explicitly (not via ModelSerializer auto-generation) so the
+    # default UniqueValidator on User.username is bypassed — uniqueness is
+    # enforced by our own slug-suffix logic in create().
+    username = serializers.CharField(write_only=True, required=True, max_length=150)
     password = serializers.CharField(write_only=True)
     # Accepts either a real dict (JSON body) or a JSON string (multipart form-data).
     vendor_details = serializers.DictField(write_only=True, required=False)
@@ -691,12 +699,32 @@ class RegisterSerializer(serializers.ModelSerializer):
         if role not in self._ALLOWED_ROLES:
             role = 'CUSTOMER'
 
+        # Build first_name/last_name from the display name and generate a
+        # unique URL-safe username slug. The user typed e.g. "John Smith" —
+        # we save first_name="John", last_name="Smith", username="john-smith"
+        # (or "john-smith-a3f9" if that slug is already taken). The user is
+        # never shown a "username already exists" error.
+        from django.utils.text import slugify
+        import secrets
+
+        full_name = (validated_data.get('username') or '').strip()
+        parts = full_name.split(None, 1)
+        first_name = parts[0] if parts else ''
+        last_name = parts[1] if len(parts) > 1 else ''
+
+        base_slug = slugify(full_name) or 'user'
+        username = base_slug
+        while User.objects.filter(username=username).exists():
+            username = f'{base_slug}-{secrets.token_hex(2)}'
+
         user = User.objects.create_user(
-            username=validated_data['username'],
+            username=username,
             email=validated_data.get('email'),
             password=validated_data['password'],
             role=role,
-            phone_number=validated_data.get('phone_number')
+            phone_number=validated_data.get('phone_number'),
+            first_name=first_name,
+            last_name=last_name,
         )
 
         if role == 'VENDOR' and vendor_details:
