@@ -22,7 +22,19 @@ from django.http import JsonResponse
 from django.views.static import serve
 from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet
-from analytics.views import AnalyticsDashboardView, DashboardSummaryView, DashboardStatsView
+from analytics.views import AnalyticsDashboardView
+from analytics.admin_dashboard import (
+    dashboard_overview,
+    dashboard_timeseries,
+    dashboard_order_status,
+    dashboard_recent_vendors,
+    dashboard_top_vendors,
+    dashboard_top_products,
+    dashboard_drivers,
+    dashboard_finance,
+    dashboard_support,
+    dashboard_moderation,
+)
 from delivery.views import AdminDriverListView, AdminDriverStatusView
 
 _admin_router = DefaultRouter()
@@ -60,8 +72,17 @@ urlpatterns = [
     path('api/', include('shares.urls')),
     path('api/', include('reports.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
-    path('api/admin/analytics/dashboard-summary/', DashboardSummaryView.as_view(), name='admin_dashboard_summary'),
-    path('api/admin/dashboard-stats/', DashboardStatsView.as_view(), name='admin_dashboard_stats'),
+    # New per-widget admin dashboard endpoints (BACKEND_ADMIN_DASHBOARD_SPEC.md)
+    path('api/admin/dashboard/overview/',        dashboard_overview,        name='admin_dash_overview'),
+    path('api/admin/dashboard/timeseries/',      dashboard_timeseries,      name='admin_dash_timeseries'),
+    path('api/admin/dashboard/order-status/',    dashboard_order_status,    name='admin_dash_order_status'),
+    path('api/admin/dashboard/recent-vendors/',  dashboard_recent_vendors,  name='admin_dash_recent_vendors'),
+    path('api/admin/dashboard/top-vendors/',     dashboard_top_vendors,     name='admin_dash_top_vendors'),
+    path('api/admin/dashboard/top-products/',    dashboard_top_products,    name='admin_dash_top_products'),
+    path('api/admin/dashboard/drivers/',         dashboard_drivers,         name='admin_dash_drivers'),
+    path('api/admin/dashboard/finance/',         dashboard_finance,         name='admin_dash_finance'),
+    path('api/admin/dashboard/support/',         dashboard_support,         name='admin_dash_support'),
+    path('api/admin/dashboard/moderation/',      dashboard_moderation,      name='admin_dash_moderation'),
     # Driver management
     path('api/admin/drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
     path('api/admin/drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
