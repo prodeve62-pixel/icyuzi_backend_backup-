@@ -1,6 +1,6 @@
 from django.urls import path
-from .views import chat_endpoint
+from .views import ai_assistant
 
 urlpatterns = [
-    path('chat/', chat_endpoint),
+    path('chat/', ai_assistant),
 ]
