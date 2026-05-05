@@ -166,10 +166,16 @@ def _vendor_to_dict(profile, request=None):
 # Tool executors
 # ─────────────────────────────────────────────────────────────────────────────
 
-def search_products(query, min_price=None, max_price=None, category=None, request=None):
+def search_products(query, min_price=None, max_price=None, category=None,
+                    sort_by='relevance', request=None):
     """
     Search publicly-visible products matching the query.
     Returns up to 8 results, filtered to active shops only.
+
+    sort_by:
+        'relevance' (default) — most-liked / most-viewed first
+        'price_asc'           — cheapest first (used for "best deals")
+        'price_desc'          — most expensive first
     """
     from django.db.models import Q
     from products.models import Product
@@ -205,7 +211,14 @@ def search_products(query, min_price=None, max_price=None, category=None, reques
     if category:
         qs = qs.filter(category__name_en__icontains=category)
 
-    products = list(qs.order_by('-like_count', '-view_count')[:8])
+    if sort_by == 'price_asc':
+        qs = qs.order_by('price', '-like_count')
+    elif sort_by == 'price_desc':
+        qs = qs.order_by('-price', '-like_count')
+    else:
+        qs = qs.order_by('-like_count', '-view_count')
+
+    products = list(qs[:8])
     data = [_product_to_dict(p, request) for p in products]
 
     if not data:
@@ -225,9 +238,11 @@ def search_products(query, min_price=None, max_price=None, category=None, reques
 def find_shops(query, location=None, request=None):
     """
     Search publicly-visible vendor shops by name, category, or location.
+    When `location` is given, shops in that district/province are surfaced
+    first (text-based proximity — VendorProfile has no lat/lng yet).
     Returns up to 6 matching shops.
     """
-    from django.db.models import Q
+    from django.db.models import Case, IntegerField, Q, Value, When
     from users.models import VendorProfile
     from products.views import _public_shop_q
 
@@ -244,13 +259,25 @@ def find_shops(query, location=None, request=None):
     )
 
     if location:
-        qs = qs.filter(
+        # Annotate a 0/1 "is_local" flag and order locals first instead of
+        # hard-filtering — that way a "phones in Kigali" query still returns
+        # results when no Kigali shop matches.
+        loc_match = (
             Q(district__name_en__icontains=location)
             | Q(province__name_en__icontains=location)
             | Q(address__icontains=location)
         )
+        qs = qs.annotate(
+            is_local=Case(
+                When(loc_match, then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
+        ).order_by('is_local', 'shop_name')
+    else:
+        qs = qs.order_by('shop_name')
 
-    shops = list(qs.order_by('shop_name')[:6])
+    shops = list(qs[:6])
     data = [_vendor_to_dict(s, request) for s in shops]
 
     if not data:
@@ -268,6 +295,38 @@ def find_shops(query, location=None, request=None):
         )
 
     return {"text": text, "data": data}
+
+
+def get_product_details(product_id, request=None):
+    """
+    Fetch full details for a single product by ID.
+    Returns the product dict plus a longer-form description so the AI can
+    answer follow-up questions like "tell me more about #142".
+    """
+    from products.models import Product
+
+    try:
+        p = (
+            Product.objects
+            .select_related('vendor__vendor_profile', 'category')
+            .prefetch_related('images')
+            .get(pk=product_id, is_active=True)
+        )
+    except Product.DoesNotExist:
+        return {
+            'text': f'No active product with id {product_id} was found.',
+            'data': None,
+        }
+
+    base = _product_to_dict(p, request)
+    base['description_full'] = p.description_en or ''
+    base['description_rw'] = p.description_rw or ''
+    text = (
+        f"{base['name']} — {base['price_formatted']}, sold by "
+        f"{base['shop_name'] or 'unknown shop'}. Stock: {base['stock']}. "
+        f"Category: {base['category'] or 'uncategorised'}."
+    )
+    return {'text': text, 'data': base}
 
 
 def compare_items(item_a_id, item_b_id, request=None):
@@ -379,12 +438,18 @@ def execute_tool(tool_name: str, tool_input: dict, request=None) -> dict:
                 min_price=tool_input.get("min_price"),
                 max_price=tool_input.get("max_price"),
                 category=tool_input.get("category"),
+                sort_by=tool_input.get("sort_by", "relevance"),
                 request=request,
             )
         elif tool_name == "find_shops":
             return find_shops(
                 query=tool_input["query"],
                 location=tool_input.get("location"),
+                request=request,
+            )
+        elif tool_name == "get_product_details":
+            return get_product_details(
+                product_id=tool_input["product_id"],
                 request=request,
             )
         elif tool_name == "compare_items":
