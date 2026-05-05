@@ -264,7 +264,8 @@ def chat_endpoint(request):
             response = chat.send_message(fn_response_parts)
 
         return Response({
-            'reply': response.text,
+            'text': response.text,
+            'reply': response.text,    # backward-compat alias for older frontend builds
             'products': products,
             'shops': shops,
             'tool_calls': tool_calls_made,
