@@ -31,6 +31,13 @@ class Product(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    # 768-dim semantic embedding (Gemini text-embedding-004) used by the AI
+    # assistant's hybrid search. Backfilled by `manage.py embed_products`
+    # in nightly cron — NULL just means "not yet embedded" and the search
+    # falls back to FULLTEXT-only ranking for that row.
+    embedding = models.JSONField(null=True, blank=True)
+    embedding_updated_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         ordering = ['-created_at']
         indexes = [
