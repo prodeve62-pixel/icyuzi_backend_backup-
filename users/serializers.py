@@ -609,14 +609,16 @@ class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True)
     # Accepts either a real dict (JSON body) or a JSON string (multipart form-data).
     vendor_details = serializers.DictField(write_only=True, required=False)
-    # TIN document uploaded as a file; optional at registration time.
-    tin_file = serializers.FileField(write_only=True, required=False, allow_null=True)
-    # Cover image; optional at registration time.
+    # Top-level multipart image uploads. The frontend POSTs them as separate
+    # parts (not nested in vendor_details JSON) because multipart forms can't
+    # carry a File inside a JSON string.
+    profile_image = serializers.ImageField(write_only=True, required=False, allow_null=True)
     cover_image = serializers.ImageField(write_only=True, required=False, allow_null=True)
 
     class Meta:
         model = User
-        fields = ['username', 'email', 'password', 'role', 'phone_number', 'vendor_details', 'tin_file', 'cover_image']
+        fields = ['username', 'email', 'password', 'role', 'phone_number',
+                  'vendor_details', 'profile_image', 'cover_image']
         # Privilege-escalation guard: these fields must never be set by a
         # registration request even if they are somehow included in the payload.
         read_only_fields = ['is_staff', 'is_superuser', 'is_active', 'is_verified',
@@ -689,7 +691,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         vendor_details = validated_data.pop('vendor_details', None)
-        tin_file = validated_data.pop('tin_file', None)
+        profile_image = validated_data.pop('profile_image', None)
         cover_image = validated_data.pop('cover_image', None)
 
         # Hard clamp: regardless of what validated_data contains, only
@@ -727,13 +729,23 @@ class RegisterSerializer(serializers.ModelSerializer):
             last_name=last_name,
         )
 
-        if role == 'VENDOR' and vendor_details:
+        if role == 'VENDOR':
+            if not vendor_details:
+                user.delete()
+                raise serializers.ValidationError(
+                    {'vendor_details': 'Required for vendor registration.'}
+                )
             details = dict(vendor_details)
             # frontend sends `description` — map to `description_en`
             if 'description' in details and 'description_en' not in details:
                 details['description_en'] = details.pop('description')
             # Ensure description_rw is always a string, never absent
             details.setdefault('description_rw', '')
+
+            # TIN collection was removed from the form. If an older frontend
+            # build still sends these, ignore them silently rather than 400.
+            details.pop('tin_number', None)
+            details.pop('tin_file', None)
 
             # Strip every field the backend controls exclusively so the
             # frontend can never accidentally (or maliciously) pre-set
@@ -742,9 +754,30 @@ class RegisterSerializer(serializers.ModelSerializer):
                 'is_approved', 'subscription_expiry', 'view_count',
                 'created_at', 'updated_at', 'user', 'user_id',
                 'onboarded_by', 'onboarded_by_id',
+                'whatsapp_clicks', 'whatsapp_order_count',
+                'is_verified', 'has_accepted_terms',
+                'has_accepted_kinyarwanda_terms', 'vendor_tier',
+                'handle', 'profile_image', 'cover_image',
             }
             for field in _SYSTEM_FIELDS:
                 details.pop(field, None)
+
+            # Required fields enforced at registration time. The model itself
+            # leaves category / province / district nullable, but a real shop
+            # is unusable without them — surface clean per-field 400s rather
+            # than letting a half-populated row reach the database.
+            REQUIRED_VENDOR_FIELDS = (
+                'shop_name', 'payment_phone', 'address',
+                'category', 'province', 'district',
+            )
+            missing = {
+                f: ['This field is required.']
+                for f in REQUIRED_VENDOR_FIELDS
+                if not details.get(f)
+            }
+            if missing:
+                user.delete()
+                raise serializers.ValidationError({'vendor_details': missing})
 
             try:
                 from products.models import Category
@@ -775,9 +808,10 @@ class RegisterSerializer(serializers.ModelSerializer):
                     user.delete()
                     raise serializers.ValidationError({'vendor_details': fk_errors})
 
-                # File uploads are top-level multipart fields, not inside vendor_details JSON.
-                if tin_file:
-                    details['tin_file'] = tin_file
+                # File uploads are top-level multipart fields, not inside
+                # vendor_details JSON. (TIN document removed.)
+                if profile_image:
+                    details['profile_image'] = profile_image
                 if cover_image:
                     details['cover_image'] = cover_image
 
