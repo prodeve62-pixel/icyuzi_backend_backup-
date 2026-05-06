@@ -1,111 +1,16 @@
 """
-Tool definitions and executor functions for the Icyuzi Assistant.
+Tool executors for the Icyuzi Assistant intent-router.
 
 Each executor returns a dict with two keys:
-  'text'  – a concise summary string sent back to Claude as the tool result
-  'data'  – the raw structured objects forwarded to the frontend for rendering cards
+  'text'  – a concise human-readable summary
+  'data'  – the structured objects the frontend renders as cards / details
+
+These are called directly from chat/views.py based on the classified intent —
+there is no Gemini function-calling layer.
 """
 import json
-from django.utils import timezone
+
 from config.image_utils import safe_image_url
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Tool schema definitions (Anthropic function-calling format)
-# ─────────────────────────────────────────────────────────────────────────────
-
-TOOL_DEFINITIONS = [
-    {
-        "name": "search_products",
-        "description": (
-            "Search for products listed on Icyuzi Market by keyword, price range, or category. "
-            "Use this when the user is looking for a specific item, type of product, or asking "
-            "what is available. Do NOT use for shop discovery — use find_shops for that."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Search keywords, e.g. 'leather shoes', 'Samsung phone', 'umugati'",
-                },
-                "min_price": {
-                    "type": "number",
-                    "description": "Minimum price in RWF (optional)",
-                },
-                "max_price": {
-                    "type": "number",
-                    "description": "Maximum price in RWF (optional)",
-                },
-                "category": {
-                    "type": "string",
-                    "description": "Category name to filter by, e.g. 'Electronics', 'Fashion' (optional)",
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "find_shops",
-        "description": (
-            "Find vendor shops on Icyuzi Market. Use this when the user wants to discover shops, "
-            "find a specific store, or browse vendors in a particular area or category."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Shop name or type, e.g. 'electronics', 'Kigali Fashion House'",
-                },
-                "location": {
-                    "type": "string",
-                    "description": "District or area in Rwanda, e.g. 'Kicukiro', 'Gasabo' (optional)",
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "compare_items",
-        "description": (
-            "Compare two specific products side by side. Use this when the user wants to compare "
-            "two items — pass the integer product IDs (from a prior search_products result)."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "item_a": {
-                    "type": "integer",
-                    "description": "ID of the first product to compare",
-                },
-                "item_b": {
-                    "type": "integer",
-                    "description": "ID of the second product to compare",
-                },
-            },
-            "required": ["item_a", "item_b"],
-        },
-    },
-    {
-        "name": "get_platform_info",
-        "description": (
-            "Get information about how Icyuzi Market works: delivery, payment methods (MTN MoMo, "
-            "Airtel Money), return policy, seller registration, and subscription plans. "
-            "Use this when the user asks general 'how does this work' questions."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "question": {
-                    "type": "string",
-                    "description": "The user's specific question, e.g. 'How do I pay?', 'Do you deliver?'",
-                }
-            },
-            "required": ["question"],
-        },
-    },
-]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -422,48 +327,3 @@ def get_platform_info(question):
     return {"text": text, "data": relevant}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Dispatcher
-# ─────────────────────────────────────────────────────────────────────────────
-
-def execute_tool(tool_name: str, tool_input: dict, request=None) -> dict:
-    """
-    Dispatch a Claude tool call to the correct executor.
-    Returns {"text": str, "data": any} — text goes back to Claude, data to frontend.
-    """
-    try:
-        if tool_name == "search_products":
-            return search_products(
-                query=tool_input["query"],
-                min_price=tool_input.get("min_price"),
-                max_price=tool_input.get("max_price"),
-                category=tool_input.get("category"),
-                sort_by=tool_input.get("sort_by", "relevance"),
-                request=request,
-            )
-        elif tool_name == "find_shops":
-            return find_shops(
-                query=tool_input["query"],
-                location=tool_input.get("location"),
-                request=request,
-            )
-        elif tool_name == "get_product_details":
-            return get_product_details(
-                product_id=tool_input["product_id"],
-                request=request,
-            )
-        elif tool_name == "compare_items":
-            return compare_items(
-                item_a_id=tool_input["item_a"],
-                item_b_id=tool_input["item_b"],
-                request=request,
-            )
-        elif tool_name == "get_platform_info":
-            return get_platform_info(question=tool_input["question"])
-        else:
-            return {"text": f"Unknown tool: {tool_name}", "data": None}
-    except Exception as exc:
-        return {
-            "text": f"Tool '{tool_name}' encountered an error: {exc}",
-            "data": None,
-        }

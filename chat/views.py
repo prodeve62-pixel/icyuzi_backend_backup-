@@ -1,23 +1,26 @@
 """
 POST /api/chat/  →  ai_assistant view
 
-Icyuzi AI Assistant — intent-router architecture.
+Icyuzi AI Assistant — Phase 1 router with persistent session memory.
 
-Flow:
-  1. classify_intent(message)  — Gemini call #1, strict JSON output:
-         {intent: product_search | shop_search | product_compare | general_chat,
-          product, location, price_range}
-  2. Router dispatches to a dedicated handler.
-  3. general_chat(message)     — Gemini call #2, free-form bilingual reply.
-     Search/compare handlers are mocks until DB wiring lands.
+Flow per turn:
+  1. Resolve / create ChatSession (anonymous or attached to request.user).
+  2. Append the user message to the session.
+  3. Preprocess: detect language (sticky on the session), brand-correct typos.
+  4. Classify intent via Gemini, passing the last 6 turns as context.
+  5. Dispatch:
+       product_search   → tools.search_products(...)
+       shop_search      → tools.find_shops(...)
+       product_compare  → tools.compare_items(...)
+       general_chat     → Gemini free-form reply (FAQ shortcut for "how do I…")
+  6. Append the assistant turn and emit the rich frontend contract:
+       {
+         text, products, shops, suggestions, corrected_query,
+         session_id, language, intent,
+       }
 
-Response shape (frontend contract):
-  {
-    "type":   "text",
-    "data":   "<assistant reply or handler payload>",
-    "intent": {"intent": "...", "product": "...", "location": "...",
-               "price_range": "..."}
-  }
+The legacy {type, data, intent} envelope is gone — frontend (FloatingChatbot)
+already expects the rich shape.
 """
 
 import json
@@ -31,10 +34,15 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from .models import ChatMessage, ChatSession
+from .preprocess import detect_language, expand_query
+from . import tools
+
 logger = logging.getLogger(__name__)
 
 _MODEL_NAME = 'gemini-1.5-flash'
 _GEMINI_TIMEOUT = 12  # seconds — prevents a stuck request from holding a worker
+_HISTORY_TURNS = 6    # how many prior messages to include in the classifier prompt
 
 _VALID_INTENTS = {'product_search', 'shop_search', 'product_compare', 'general_chat'}
 
@@ -43,17 +51,14 @@ _DEFAULT_INTENT = {
     'product': '',
     'location': '',
     'price_range': '',
+    'product_ids': [],
 }
 
 
 # ─── Gemini helpers ─────────────────────────────────────────────────────── #
 
 def _configured_model():
-    """Return a configured GenerativeModel, or None if no API key is set.
-
-    Logs a single warning if the key is missing so it's obvious in Railway
-    logs why every chat turn falls back to the canned message.
-    """
+    """Return a configured GenerativeModel, or None if no API key is set."""
     api_key = os.environ.get('GEMINI_API_KEY')
     if not api_key:
         logger.warning(
@@ -69,172 +74,474 @@ _FENCE_RE = re.compile(r'```(?:json)?\s*(.*?)\s*```', re.DOTALL)
 _JSON_BLOCK_RE = re.compile(r'\{[^{}]*\}', re.DOTALL)
 
 
-def _extract_json(text: str) -> str:
-    """Pull a JSON object out of arbitrary Gemini output.
-
-    Handles three shapes the model commonly returns even when asked for
-    strict JSON:
-      1. Plain JSON          → returned as-is
-      2. Markdown-fenced     → ```json {...} ``` → fence is stripped
-      3. JSON inside prose   → "Sure, here's the JSON: {...}." → regex
-                               grabs the first {...} block.
-    Single-quoted JSON (which the brief's prompt asks for) is normalised
-    to double-quoted so json.loads accepts it.
-    """
+def _extract_json(text):
+    """Pull a JSON object out of arbitrary Gemini output."""
     text = (text or '').strip()
     if not text:
         return ''
-
-    # Strip markdown fences if present
     fence_match = _FENCE_RE.search(text)
     if fence_match:
         text = fence_match.group(1).strip()
-
-    # If still not a clean JSON-looking string, pull the first {...} block
     if not text.startswith('{'):
         block = _JSON_BLOCK_RE.search(text)
         if block:
             text = block.group(0)
-
-    # Normalise single quotes → double quotes
-    text = text.replace("'", '"')
-    return text
+    return text.replace("'", '"')
 
 
-# ─── 1. Intent classifier ───────────────────────────────────────────────── #
+def _format_history(messages):
+    """Convert ChatMessage rows to a compact prompt prefix."""
+    if not messages:
+        return ''
+    lines = []
+    for m in messages:
+        speaker = 'Customer' if m.role == 'user' else 'Assistant'
+        snippet = (m.content or '')[:300]
+        lines.append(f'{speaker}: {snippet}')
+    return 'Recent conversation (oldest first):\n' + '\n'.join(lines) + '\n\n'
+
+
+# ─── Intent classifier ─────────────────────────────────────────────────── #
 
 _CLASSIFIER_PROMPT = (
-    "You are the Icyuzi Market AI. Classify the user message into one of "
-    "these intents: `product_search`, `shop_search`, `product_compare`, "
-    "`general_chat`. Extract `product`, `location`, and `price_range` if "
-    "mentioned. Return ONLY strict JSON: {'intent': '', 'product': '', "
-    "'location': '', 'price_range': ''}."
+    "You are Icyuzi Market's AI assistant. Classify the user's latest message "
+    "into ONE of: product_search, shop_search, product_compare, general_chat.\n\n"
+    "Rules:\n"
+    "- product_search: user wants to find products (\"show phones\", \"erekana telefoni\").\n"
+    "- shop_search:    user wants to find vendors/stores (\"shops in Kigali\", \"amaduka\").\n"
+    "- product_compare: user wants to compare 2+ items (\"compare X and Y\").\n"
+    "- general_chat:   greetings, thanks, how-does-this-work, anything else.\n\n"
+    "Also extract:\n"
+    "- product:    main keyword they care about (e.g. \"samsung phone\")\n"
+    "- location:   province/district/sector if mentioned (e.g. \"Kigali\")\n"
+    "- price_range: free-form like \"under 100000\" or \"50000-150000\" if mentioned\n"
+    "- product_ids: list of integer product IDs the user names (empty list if none)\n\n"
+    "Return ONLY strict JSON:\n"
+    '{"intent": "...", "product": "...", "location": "...", "price_range": "...", "product_ids": []}'
 )
 
 
-def classify_intent(message: str) -> dict:
-    """
-    Send the user message through Gemini's classifier prompt and return a
-    sanitized intent dict. Always returns a dict with the four expected
-    keys — falls back to general_chat on any error so the caller can
-    proceed without special-casing failures.
-    """
+def classify_intent(message, history_messages=None):
+    """Return a sanitised intent dict (with `product_ids` list)."""
     model = _configured_model()
     if model is None:
-        return dict(_DEFAULT_INTENT)
+        return _heuristic_intent(message)
 
-    full_prompt = f'{_CLASSIFIER_PROMPT}\n\nUser message: "{message}"'
+    prompt_parts = [_CLASSIFIER_PROMPT]
+    if history_messages:
+        prompt_parts.append(_format_history(history_messages))
+    prompt_parts.append(f'User message: "{message}"')
+    full_prompt = '\n\n'.join(prompt_parts)
 
     try:
         resp = model.generate_content(
             full_prompt,
-            # Force JSON-only output. When supported, this eliminates
-            # markdown fences and prose wrappers in one shot.
             generation_config={'response_mime_type': 'application/json'},
             request_options={'timeout': _GEMINI_TIMEOUT},
         )
         raw = (resp.text or '').strip()
-        normalised = _extract_json(raw)
-        parsed = json.loads(normalised)
+        parsed = json.loads(_extract_json(raw))
     except Exception as exc:
-        logger.exception(
-            'classify_intent failed for message=%r — falling back to general_chat. %s',
-            message[:120], exc,
-        )
-        return dict(_DEFAULT_INTENT)
+        logger.exception('classify_intent failed: %s', exc)
+        return _heuristic_intent(message)
 
     if not isinstance(parsed, dict):
-        logger.warning('classify_intent got non-dict JSON: %r', parsed)
-        return dict(_DEFAULT_INTENT)
+        return _heuristic_intent(message)
 
     intent = str(parsed.get('intent') or '').strip().lower()
     if intent not in _VALID_INTENTS:
         intent = 'general_chat'
+
+    product_ids = parsed.get('product_ids') or []
+    if not isinstance(product_ids, list):
+        product_ids = []
+    product_ids = [int(x) for x in product_ids if isinstance(x, (int, str)) and str(x).isdigit()]
 
     return {
         'intent': intent,
         'product': str(parsed.get('product') or ''),
         'location': str(parsed.get('location') or ''),
         'price_range': str(parsed.get('price_range') or ''),
+        'product_ids': product_ids,
     }
 
 
-# ─── 3. General chat handler ────────────────────────────────────────────── #
+_GREETING_RE = re.compile(
+    r'^(hello|hi|hey|muraho|mwaramutse|mwiriwe|amakuru|good\s+(morning|afternoon|evening))[\s!?,.:]*$',
+    re.I,
+)
+_SHOP_RE = re.compile(r'\b(shop|store|amaduka|iduka|vendor|seller)\b', re.I)
+_COMPARE_RE = re.compile(r'\b(compare|gereranya|vs|versus)\b', re.I)
+
+
+def _heuristic_intent(message):
+    """No-Gemini fallback. Rough but always returns a sane shape."""
+    text = (message or '').strip()
+    intent = 'general_chat'
+    if _GREETING_RE.match(text):
+        intent = 'general_chat'
+    elif _COMPARE_RE.search(text):
+        intent = 'product_compare'
+    elif _SHOP_RE.search(text):
+        intent = 'shop_search'
+    elif text:
+        intent = 'product_search'
+    return {**_DEFAULT_INTENT, 'intent': intent, 'product': text}
+
+
+# ─── Price range parsing ───────────────────────────────────────────────── #
+
+_NUM_RE = re.compile(r'(\d{1,3}(?:[,.]?\d{3})+|\d+)')
+
+
+def _parse_price_range(price_str):
+    """Best-effort extraction of (min, max) RWF from arbitrary text."""
+    if not price_str:
+        return None, None
+    text = price_str.lower()
+
+    nums = [int(n.replace(',', '').replace('.', '').replace(' ', ''))
+            for n in _NUM_RE.findall(text)]
+    if not nums:
+        return None, None
+
+    # "under X" / "below X" / "less than X" / "munsi ya X"
+    if re.search(r'\b(under|below|less\s*than|munsi)\b', text):
+        return None, nums[0]
+    # "over X" / "above X" / "more than X" / "hejuru ya X"
+    if re.search(r'\b(over|above|more\s*than|hejuru)\b', text):
+        return nums[0], None
+    # "between X and Y" / "X to Y" / "X-Y" / "from X to Y"
+    if len(nums) >= 2:
+        return nums[0], nums[1]
+    return None, nums[0]
+
+
+# ─── Reply generation (general_chat) ───────────────────────────────────── #
 
 _GENERAL_CHAT_TEMPLATE = (
-    "You are the Icyuzi Market AI assistant. Detect the user's language. "
-    "Speak Kinyarwanda or English depending on the user. Be friendly and "
-    "helpful. User: {message}"
+    "You are the Icyuzi Market AI assistant — a bilingual (English & Kinyarwanda) "
+    "shopping companion for Rwanda. Reply ONLY in {lang_label}.\n"
+    "Be friendly, concise (2-4 short sentences), and steer the user toward what "
+    "they can do here: search products, compare prices, find verified shops.\n"
+    "If the user asks about delivery, payment, returns, or how to sell on "
+    "Icyuzi, give a short factual answer.\n\n"
+    "{history}"
+    "User: {message}"
 )
 
-# Bilingual fallback shown when the AI is offline (no API key, network
-# error, etc.) so the chat box never goes silent.
-_OFFLINE_FALLBACK = (
-    "Hello! I'm the Icyuzi Market assistant. Right now I can't reach the "
-    "AI brain — please try again in a moment.\n"
-    "Muraho! Ndi umufasha wa Icyuzi Market. Ubu sinshobora gufata icyemezo "
-    "cy'ubwenge bw'ubukorano — gerageza nyuma y'umunota."
+_OFFLINE_FALLBACK = {
+    'en': "I can't reach the AI brain right now — please try again in a moment.",
+    'rw': "Ubu sinshobora gufata ubwenge bw'ubukorano — gerageza nyuma y'umunota.",
+}
+
+_PLATFORM_FAQ_RE = re.compile(
+    r'\b(how\s+(do\s+i|to)|delivery|deliver|pay|payment|momo|airtel|return|refund|'
+    r'sell|vendor|register|subscription|kugura|kwishyura|kugeza|kugurisha|'
+    r'gute|inama)\b',
+    re.I,
 )
 
 
-def general_chat(message: str) -> dict:
-    """Free-form bilingual response. Mirrors the user's language."""
+def general_chat(message, language, history_messages):
+    """Free-form Gemini reply, sticky to the session language."""
+    if _PLATFORM_FAQ_RE.search(message or ''):
+        # Cheap path for FAQ-style questions: bypass Gemini and return the
+        # canned platform info — accurate, no hallucination, no quota burn.
+        info = tools.get_platform_info(message)
+        return info.get('text') or _OFFLINE_FALLBACK[language]
+
     model = _configured_model()
     if model is None:
-        return {'type': 'text', 'data': _OFFLINE_FALLBACK}
+        return _OFFLINE_FALLBACK[language]
 
+    lang_label = 'Kinyarwanda' if language == 'rw' else 'English'
+    prompt = _GENERAL_CHAT_TEMPLATE.format(
+        lang_label=lang_label,
+        history=_format_history(history_messages),
+        message=message,
+    )
     try:
         resp = model.generate_content(
-            _GENERAL_CHAT_TEMPLATE.format(message=message),
+            prompt,
             request_options={'timeout': _GEMINI_TIMEOUT},
         )
         text = (resp.text or '').strip()
-        if not text:
-            return {'type': 'text', 'data': _OFFLINE_FALLBACK}
-        return {'type': 'text', 'data': text}
+        return text or _OFFLINE_FALLBACK[language]
     except Exception as exc:
         logger.exception('general_chat failed: %s', exc)
-        return {'type': 'text', 'data': _OFFLINE_FALLBACK}
+        return _OFFLINE_FALLBACK[language]
 
 
-# ─── 4. Search/compare handlers (mocks) ─────────────────────────────────── #
+# ─── Suggestion chips ──────────────────────────────────────────────────── #
 
-def handle_product_search(intent: dict) -> dict:
-    return {'type': 'text', 'data': 'Search handler coming soon.'}
+_SUGGESTIONS = {
+    'product_search': {
+        'en': ['Cheaper options', 'Different brand', 'Compare top picks'],
+        'rw': ['Birahendutse', 'Ubundi bwoko', 'Gereranya'],
+    },
+    'shop_search': {
+        'en': ['View their products', 'Browse more shops'],
+        'rw': ['Reba ibicuruzwa', 'Andi maduka'],
+    },
+    'product_compare': {
+        'en': ['More options', 'Cheapest pick', 'Premium picks'],
+        'rw': ['Ibindi', 'Irahendutse', 'Byiza cyane'],
+    },
+    'general_chat': {
+        'en': ['Phones', 'Fashion', 'Shops', 'Help'],
+        'rw': ['Telefoni', 'Imyambaro', 'Amaduka', 'Gufasha'],
+    },
+}
 
 
-def handle_shop_search(intent: dict) -> dict:
-    return {'type': 'text', 'data': 'Search handler coming soon.'}
+def _suggestions_for(intent_name, language):
+    return _SUGGESTIONS.get(intent_name, _SUGGESTIONS['general_chat']).get(language, _SUGGESTIONS[intent_name]['en'])
 
 
-def handle_compare(intent: dict) -> dict:
-    return {'type': 'text', 'data': 'Search handler coming soon.'}
+# ─── Search handlers (real implementations) ────────────────────────────── #
+
+def _no_results_text(query, language):
+    if language == 'rw':
+        return f"Sinshoboye kubona ibicuruzwa byihuje na \"{query}\". Gerageza ijambo rindi."
+    return f"I couldn't find products matching \"{query}\". Try a different keyword."
 
 
-# ─── 2. Main router ─────────────────────────────────────────────────────── #
+def handle_product_search(intent, language, request):
+    """Dispatch to tools.search_products and shape the response."""
+    query = (intent.get('product') or '').strip()
+    if not query:
+        return {
+            'text': _no_results_text('your search', language),
+            'products': [],
+            'shops': [],
+        }
+    min_price, max_price = _parse_price_range(intent.get('price_range') or '')
+    result = tools.search_products(
+        query=query,
+        min_price=min_price,
+        max_price=max_price,
+        request=request,
+    )
+    products = result.get('data') or []
+    if products:
+        if language == 'rw':
+            text = f"Nabonye ibicuruzwa {len(products)} bihuje na \"{query}\"."
+            if max_price:
+                text += f" Munsi ya {max_price:,} RWF."
+        else:
+            text = f"Found {len(products)} products matching \"{query}\"."
+            if max_price:
+                text += f" Under {max_price:,} RWF."
+    else:
+        text = _no_results_text(query, language)
+
+    return {'text': text, 'products': products, 'shops': []}
+
+
+def handle_shop_search(intent, language, request):
+    """Dispatch to tools.find_shops and shape the response."""
+    query = (intent.get('product') or 'shop').strip() or 'shop'
+    location = (intent.get('location') or '').strip() or None
+    result = tools.find_shops(query=query, location=location, request=request)
+    shops = result.get('data') or []
+    if shops:
+        if language == 'rw':
+            text = f"Nabonye amaduka {len(shops)}"
+            if location:
+                text += f" muri {location}"
+            text += '.'
+        else:
+            text = f"Found {len(shops)} shops"
+            if location:
+                text += f" in {location}"
+            text += '.'
+    else:
+        if language == 'rw':
+            text = 'Sinshoboye kubona amaduka. Gerageza ijambo rindi.'
+        else:
+            text = "I couldn't find any matching shops. Try a different keyword."
+    return {'text': text, 'products': [], 'shops': shops}
+
+
+def handle_compare(intent, language, request):
+    """Phase 1 comparison: fetch the two products by ID and show them.
+
+    If fewer than 2 IDs were extracted, fall back to running a product
+    search and surfacing the top two for the user to compare.
+    """
+    ids = list(intent.get('product_ids') or [])
+    products = []
+
+    if len(ids) >= 2:
+        result = tools.compare_items(ids[0], ids[1], request=request)
+        data = result.get('data') or {}
+        a, b = data.get('item_a'), data.get('item_b')
+        if a:
+            products.append(a)
+        if b:
+            products.append(b)
+
+    if len(products) < 2 and intent.get('product'):
+        # Fall back to a normal search and pick the top two.
+        search_result = tools.search_products(
+            query=intent['product'],
+            request=request,
+        )
+        products = (search_result.get('data') or [])[:2]
+
+    if len(products) >= 2:
+        if language == 'rw':
+            text = (
+                f"Dore kugereranya: **{products[0].get('name')}** "
+                f"({products[0].get('price_formatted')}) na "
+                f"**{products[1].get('name')}** "
+                f"({products[1].get('price_formatted')})."
+            )
+        else:
+            text = (
+                f"Here's a comparison: **{products[0].get('name')}** "
+                f"({products[0].get('price_formatted')}) vs "
+                f"**{products[1].get('name')}** "
+                f"({products[1].get('price_formatted')})."
+            )
+    else:
+        if language == 'rw':
+            text = "Sinshoboye kubona ibicuruzwa bihagije byo kugereranya. Mbwira amazina."
+        else:
+            text = "I couldn't find enough products to compare. Tell me the names you have in mind."
+    return {'text': text, 'products': products, 'shops': []}
+
+
+# ─── Session helpers ───────────────────────────────────────────────────── #
+
+def _resolve_session(request, session_id, language_hint):
+    """Get or create a ChatSession. Attaches the authenticated user when
+    available so cross-device handoff is possible later.
+    """
+    user = request.user if request.user.is_authenticated else None
+    session = None
+    if session_id:
+        try:
+            # Bad UUIDs raise ValueError; missing rows just return None.
+            session = ChatSession.objects.filter(id=session_id).first()
+        except (ValueError, TypeError):
+            session = None
+
+    if session is None:
+        session = ChatSession.objects.create(
+            user=user,
+            language=language_hint or 'en',
+        )
+    elif user and session.user_id != getattr(user, 'id', None):
+        # Adopt the session under the now-logged-in user.
+        session.user = user
+        session.save(update_fields=['user'])
+
+    return session
+
+
+def _recent_messages(session, limit=_HISTORY_TURNS):
+    """Last `limit` messages in chronological order."""
+    qs = session.messages.order_by('-created_at')[:limit]
+    return list(reversed(list(qs)))
+
+
+# ─── Main router ───────────────────────────────────────────────────────── #
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def ai_assistant(request):
-    """POST /api/chat/  body: {"message": "..."}"""
-    message = (request.data.get('message') or '').strip()
-    if not message:
+    """POST /api/chat/
+
+    Body:
+      {
+        "message":    "...",
+        "language":   "en" | "rw"   (optional client hint)
+        "session_id": "<uuid>"      (optional — created on first turn)
+      }
+
+    Response:
+      {
+        "text":            "...",
+        "products":        [...],
+        "shops":           [...],
+        "suggestions":     ["chip 1", "chip 2"],
+        "corrected_query": "samsung" | null,
+        "session_id":      "<uuid>",
+        "language":        "en" | "rw",
+        "intent":          {...}
+      }
+    """
+    raw_message = (request.data.get('message') or '').strip()
+    if not raw_message:
         return Response(
             {'error': 'message field is required.'},
             status=http_status.HTTP_400_BAD_REQUEST,
         )
 
-    intent = classify_intent(message)
-    logger.info('chat intent=%s product=%r message=%r',
-                intent['intent'], intent.get('product'), message[:120])
+    client_lang = (request.data.get('language') or '').lower().strip()
+    if client_lang not in ('en', 'rw'):
+        client_lang = None
+
+    session_id = request.data.get('session_id')
+    session = _resolve_session(request, session_id, client_lang)
+
+    # Sticky language: detect using the session's current language as the
+    # hint, then update if the new message is decisively in the other lang.
+    detected_lang = detect_language(raw_message, hint=session.language)
+    if detected_lang != session.language:
+        session.language = detected_lang
+        session.save(update_fields=['language'])
+
+    cleaned, corrected = expand_query(raw_message, language=detected_lang)
+
+    # Save the user turn before classification so it shows in history if
+    # the next request fires before this one finishes.
+    ChatMessage.objects.create(
+        session=session,
+        role='user',
+        content=raw_message,
+    )
+
+    history = _recent_messages(session)
+    # Classify on the brand-corrected text — improves recall without hiding
+    # the original input from the user.
+    intent = classify_intent(corrected or cleaned, history_messages=history)
+    logger.info(
+        'chat session=%s intent=%s product=%r location=%r',
+        session.id, intent['intent'], intent.get('product'), intent.get('location'),
+    )
 
     if intent['intent'] == 'product_search':
-        result = handle_product_search(intent)
+        result = handle_product_search(intent, detected_lang, request)
     elif intent['intent'] == 'shop_search':
-        result = handle_shop_search(intent)
+        result = handle_shop_search(intent, detected_lang, request)
     elif intent['intent'] == 'product_compare':
-        result = handle_compare(intent)
+        result = handle_compare(intent, detected_lang, request)
     else:
-        result = general_chat(message)
+        text = general_chat(raw_message, detected_lang, history)
+        result = {'text': text, 'products': [], 'shops': []}
 
-    return Response({**result, 'intent': intent})
+    text = result.get('text') or ''
+    products = result.get('products') or []
+    shops = result.get('shops') or []
+
+    # Persist the assistant turn
+    ChatMessage.objects.create(
+        session=session,
+        role='assistant',
+        content=text,
+        intent=intent,
+    )
+
+    return Response({
+        'text': text,
+        'products': products,
+        'shops': shops,
+        'suggestions': _suggestions_for(intent['intent'], detected_lang),
+        'corrected_query': corrected,
+        'session_id': str(session.id),
+        'language': detected_lang,
+        'intent': intent,
+    })
