@@ -66,9 +66,13 @@ class Command(BaseCommand):
             api_key = os.environ.get('GEMINI_API_KEY')
             if not api_key:
                 return None
+            # Same env-override as chat.search — override via GEMINI_EMBED_MODEL
+            # when Google retires the default. Default is the current GA
+            # embedding model on v1beta.
+            model_name = os.environ.get('GEMINI_EMBED_MODEL', 'models/gemini-embedding-001')
             genai.configure(api_key=api_key)
             resp = genai.embed_content(
-                model='models/text-embedding-004',
+                model=model_name,
                 content=(text or '')[:2000],
                 task_type='retrieval_document',
             )
