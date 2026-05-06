@@ -34,9 +34,10 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from .models import ChatMessage, ChatSession
+from .models import ChatMessage, ChatSession, UserBehaviorEvent
 from .preprocess import detect_language, expand_query
 from . import tools
+from . import search as hybrid
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,13 @@ _CLASSIFIER_PROMPT = (
     "- location:   province/district/sector if mentioned (e.g. \"Kigali\")\n"
     "- price_range: free-form like \"under 100000\" or \"50000-150000\" if mentioned\n"
     "- product_ids: list of integer product IDs the user names (empty list if none)\n\n"
+    "Kinyarwanda hints (informal phrasings, do NOT echo the gloss):\n"
+    "- \"telefone idahenze\"     → cheap phone        (product_search)\n"
+    "- \"mudasobwa nshya\"        → new laptop         (product_search)\n"
+    "- \"amaduka i Kigali\"       → shops in Kigali    (shop_search)\n"
+    "- \"gereranya iPhone na Tecno\" → compare iPhone vs Tecno (product_compare)\n"
+    "- \"ndashaka inkweto z'umuhungu\" → I want boys' shoes (product_search)\n"
+    "- \"kuntu kugura?\" / \"gute mfasha?\" → how to buy / how do I → general_chat\n\n"
     "Return ONLY strict JSON:\n"
     '{"intent": "...", "product": "...", "location": "...", "price_range": "...", "product_ids": []}'
 )
@@ -308,7 +316,7 @@ def _no_results_text(query, language):
 
 
 def handle_product_search(intent, language, request):
-    """Dispatch to tools.search_products and shape the response."""
+    """Dispatch to hybrid search + shape the response."""
     query = (intent.get('product') or '').strip()
     if not query:
         return {
@@ -317,13 +325,21 @@ def handle_product_search(intent, language, request):
             'shops': [],
         }
     min_price, max_price = _parse_price_range(intent.get('price_range') or '')
-    result = tools.search_products(
-        query=query,
+    location = (intent.get('location') or '').strip() or None
+    user = request.user if request.user.is_authenticated else None
+
+    # Phase 2: hybrid search (MySQL FULLTEXT + Gemini embedding rerank +
+    # personalisation + location boost). Falls back to keyword-only when
+    # embeddings are missing or DB is SQLite.
+    products = hybrid.hybrid_search(
+        query,
+        language=language,
+        user=user,
+        location=location,
         min_price=min_price,
         max_price=max_price,
         request=request,
     )
-    products = result.get('data') or []
     if products:
         if language == 'rw':
             text = f"Nabonye ibicuruzwa {len(products)} bihuje na \"{query}\"."
@@ -365,15 +381,18 @@ def handle_shop_search(intent, language, request):
 
 
 def handle_compare(intent, language, request):
-    """Phase 1 comparison: fetch the two products by ID and show them.
+    """Compare two products and tag each with a `comparison_label` badge
+    (BEST_VALUE / MOST_POPULAR / PREMIUM_PICK / HIGHEST_RATED).
 
     If fewer than 2 IDs were extracted, fall back to running a product
-    search and surfacing the top two for the user to compare.
+    search and surfacing the top two — then run the same badge logic so
+    the frontend always gets meaningful labels.
     """
     ids = list(intent.get('product_ids') or [])
     products = []
 
     if len(ids) >= 2:
+        # Direct path — tools.compare_items already runs assign_comparison_badges.
         result = tools.compare_items(ids[0], ids[1], request=request)
         data = result.get('data') or {}
         a, b = data.get('item_a'), data.get('item_b')
@@ -383,12 +402,27 @@ def handle_compare(intent, language, request):
             products.append(b)
 
     if len(products) < 2 and intent.get('product'):
-        # Fall back to a normal search and pick the top two.
-        search_result = tools.search_products(
-            query=intent['product'],
+        # Fall back to hybrid search and badge the top two manually.
+        search_dicts = hybrid.hybrid_search(
+            intent['product'],
+            language=language,
+            user=request.user if request.user.is_authenticated else None,
             request=request,
+            limit=2,
         )
-        products = (search_result.get('data') or [])[:2]
+        if len(search_dicts) >= 2:
+            from products.models import Product
+            top_ids = [d['id'] for d in search_dicts[:2]]
+            id_to_product = {
+                p.id: p for p in
+                Product.objects.filter(id__in=top_ids)
+                .select_related('vendor__vendor_profile', 'category')
+                .prefetch_related('reviews')
+            }
+            ordered = [(d, id_to_product.get(d['id'])) for d in search_dicts[:2]]
+            ordered = [(d, p) for d, p in ordered if p is not None]
+            tools.assign_comparison_badges([d for d, _ in ordered], [p for _, p in ordered])
+            products = [d for d, _ in ordered]
 
     if len(products) >= 2:
         if language == 'rw':
@@ -534,6 +568,19 @@ def ai_assistant(request):
         content=text,
         intent=intent,
     )
+
+    # Log a behavior event for the personalisation re-ranker. Authenticated
+    # users only — the FK is non-null, and anonymous events would not help
+    # personalisation anyway. Best-effort: never fail the response over it.
+    if request.user.is_authenticated:
+        try:
+            UserBehaviorEvent.objects.create(
+                user=request.user,
+                event='search',
+                query=raw_message[:255],
+            )
+        except Exception as exc:
+            logger.warning('UserBehaviorEvent log (search) failed: %s', exc)
 
     return Response({
         'text': text,
