@@ -41,7 +41,9 @@ from . import search as hybrid
 
 logger = logging.getLogger(__name__)
 
-_MODEL_NAME = 'gemini-1.5-flash'
+# Override via the GEMINI_MODEL env var when Google retires the default.
+# Older defaults that no longer work: 'gemini-1.5-flash', 'gemini-1.5-pro'.
+_MODEL_NAME = os.environ.get('GEMINI_MODEL', 'gemini-2.0-flash')
 _GEMINI_TIMEOUT = 12  # seconds — prevents a stuck request from holding a worker
 _HISTORY_TURNS = 6    # how many prior messages to include in the classifier prompt
 

@@ -50,7 +50,9 @@ logger = logging.getLogger(__name__)
 
 CANDIDATE_LIMIT = 50            # how many rows FTS recalls before rerank
 EMBEDDING_CACHE_SECONDS = 300   # query embedding cache TTL (5 min)
-EMBEDDING_DIM = 768             # Gemini text-embedding-004
+# Override via GEMINI_EMBED_MODEL when Google retires the default.
+# Older defaults that no longer work: 'models/text-embedding-004'.
+EMBEDDING_MODEL = os.environ.get('GEMINI_EMBED_MODEL', 'models/gemini-embedding-001')
 PERSONAL_BOOST = 0.10           # cosine + 0.10 if product matches a user's top category
 LOCATION_BOOST = 0.15           # cosine + 0.15 if vendor is in user's district
 RECENT_BEHAVIOR_DAYS = 30       # window for personalisation
@@ -71,7 +73,7 @@ def _gemini_embed(text: str) -> Optional[list[float]]:
         import google.generativeai as genai  # imported here to avoid hard dep
         genai.configure(api_key=api_key)
         resp = genai.embed_content(
-            model='models/text-embedding-004',
+            model=EMBEDDING_MODEL,
             content=text[:2000],
             task_type='retrieval_query',
         )
