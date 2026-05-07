@@ -492,15 +492,23 @@ class ShopViewSet(viewsets.ModelViewSet):
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Categories are read-only for public, managed via Admin (not exposed here).
-    Returns every category that has at least one active product, annotated with
-    product_count and shop_count so the frontend can display e.g. "Electronics (12)".
+    Public callers see only categories with at least one active product
+    (annotated with product_count) so empty categories are hidden from
+    storefront browsing. Admin / Catalog Manager callers see EVERY category
+    in the database (paginated off) so the Add Product form can list them all.
     """
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
 
     def get_authenticators(self):
+        # Strip authenticators on anonymous public GETs so the storefront
+        # never pays the JWT decode cost. When a Bearer token is present we
+        # still process it — admin / catalog-manager callers need their user
+        # identity attached so they can see ALL categories.
         if self.request.method == 'GET':
-            return []
+            auth_header = self.request.META.get('HTTP_AUTHORIZATION', '') if hasattr(self, 'request') else ''
+            if not auth_header:
+                return []
         return super().get_authenticators()
 
     def get_permissions(self):
@@ -508,19 +516,32 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
             return [AllowAny()]
         return [IsAuthenticated()]
 
+    def _is_privileged(self):
+        user = getattr(self.request, 'user', None)
+        if not (user and user.is_authenticated):
+            return False
+        if user.is_superuser or user.is_staff:
+            return True
+        return getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+
+    def paginate_queryset(self, queryset):
+        # Disable pagination for privileged callers so the Add Product
+        # dropdown receives every category in one response.
+        if self._is_privileged():
+            return None
+        return super().paginate_queryset(queryset)
+
     def get_queryset(self):
-        return (
-            Category.objects
-            .annotate(
-                product_count=Count(
-                    'products',
-                    filter=Q(products__is_active=True),
-                    distinct=True,
-                ),
-            )
-            .filter(product_count__gte=1)
-            .order_by('?')
+        qs = Category.objects.annotate(
+            product_count=Count(
+                'products',
+                filter=Q(products__is_active=True),
+                distinct=True,
+            ),
         )
+        if self._is_privileged():
+            return qs.order_by('name_en')
+        return qs.filter(product_count__gte=1).order_by('?')
 
 class ProductViewSet(viewsets.ModelViewSet):
     """

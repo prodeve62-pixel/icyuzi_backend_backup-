@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
-from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, require_role
+from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, IsAdminOrCatalogManager, require_role
 from .throttles import AuthRateThrottle
 
 User = get_user_model()
@@ -868,9 +868,15 @@ def get_all_users(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsStaffRole])
+@permission_classes([IsAdminOrCatalogManager])
 def get_all_vendors(request):
-    """Staff only: Get all vendor profiles"""
+    """
+    Admin / Catalog Manager: get every vendor profile.
+
+    Returns ALL vendors regardless of approval/subscription state, ordered
+    newest-first, so the Add Product page can populate its vendor dropdown
+    without hiding inactive or pending shops.
+    """
 
     try:
         vendors = VendorProfile.objects.select_related(
@@ -884,7 +890,7 @@ def get_all_vendors(request):
                 distinct=True,
             ),
             total_views=Coalesce(Sum('user__products__view_count'), 0),
-        ).all()
+        ).order_by('-created_at')
         serializer = VendorProfileSerializer(vendors, many=True, context={'request': request})
         return Response(serializer.data)
     except Exception as e:
