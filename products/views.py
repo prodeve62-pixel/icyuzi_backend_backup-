@@ -493,8 +493,12 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Public, unpaginated category list — used by every page that needs a
     category dropdown: the storefront, the signup form, the vendor "Add
-    Product" page, and the admin / catalog-manager tools. Returns every
-    Category row ordered alphabetically.
+    Product" page, and the admin / catalog-manager tools.
+
+    Each row is annotated with `product_count` — the number of active
+    products belonging to publicly visible shops in that category — and
+    rows are sorted by that count descending so the busiest categories
+    surface first in the storefront sidebar.
     """
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
@@ -502,7 +506,29 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        return Category.objects.all().order_by('name_en')
+        # Mirror _public_shop_q() but expressed against the Product side
+        # of the join: an active paid shop, or a shop still in its 24-hour
+        # free-trial window.
+        today = dj_timezone.now().date()
+        grace_cutoff = dj_timezone.now() - timedelta(hours=24)
+        visible_shop_q = (
+            Q(products__vendor__vendor_profile__is_approved=True,
+              products__vendor__vendor_profile__subscription_expiry__isnull=False,
+              products__vendor__vendor_profile__subscription_expiry__gte=today)
+            | Q(products__vendor__vendor_profile__is_approved=False,
+                products__vendor__vendor_profile__created_at__gte=grace_cutoff)
+        )
+        return (
+            Category.objects
+            .annotate(
+                product_count=Count(
+                    'products',
+                    filter=Q(products__is_active=True) & visible_shop_q,
+                    distinct=True,
+                ),
+            )
+            .order_by('-product_count', 'name_en')
+        )
 
 
 class PublicCategoryViewSet(viewsets.ReadOnlyModelViewSet):
