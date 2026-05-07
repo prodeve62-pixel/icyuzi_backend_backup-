@@ -1,116 +1,42 @@
 """
-Tool definitions and executor functions for the Icyuzi Assistant.
+Tool executors for the Icyuzi Assistant intent-router.
 
 Each executor returns a dict with two keys:
-  'text'  – a concise summary string sent back to Claude as the tool result
-  'data'  – the raw structured objects forwarded to the frontend for rendering cards
+  'text'  – a concise human-readable summary
+  'data'  – the structured objects the frontend renders as cards / details
+
+These are called directly from chat/views.py based on the classified intent —
+there is no Gemini function-calling layer.
 """
 import json
-from django.utils import timezone
+
 from config.image_utils import safe_image_url
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Tool schema definitions (Anthropic function-calling format)
-# ─────────────────────────────────────────────────────────────────────────────
-
-TOOL_DEFINITIONS = [
-    {
-        "name": "search_products",
-        "description": (
-            "Search for products listed on Icyuzi Market by keyword, price range, or category. "
-            "Use this when the user is looking for a specific item, type of product, or asking "
-            "what is available. Do NOT use for shop discovery — use find_shops for that."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Search keywords, e.g. 'leather shoes', 'Samsung phone', 'umugati'",
-                },
-                "min_price": {
-                    "type": "number",
-                    "description": "Minimum price in RWF (optional)",
-                },
-                "max_price": {
-                    "type": "number",
-                    "description": "Maximum price in RWF (optional)",
-                },
-                "category": {
-                    "type": "string",
-                    "description": "Category name to filter by, e.g. 'Electronics', 'Fashion' (optional)",
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "find_shops",
-        "description": (
-            "Find vendor shops on Icyuzi Market. Use this when the user wants to discover shops, "
-            "find a specific store, or browse vendors in a particular area or category."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Shop name or type, e.g. 'electronics', 'Kigali Fashion House'",
-                },
-                "location": {
-                    "type": "string",
-                    "description": "District or area in Rwanda, e.g. 'Kicukiro', 'Gasabo' (optional)",
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "compare_items",
-        "description": (
-            "Compare two specific products side by side. Use this when the user wants to compare "
-            "two items — pass the integer product IDs (from a prior search_products result)."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "item_a": {
-                    "type": "integer",
-                    "description": "ID of the first product to compare",
-                },
-                "item_b": {
-                    "type": "integer",
-                    "description": "ID of the second product to compare",
-                },
-            },
-            "required": ["item_a", "item_b"],
-        },
-    },
-    {
-        "name": "get_platform_info",
-        "description": (
-            "Get information about how Icyuzi Market works: delivery, payment methods (MTN MoMo, "
-            "Airtel Money), return policy, seller registration, and subscription plans. "
-            "Use this when the user asks general 'how does this work' questions."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "question": {
-                    "type": "string",
-                    "description": "The user's specific question, e.g. 'How do I pay?', 'Do you deliver?'",
-                }
-            },
-            "required": ["question"],
-        },
-    },
-]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Executor helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _vendor_trust_signals(product):
+    """Return vendor trust booleans for a product card.
+
+    Cheap — reads only fields already present on the prefetched
+    vendor_profile. The frontend renders icons (verified, premium) when
+    these flags are truthy.
+    """
+    try:
+        vendor = product.vendor
+    except Exception:
+        return {'is_verified': False, 'vendor_tier': None}
+    try:
+        profile = vendor.vendor_profile
+    except Exception:
+        profile = None
+    return {
+        'is_verified': bool(getattr(vendor, 'is_verified', False)),
+        'vendor_tier': getattr(profile, 'vendor_tier', None) if profile else None,
+    }
+
 
 def _product_to_dict(product, request=None):
     """Serialise a Product instance to a JSON-safe dict for the frontend."""
@@ -120,10 +46,15 @@ def _product_to_dict(product, request=None):
         image_url = safe_image_url(main_image.image, request, created_at=product.created_at)
 
     shop_name = None
+    vendor_id = None
     try:
-        shop_name = product.vendor.vendor_profile.shop_name
+        vendor = product.vendor
+        vendor_id = vendor.id
+        shop_name = vendor.vendor_profile.shop_name
     except Exception:
         pass
+
+    trust = _vendor_trust_signals(product)
 
     return {
         "id": product.id,
@@ -136,8 +67,15 @@ def _product_to_dict(product, request=None):
         "image": image_url,
         "category": product.category.name_en if product.category else None,
         "shop_name": shop_name,
+        "vendor_id": vendor_id,
         "view_count": product.view_count,
         "like_count": product.like_count,
+        # Vendor trust signals — frontend renders matching icons
+        "is_verified": trust['is_verified'],
+        "vendor_tier": trust['vendor_tier'],
+        # Phase 2: filled in by `assign_comparison_badges` when the user
+        # asks for a comparison. None for normal product searches.
+        "comparison_label": None,
     }
 
 
@@ -146,6 +84,12 @@ def _vendor_to_dict(profile, request=None):
     image_url = None
     if profile.profile_image:
         image_url = safe_image_url(profile.profile_image, request, created_at=profile.created_at)
+
+    is_verified = False
+    try:
+        is_verified = bool(getattr(profile.user, 'is_verified', False))
+    except Exception:
+        pass
 
     return {
         "id": profile.id,
@@ -159,6 +103,9 @@ def _vendor_to_dict(profile, request=None):
         "category": profile.category.name_en if profile.category else None,
         "district": profile.district.name_en if profile.district else None,
         "url": f"https://icyuzi.rw/@{profile.handle}" if profile.handle else None,
+        # Vendor trust signals — frontend renders matching icons
+        "is_verified": is_verified,
+        "vendor_tier": getattr(profile, 'vendor_tier', None),
     }
 
 
@@ -329,22 +276,106 @@ def get_product_details(product_id, request=None):
     return {'text': text, 'data': base}
 
 
+def _avg_rating(product):
+    """Best-effort average review rating, 0.0 if none."""
+    try:
+        from django.db.models import Avg
+        result = product.reviews.aggregate(avg=Avg('rating'))
+        return float(result.get('avg') or 0.0)
+    except Exception:
+        return 0.0
+
+
+# Badge keys are deliberately stable strings — the frontend i18n layer
+# maps them to localised labels (assistant.badge.best_value, etc.).
+BADGE_BEST_VALUE   = 'BEST_VALUE'
+BADGE_MOST_POPULAR = 'MOST_POPULAR'
+BADGE_PREMIUM_PICK = 'PREMIUM_PICK'
+BADGE_HIGHEST_RATED = 'HIGHEST_RATED'
+
+
+def assign_comparison_badges(product_dicts, products):
+    """Mutate `product_dicts` in place to add `comparison_label` per item.
+
+    Each item in the comparison set gets exactly ONE badge so the user
+    sees a clear takeaway. Priority order:
+        HIGHEST_RATED   — rating ≥ 4.5 wins ties
+        PREMIUM_PICK    — vendor on the PREMIUM tier
+        MOST_POPULAR    — top engagement (views + likes)
+        BEST_VALUE      — cheapest with rating ≥ 3.5
+
+    Items without a clear claim receive no badge (None).
+    """
+    if not product_dicts:
+        return product_dicts
+
+    # Pre-compute axis values lined up with `products` order
+    axes = []
+    for pd, p in zip(product_dicts, products):
+        axes.append({
+            'price': float(pd.get('price') or 0.0),
+            'engagement': int(pd.get('view_count') or 0) + int(pd.get('like_count') or 0),
+            'tier': pd.get('vendor_tier'),
+            'rating': _avg_rating(p),
+        })
+
+    used = set()  # indices that already got a badge
+
+    # 1. HIGHEST_RATED — best rating ≥ 4.5
+    candidates = [(i, a['rating']) for i, a in enumerate(axes) if a['rating'] >= 4.5]
+    if candidates:
+        i = max(candidates, key=lambda t: t[1])[0]
+        product_dicts[i]['comparison_label'] = BADGE_HIGHEST_RATED
+        used.add(i)
+
+    # 2. PREMIUM_PICK — first remaining product on PREMIUM tier
+    for i, a in enumerate(axes):
+        if i in used:
+            continue
+        if a['tier'] == 'PREMIUM':
+            product_dicts[i]['comparison_label'] = BADGE_PREMIUM_PICK
+            used.add(i)
+            break
+
+    # 3. MOST_POPULAR — top engagement among the rest
+    remaining = [(i, a['engagement']) for i, a in enumerate(axes) if i not in used]
+    if remaining:
+        i, top = max(remaining, key=lambda t: t[1])
+        if top > 0:
+            product_dicts[i]['comparison_label'] = BADGE_MOST_POPULAR
+            used.add(i)
+
+    # 4. BEST_VALUE — cheapest among the rest with rating ≥ 3.5 (or any
+    #    remaining if nothing meets the rating bar).
+    remaining = [(i, axes[i]) for i in range(len(axes)) if i not in used]
+    if remaining:
+        eligible = [(i, a) for i, a in remaining if a['rating'] >= 3.5]
+        pool = eligible or remaining
+        i, _ = min(pool, key=lambda t: t[1]['price'])
+        product_dicts[i]['comparison_label'] = BADGE_BEST_VALUE
+
+    return product_dicts
+
+
 def compare_items(item_a_id, item_b_id, request=None):
     """
-    Fetch two products by ID and return their specs for Claude to compare.
+    Fetch two products by ID and return their specs with comparison
+    badges (BEST_VALUE / MOST_POPULAR / PREMIUM_PICK / HIGHEST_RATED).
     """
     from products.models import Product
 
+    products = []
     results = {}
     missing = []
     for label, pid in [("item_a", item_a_id), ("item_b", item_b_id)]:
         try:
             p = (
                 Product.objects.select_related('vendor__vendor_profile', 'category')
-                .prefetch_related('images')
+                .prefetch_related('images', 'reviews')
                 .get(pk=pid, is_active=True)
             )
             results[label] = _product_to_dict(p, request)
+            products.append(p)
         except Product.DoesNotExist:
             missing.append(str(pid))
 
@@ -352,7 +383,11 @@ def compare_items(item_a_id, item_b_id, request=None):
         text = f"Could not find product(s) with ID(s): {', '.join(missing)}. Please check the IDs."
         return {"text": text, "data": results}
 
-    a, b = results["item_a"], results["item_b"]
+    # Apply badges. The dict order matches the iteration above.
+    dicts_in_order = [results['item_a'], results['item_b']]
+    assign_comparison_badges(dicts_in_order, products)
+
+    a, b = results['item_a'], results['item_b']
     text = (
         f"Comparison: '{a['name']}' ({a['price_formatted']}) from {a['shop_name']} "
         f"vs '{b['name']}' ({b['price_formatted']}) from {b['shop_name']}. "
@@ -422,48 +457,3 @@ def get_platform_info(question):
     return {"text": text, "data": relevant}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Dispatcher
-# ─────────────────────────────────────────────────────────────────────────────
-
-def execute_tool(tool_name: str, tool_input: dict, request=None) -> dict:
-    """
-    Dispatch a Claude tool call to the correct executor.
-    Returns {"text": str, "data": any} — text goes back to Claude, data to frontend.
-    """
-    try:
-        if tool_name == "search_products":
-            return search_products(
-                query=tool_input["query"],
-                min_price=tool_input.get("min_price"),
-                max_price=tool_input.get("max_price"),
-                category=tool_input.get("category"),
-                sort_by=tool_input.get("sort_by", "relevance"),
-                request=request,
-            )
-        elif tool_name == "find_shops":
-            return find_shops(
-                query=tool_input["query"],
-                location=tool_input.get("location"),
-                request=request,
-            )
-        elif tool_name == "get_product_details":
-            return get_product_details(
-                product_id=tool_input["product_id"],
-                request=request,
-            )
-        elif tool_name == "compare_items":
-            return compare_items(
-                item_a_id=tool_input["item_a"],
-                item_b_id=tool_input["item_b"],
-                request=request,
-            )
-        elif tool_name == "get_platform_info":
-            return get_platform_info(question=tool_input["question"])
-        else:
-            return {"text": f"Unknown tool: {tool_name}", "data": None}
-    except Exception as exc:
-        return {
-            "text": f"Tool '{tool_name}' encountered an error: {exc}",
-            "data": None,
-        }

@@ -49,11 +49,11 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         # Email verification gate: refuse to issue tokens to users who have
         # not proven ownership of their email address. Existing users were
-        # grandfathered in by migration 0032; only accounts created after
+        # grandfathered in by migration 0034; only accounts created after
         # that migration that haven't yet completed verification get blocked.
         # We return (not raise) the structured payload so the view can emit
         # a clean 400 with proper booleans, not DRF's list-wrapped error shape.
-        if not user.is_verified:
+        if not user.email_verified:
             return {
                 'requires_verification': True,
                 'email': user.email,
@@ -649,6 +649,25 @@ class RegisterSerializer(serializers.ModelSerializer):
         if value not in self._ALLOWED_ROLES:
             raise serializers.ValidationError(
                 "Invalid role. Allowed values at registration: CUSTOMER, VENDOR."
+            )
+        return value
+
+    def validate_email(self, value):
+        """
+        Reject duplicate registrations. Django's AbstractUser does not
+        enforce email uniqueness at the DB level, so we enforce it here.
+
+        Intentionally vague error message: we never confirm whether an
+        address is already registered. Tells legit users to log in instead;
+        denies attackers an easy account-enumeration oracle.
+        """
+        normalized = (value or '').strip().lower()
+        if not normalized:
+            raise serializers.ValidationError("Email is required.")
+        if User.objects.filter(email__iexact=normalized).exists():
+            raise serializers.ValidationError(
+                "Could not create account. If you already have an account, "
+                "please sign in or use the password reset flow."
             )
         return value
 
