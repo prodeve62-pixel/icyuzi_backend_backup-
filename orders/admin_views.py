@@ -7,9 +7,9 @@ PATCH /api/admin/orders/<pk>/status/   — admin status update
 Both endpoints require admin / catalog-manager / staff access.
 """
 import threading
+from datetime import datetime
 
-from django.db.models import Q
-from rest_framework import filters, status as drf_status
+from rest_framework import filters, serializers, status as drf_status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.generics import ListAPIView
 from rest_framework.pagination import PageNumberPagination
@@ -26,6 +26,49 @@ from .views import send_status_update_email
 _VALID_STATUSES = {choice[0] for choice in Order.STATUS_CHOICES}
 
 
+class AdminOrderSerializer(OrderSerializer):
+    """
+    Admin-only orders payload — adds vendor / shop visibility on top of the
+    base OrderSerializer. An order can carry items from multiple vendors,
+    so `vendors` is a list; `vendor_name` and `shop_name` are convenience
+    fields populated from the first item (most orders are single-vendor).
+    """
+    vendors = serializers.SerializerMethodField()
+    vendor_name = serializers.SerializerMethodField()
+    shop_name = serializers.SerializerMethodField()
+
+    class Meta(OrderSerializer.Meta):
+        fields = OrderSerializer.Meta.fields + ['vendors', 'vendor_name', 'shop_name']
+
+    @staticmethod
+    def _vendor_rows(obj):
+        seen = {}
+        for item in obj.order_items.all():
+            product = getattr(item, 'product', None)
+            vendor = getattr(product, 'vendor', None)
+            if vendor is None or vendor.id in seen:
+                continue
+            profile = getattr(vendor, 'vendor_profile', None)
+            full = (vendor.get_full_name() or '').strip()
+            seen[vendor.id] = {
+                'vendor_id': vendor.id,
+                'vendor_name': full or vendor.username or '',
+                'shop_name': getattr(profile, 'shop_name', '') or '',
+            }
+        return list(seen.values())
+
+    def get_vendors(self, obj):
+        return self._vendor_rows(obj)
+
+    def get_vendor_name(self, obj):
+        rows = self._vendor_rows(obj)
+        return rows[0]['vendor_name'] if rows else ''
+
+    def get_shop_name(self, obj):
+        rows = self._vendor_rows(obj)
+        return rows[0]['shop_name'] if rows else ''
+
+
 class AdminOrderPagination(PageNumberPagination):
     page_size = 20
     page_size_query_param = 'page_size'
@@ -36,15 +79,16 @@ class AdminOrderListView(ListAPIView):
     """
     GET /api/admin/orders/
 
-    Query params:
+    Query params (all optional and combinable):
       status         — filter by Order.status (case-insensitive)
       search         — substring match on order id, customer/guest name, email
+      date           — exact-day filter, format YYYY-MM-DD, applied to created_at
       page, page_size — standard DRF pagination
 
-    Response: { count, next, previous, results: [OrderSerializer, ...] }
+    Response: { count, next, previous, results: [AdminOrderSerializer, ...] }
     Newest orders first.
     """
-    serializer_class = OrderSerializer
+    serializer_class = AdminOrderSerializer
     permission_classes = [IsAdminOrCatalogManager]
     pagination_class = AdminOrderPagination
     filter_backends = [filters.SearchFilter]
@@ -71,6 +115,15 @@ class AdminOrderListView(ListAPIView):
         status_filter = (self.request.query_params.get('status') or '').strip().upper()
         if status_filter:
             qs = qs.filter(status=status_filter)
+
+        date_str = (self.request.query_params.get('date') or '').strip()
+        if date_str:
+            try:
+                day = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                # Bad input → empty result rather than a 500.
+                return qs.none()
+            qs = qs.filter(created_at__date=day)
 
         return qs.order_by('-created_at')
 
