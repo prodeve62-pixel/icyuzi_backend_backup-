@@ -1,6 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import ProductViewSet, CategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, sitemap_data
+from .views import ProductViewSet, CategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, sitemap_data, bulk_upload_products
 
 router = DefaultRouter()
 router.register(r'shops', ShopViewSet, basename='shop')
@@ -8,6 +8,8 @@ router.register(r'products', ProductViewSet, basename='product')
 router.register(r'categories', CategoryViewSet, basename='category')
 
 urlpatterns = [
+    # Admin CSV bulk upload — must be before the router's wildcard patterns
+    path('products/bulk-upload/', bulk_upload_products, name='product-bulk-upload'),
     # Explicit fixed paths must come before the router's wildcard patterns
     path('products/<int:product_id>/comments/', ProductCommentsView.as_view(), name='product-comments'),
     path('products/<int:product_id>/reviews/', ReviewListCreateView.as_view(), name='product-reviews'),
