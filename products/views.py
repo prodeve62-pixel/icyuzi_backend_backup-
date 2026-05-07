@@ -491,15 +491,14 @@ class ShopViewSet(viewsets.ModelViewSet):
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Authenticated category list — full, unpaginated.
-
-    Used by the Add Product form on both the vendor dashboard and the
-    admin/catalog-manager dashboard. Any logged-in user gets every
-    category in the database in a single response. Public storefront
-    browsing should hit /api/public-categories/ instead.
+    Public, unpaginated category list — used by every page that needs a
+    category dropdown: the storefront, the signup form, the vendor "Add
+    Product" page, and the admin / catalog-manager tools. Returns every
+    Category row ordered alphabetically.
     """
     serializer_class = CategorySerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
+    authentication_classes = []
     pagination_class = None
 
     def get_queryset(self):
