@@ -122,7 +122,13 @@ class IsCatalogManagerOrAdmin(BasePermission):
         user = request.user
         if not (user and user.is_authenticated):
             return False
-        return user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+        if user.is_superuser or user.is_staff:
+            return True
+        return getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
+
+
+# Public alias matching the naming used by frontend RBAC docs.
+IsAdminOrCatalogManager = IsCatalogManagerOrAdmin
 
 
 class IsAgentOrAdmin(BasePermission):
