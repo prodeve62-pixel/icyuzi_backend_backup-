@@ -1,4 +1,4 @@
-from rest_framework import generics, status, permissions, viewsets
+from rest_framework import generics, serializers, status, permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, permission_classes, authentication_classes, parser_classes, throttle_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -57,10 +57,62 @@ class RegisterView(generics.CreateAPIView):
     throttle_classes = [AuthRateThrottle]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
+    @staticmethod
+    def _flatten_errors(errors):
+        """Walk DRF's nested ValidationError dict and return a flat list of
+        'field: message' strings — one per leaf error. Used for logging and
+        for the top-level `detail` summary on the 400 response so the
+        frontend can toast something meaningful even without parsing the
+        full nested structure."""
+        out = []
+
+        def walk(node, prefix=''):
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    walk(v, f'{prefix}.{k}' if prefix else str(k))
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v, prefix)
+            else:
+                out.append(f'{prefix}: {node}' if prefix else str(node))
+
+        walk(errors)
+        return out
+
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = serializer.save()
+        if not serializer.is_valid():
+            messages = self._flatten_errors(serializer.errors)
+            logger.warning(
+                'Registration rejected — email=%r role=%r errors=%s',
+                request.data.get('email'),
+                request.data.get('role'),
+                messages,
+            )
+            return Response(
+                {
+                    'detail': messages[0] if messages else 'Registration data is invalid.',
+                    'errors': serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user = serializer.save()
+        except serializers.ValidationError as exc:
+            messages = self._flatten_errors(exc.detail)
+            logger.warning(
+                'Registration save() rejected — email=%r errors=%s',
+                request.data.get('email'),
+                messages,
+            )
+            return Response(
+                {
+                    'detail': messages[0] if messages else 'Registration failed.',
+                    'errors': exc.detail,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # No JWT is issued at registration. The user must verify their email
         # via the code sent in RegisterSerializer.create() before they can log
