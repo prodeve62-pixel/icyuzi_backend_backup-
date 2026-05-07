@@ -491,12 +491,15 @@ class ShopViewSet(viewsets.ModelViewSet):
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Admin / Catalog Manager: full, unpaginated category list for the Add
-    Product form and other staff tools.  Requires authentication — public
-    storefront category browsing uses the public_categories view below.
+    Authenticated category list — full, unpaginated.
+
+    Used by the Add Product form on both the vendor dashboard and the
+    admin/catalog-manager dashboard. Any logged-in user gets every
+    category in the database in a single response. Public storefront
+    browsing should hit /api/public-categories/ instead.
     """
     serializer_class = CategorySerializer
-    permission_classes = [IsAdminOrCatalogManager]
+    permission_classes = [IsAuthenticated]
     pagination_class = None
 
     def get_queryset(self):
