@@ -594,3 +594,85 @@ def ai_assistant(request):
         'language': detected_lang,
         'intent': intent,
     })
+
+
+# ─── AI product description generator ───────────────────────────────────── #
+
+_DESCRIPTION_PROMPT = """\
+You are a product copywriter for Icyuzi Market, a Rwandan e-commerce platform.
+
+Given the product name, category, and optional keywords, write two short product descriptions:
+1. `description_en` — natural, professional English (2–4 sentences). Focus on benefits and appeal.
+2. `description_rw` — natural, idiomatic Kinyarwanda (2–4 sentences). Do NOT translate word-for-word from English. Write as a native Kinyarwanda speaker would describe the product to a customer at a Rwandan market.
+
+Return ONLY strict JSON with exactly these two keys:
+{{"description_en": "...", "description_rw": "..."}}
+
+Product name: {product_name}
+Category: {category}
+Keywords: {keywords}
+"""
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def generate_description(request):
+    """
+    POST /api/ai/generate-description/
+
+    Body: {
+        "product_name": "Wireless Headphones",
+        "category": "Electronics",          // optional
+        "keywords": "noise cancellation, bass"  // optional
+    }
+
+    Response: { "description_en": "...", "description_rw": "..." }
+    """
+    product_name = (request.data.get('product_name') or '').strip()
+    if not product_name:
+        return Response(
+            {'error': 'product_name is required.'},
+            status=http_status.HTTP_400_BAD_REQUEST,
+        )
+
+    category = (request.data.get('category') or '').strip() or 'General'
+    keywords = (request.data.get('keywords') or '').strip() or 'none'
+
+    model = _configured_model()
+    if model is None:
+        return Response(
+            {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    prompt = _DESCRIPTION_PROMPT.format(
+        product_name=product_name,
+        category=category,
+        keywords=keywords,
+    )
+
+    try:
+        resp = model.generate_content(
+            prompt,
+            generation_config={'response_mime_type': 'application/json'},
+            request_options={'timeout': _GEMINI_TIMEOUT},
+        )
+        raw = (resp.text or '').strip()
+        parsed = json.loads(_extract_json(raw))
+    except Exception as exc:
+        logger.exception('generate_description failed for product=%r: %s', product_name, exc)
+        return Response(
+            {'error': 'Failed to generate description. Please try again.'},
+            status=http_status.HTTP_502_BAD_GATEWAY,
+        )
+
+    if not isinstance(parsed, dict):
+        return Response(
+            {'error': 'AI returned unexpected format. Please try again.'},
+            status=http_status.HTTP_502_BAD_GATEWAY,
+        )
+
+    return Response({
+        'description_en': str(parsed.get('description_en') or '').strip(),
+        'description_rw': str(parsed.get('description_rw') or '').strip(),
+    })
