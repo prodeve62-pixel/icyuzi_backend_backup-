@@ -7,6 +7,7 @@ from .admin_views import (
 from .storage_views import StorageStatsView, StorageMigrateView
 from notifications.email_broadcast import BroadcastEmailView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
+from orders.admin_views import AdminOrderListView, admin_order_status_update
 
 urlpatterns = [
     # Field Agent management
@@ -28,6 +29,10 @@ urlpatterns = [
     # Driver management
     path('drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
     path('drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
+
+    # Order management
+    path('orders/', AdminOrderListView.as_view(), name='admin_order_list'),
+    path('orders/<int:pk>/status/', admin_order_status_update, name='admin_order_status'),
 
     # Storage migration — Cloudinary → Cloudflare R2
     path('storage/stats/', StorageStatsView.as_view(), name='admin_storage_stats'),
