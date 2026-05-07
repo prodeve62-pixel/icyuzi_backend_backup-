@@ -949,3 +949,132 @@ def sitemap_data(request):
         p['last_modified'] = p.pop('updated_at')
 
     return Response({'shops': shops, 'products': products})
+
+
+# ─── CSV bulk product upload ─────────────────────────────────────────────── #
+
+import csv
+import io
+
+from rest_framework.decorators import api_view, permission_classes as _perm_classes
+from users.permissions import IsAdminRole
+
+
+@api_view(['POST'])
+@_perm_classes([IsAdminRole])
+def bulk_upload_products(request):
+    """
+    POST /api/products/bulk-upload/
+
+    Multipart form:
+        admin_vendor_id  — User.id of the vendor to assign products to
+        file             — CSV file
+
+    Expected CSV headers (order doesn't matter):
+        name_en, name_rw, category_id, price, stock,
+        description_en, description_rw
+
+    Returns:
+        { "created": N, "skipped": N, "errors": [{"row": N, "error": "..."}] }
+    """
+    vendor_id = request.data.get('admin_vendor_id')
+    csv_file = request.FILES.get('file')
+
+    if not vendor_id:
+        return Response({'error': 'admin_vendor_id is required.'}, status=400)
+    if not csv_file:
+        return Response({'error': 'file is required.'}, status=400)
+
+    try:
+        vendor_user = get_user_model().objects.get(pk=vendor_id)
+    except get_user_model().DoesNotExist:
+        return Response({'error': f'Vendor user with id {vendor_id} not found.'}, status=404)
+
+    try:
+        decoded = csv_file.read().decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return Response({'error': 'File must be UTF-8 encoded.'}, status=400)
+
+    reader = csv.DictReader(io.StringIO(decoded))
+
+    _REQUIRED_HEADERS = {'name_en', 'name_rw', 'category_id', 'price'}
+    if reader.fieldnames is None or not _REQUIRED_HEADERS.issubset(set(reader.fieldnames)):
+        missing = _REQUIRED_HEADERS - set(reader.fieldnames or [])
+        return Response(
+            {'error': f'Missing required CSV columns: {", ".join(sorted(missing))}'},
+            status=400,
+        )
+
+    errors = []
+    to_create = []
+
+    for row_num, row in enumerate(reader, start=2):
+        name_en = (row.get('name_en') or '').strip()
+        name_rw = (row.get('name_rw') or '').strip()
+        category_id_raw = (row.get('category_id') or '').strip()
+        price_raw = (row.get('price') or '').strip()
+        stock_raw = (row.get('stock') or '0').strip()
+        description_en = (row.get('description_en') or '').strip()
+        description_rw = (row.get('description_rw') or '').strip()
+
+        row_errors = []
+        if not name_en:
+            row_errors.append('name_en is required')
+        if not name_rw:
+            row_errors.append('name_rw is required')
+        if not category_id_raw:
+            row_errors.append('category_id is required')
+        if not price_raw:
+            row_errors.append('price is required')
+
+        category = None
+        if category_id_raw:
+            try:
+                category = Category.objects.get(pk=int(category_id_raw))
+            except (ValueError, Category.DoesNotExist):
+                row_errors.append(f'category_id {category_id_raw!r} does not exist')
+
+        price = None
+        if price_raw:
+            try:
+                price = float(price_raw)
+                if price <= 0:
+                    row_errors.append('price must be greater than 0')
+            except ValueError:
+                row_errors.append(f'price {price_raw!r} is not a valid number')
+
+        stock = 0
+        if stock_raw:
+            try:
+                stock = int(stock_raw)
+                if stock < 0:
+                    row_errors.append('stock cannot be negative')
+            except ValueError:
+                row_errors.append(f'stock {stock_raw!r} is not a valid integer')
+
+        if row_errors:
+            errors.append({'row': row_num, 'error': '; '.join(row_errors)})
+            continue
+
+        to_create.append(Product(
+            vendor=vendor_user,
+            name_en=name_en,
+            name_rw=name_rw,
+            category=category,
+            price=price,
+            stock=stock,
+            description_en=description_en,
+            description_rw=description_rw,
+            is_active=True,
+        ))
+
+    created_count = 0
+    if to_create:
+        Product.objects.bulk_create(to_create)
+        created_count = len(to_create)
+
+    return Response({
+        'created': created_count,
+        'skipped': len(errors),
+        'errors': errors,
+    }, status=201 if created_count > 0 else 200)

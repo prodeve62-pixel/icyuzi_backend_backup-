@@ -571,15 +571,25 @@ def admin_vendor_list(request):
       - active   : has a live approved subscription or trial
       - (omitted): all vendors
 
+    When the caller is a staff/admin user the ?status= filter is ignored and
+    results are ordered by -created_at (newest first) so the full pipeline
+    is always visible regardless of approval state.
+
     Used by the frontend to populate the trial-grant dropdown and admin table.
     """
     from datetime import timedelta
 
     today = timezone.now().date()
     grace_cutoff = timezone.now() - timedelta(hours=24)
-    status_filter = request.query_params.get('status', '').lower()
 
-    qs = VendorProfile.objects.select_related('user').prefetch_related('subscriptions').order_by('shop_name')
+    is_admin_caller = request.user.is_staff or getattr(request.user, 'role', '') == 'ADMIN'
+
+    if is_admin_caller:
+        qs = VendorProfile.objects.select_related('user').prefetch_related('subscriptions').order_by('-created_at')
+        status_filter = ''  # admins always see everything
+    else:
+        qs = VendorProfile.objects.select_related('user').prefetch_related('subscriptions').order_by('shop_name')
+        status_filter = request.query_params.get('status', '').lower()
 
     def billing_status(vendor):
         on_auto_trial = (
@@ -610,6 +620,7 @@ def admin_vendor_list(request):
 
         rows.append({
             'id': vendor.id,
+            'user_id': vendor.user_id,
             'shop_name': vendor.shop_name,
             'email': vendor.user.email,
             'phone_number': vendor.phone_number,
@@ -617,6 +628,7 @@ def admin_vendor_list(request):
             'approval_status': 'Approved' if vendor.is_approved else 'Pending',
             'billing_status': b_status,
             'subscription_expiry': vendor.subscription_expiry,
+            'created_at': vendor.created_at,
             'logo_url': safe_image_url(vendor.profile_image, request, created_at=vendor.created_at),
             'cover_image_url': safe_image_url(vendor.cover_image, request, created_at=vendor.created_at),
         })
