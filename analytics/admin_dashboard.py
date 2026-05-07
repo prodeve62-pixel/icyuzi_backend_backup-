@@ -24,8 +24,9 @@ from rest_framework.response import Response
 
 from delivery.models import DeliveryDriver
 from orders.models import Order, OrderItem
-from users.models import VendorProfile
+from users.models import VendorProfile, VendorSubscription
 from users.permissions import IsAdminRole
+from analytics.models import SiteVisit
 
 User = get_user_model()
 
@@ -110,6 +111,49 @@ def _revenue_in(start, end):
     )
 
 
+def _subscription_revenue_in(start, end):
+    """
+    Whole-RWF subscription revenue in the window.
+
+    Mirrors the Subscriptions admin page (users/views.py) — sums APPROVED
+    VendorSubscription rows and uses approved_at when available, falling
+    back to created_at for legacy rows where approved_at is null.
+    """
+    in_window = (
+        Q(approved_at__gte=start, approved_at__lte=end)
+        | Q(approved_at__isnull=True, created_at__gte=start, created_at__lte=end)
+    )
+    return int(
+        VendorSubscription.objects
+        .filter(in_window, status='APPROVED')
+        .aggregate(s=Sum('amount'))['s'] or 0
+    )
+
+
+def _visits_in(start, end):
+    """SiteVisit count (web visitors) in the window."""
+    return SiteVisit.objects.filter(
+        timestamp__gte=start, timestamp__lte=end,
+    ).count()
+
+
+def _whatsapp_clicks_total():
+    """
+    Lifetime WhatsApp engagement across all vendors.
+
+    Sums BOTH counters on VendorProfile so we capture every tap regardless
+    of where it was tracked (product/order page vs. vendor profile). Coerces
+    to int and clamps at zero to defend against the rare negative-counter
+    drift that produced the `-1` value seen on the dashboard.
+    """
+    agg = VendorProfile.objects.aggregate(
+        clicks=Sum('whatsapp_clicks'),
+        orders=Sum('whatsapp_order_count'),
+    )
+    total = (agg.get('clicks') or 0) + (agg.get('orders') or 0)
+    return max(int(total), 0)
+
+
 def _orders_in(start, end, *, source=None):
     """Distinct order count via OrderItem (project rule: see CLAUDE.md
     Analytics Counting Pattern)."""
@@ -131,8 +175,10 @@ def dashboard_overview(request):
         return err
 
     def build():
-        curr_revenue = _revenue_in(curr_start, curr_end)
-        prev_revenue = _revenue_in(prev_start, prev_end)
+        # Total revenue = approved VendorSubscription amounts in the window,
+        # matching the Subscriptions/Finance page total.
+        curr_revenue = _subscription_revenue_in(curr_start, curr_end)
+        prev_revenue = _subscription_revenue_in(prev_start, prev_end)
 
         curr_total = _orders_in(curr_start, curr_end)
         prev_total = _orders_in(prev_start, prev_end)
@@ -143,10 +189,12 @@ def dashboard_overview(request):
 
         # whatsapp_clicks lives on VendorProfile as a running counter — we
         # cannot slice it by date without a per-event log. Return the
-        # lifetime sum and null the delta.
-        wa_clicks = int(
-            VendorProfile.objects.aggregate(s=Sum('whatsapp_clicks'))['s'] or 0
-        )
+        # combined lifetime sum (clicks + order taps), clamped to zero.
+        wa_clicks = _whatsapp_clicks_total()
+
+        # Web visitors — date-filtered SiteVisit count.
+        curr_visits = _visits_in(curr_start, curr_end)
+        prev_visits = _visits_in(prev_start, prev_end)
 
         new_vendors_curr = VendorProfile.objects.filter(
             created_at__gte=curr_start, created_at__lte=curr_end).count()
@@ -179,6 +227,9 @@ def dashboard_overview(request):
             'whatsapp_clicks_change': None,
 
             'whatsapp_conversion_change': None,
+
+            'web_visitors': curr_visits,
+            'web_visitors_change': _pct_change(curr_visits, prev_visits),
 
             'active_vendors': active_vendors,
             'active_vendors_change': None,
