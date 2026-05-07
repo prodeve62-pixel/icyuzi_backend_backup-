@@ -1,11 +1,14 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import ProductViewSet, CategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, sitemap_data, bulk_upload_products
+from .views import ProductViewSet, CategoryViewSet, PublicCategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, sitemap_data, bulk_upload_products
 
 router = DefaultRouter()
 router.register(r'shops', ShopViewSet, basename='shop')
 router.register(r'products', ProductViewSet, basename='product')
+# /api/categories/ — admin/staff only (full, unpaginated list for forms)
 router.register(r'categories', CategoryViewSet, basename='category')
+# /api/public-categories/ — public storefront (filtered to active-product categories)
+router.register(r'public-categories', PublicCategoryViewSet, basename='public-category')
 
 urlpatterns = [
     # Admin CSV bulk upload — must be before the router's wildcard patterns
