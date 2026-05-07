@@ -5,7 +5,7 @@ from django.views.decorators.cache import cache_page
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from users.permissions import IsOwnerOrReadOnly
+from users.permissions import IsOwnerOrReadOnly, IsAdminOrCatalogManager
 from users.throttles import ProductFeedAnonThrottle
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
@@ -491,57 +491,40 @@ class ShopViewSet(viewsets.ModelViewSet):
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Categories are read-only for public, managed via Admin (not exposed here).
-    Public callers see only categories with at least one active product
-    (annotated with product_count) so empty categories are hidden from
-    storefront browsing. Admin / Catalog Manager callers see EVERY category
-    in the database (paginated off) so the Add Product form can list them all.
+    Admin / Catalog Manager: full, unpaginated category list for the Add
+    Product form and other staff tools.  Requires authentication — public
+    storefront category browsing uses the public_categories view below.
+    """
+    serializer_class = CategorySerializer
+    permission_classes = [IsAdminOrCatalogManager]
+    pagination_class = None
+
+    def get_queryset(self):
+        return Category.objects.all().order_by('name_en')
+
+
+class PublicCategoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """
+    Public, unauthenticated category list for the storefront.
+    Only shows categories that have at least one active product.
     """
     serializer_class = CategorySerializer
     permission_classes = [AllowAny]
-
-    def get_authenticators(self):
-        # Strip authenticators on anonymous public GETs so the storefront
-        # never pays the JWT decode cost. When a Bearer token is present we
-        # still process it — admin / catalog-manager callers need their user
-        # identity attached so they can see ALL categories.
-        if self.request.method == 'GET':
-            auth_header = self.request.META.get('HTTP_AUTHORIZATION', '') if hasattr(self, 'request') else ''
-            if not auth_header:
-                return []
-        return super().get_authenticators()
-
-    def get_permissions(self):
-        if self.request.method == 'GET':
-            return [AllowAny()]
-        return [IsAuthenticated()]
-
-    def _is_privileged(self):
-        user = getattr(self.request, 'user', None)
-        if not (user and user.is_authenticated):
-            return False
-        if user.is_superuser or user.is_staff:
-            return True
-        return getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
-
-    def paginate_queryset(self, queryset):
-        # Disable pagination for privileged callers so the Add Product
-        # dropdown receives every category in one response.
-        if self._is_privileged():
-            return None
-        return super().paginate_queryset(queryset)
+    authentication_classes = []
 
     def get_queryset(self):
-        qs = Category.objects.annotate(
-            product_count=Count(
-                'products',
-                filter=Q(products__is_active=True),
-                distinct=True,
-            ),
+        return (
+            Category.objects
+            .annotate(
+                product_count=Count(
+                    'products',
+                    filter=Q(products__is_active=True),
+                    distinct=True,
+                ),
+            )
+            .filter(product_count__gte=1)
+            .order_by('?')
         )
-        if self._is_privileged():
-            return qs.order_by('name_en')
-        return qs.filter(product_count__gte=1).order_by('?')
 
 class ProductViewSet(viewsets.ModelViewSet):
     """
