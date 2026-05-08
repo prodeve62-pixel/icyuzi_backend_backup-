@@ -870,7 +870,15 @@ class RegisterSerializer(serializers.ModelSerializer):
             }
             if missing:
                 user.delete()
-                raise serializers.ValidationError({'vendor_details': missing})
+                # Include the keys we actually received so the frontend / logs
+                # can see exactly what was submitted vs. what we expected.
+                # Helps diagnose alias mismatches without needing to inspect
+                # raw network traffic.
+                received_keys = sorted(details.keys()) if isinstance(details, dict) else []
+                raise serializers.ValidationError({
+                    'vendor_details': missing,
+                    'vendor_details_received_keys': received_keys,
+                })
 
             try:
                 from products.models import Category
