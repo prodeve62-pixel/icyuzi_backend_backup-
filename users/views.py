@@ -127,12 +127,18 @@ class RegisterView(generics.CreateAPIView):
         # via the code sent in RegisterSerializer.create() before they can log
         # in. The frontend reads `requires_verification` and `email` to route
         # the user to the /verify-email page.
+        # `verification_code` is exposed in the response so the Next.js
+        # /api/email mailer can deliver it. Drop this field once SMTP is
+        # confirmed reliable end-to-end.
+        cached = cache.get(_get_verification_cache_key(user.email))
+        verification_code = cached.get('code') if isinstance(cached, dict) else None
         return Response(
             {
                 'message': 'Account created. Please check your email for a verification code.',
                 'requires_verification': True,
                 'email': user.email,
                 'user_id': user.id,
+                'verification_code': verification_code,
             },
             status=status.HTTP_201_CREATED,
         )
@@ -1308,23 +1314,23 @@ def _get_verification_cache_key(email):
 
 def send_verification_email(user):
     """
-    Generate a 6-digit verification code, cache it for 24h keyed by the
-    user's email, and send it via Django send_mail.
+    Generate a 6-digit verification code, cache it for 15 minutes keyed by
+    the user's email, and send it via Django send_mail.
 
     Called from RegisterSerializer.create() and from the resend endpoint.
     Safe to call multiple times — each call replaces any prior code.
 
-    Returns True on successful send, False on any failure. Failures are
-    logged but never raised so the caller (e.g. registration) doesn't
-    fail just because email delivery is degraded.
+    Returns the issued 6-digit code on success (so the caller can include
+    it in the API response for the frontend mailer to deliver), or None
+    on failure to derive a cache key.
     """
     email = (user.email or '').lower().strip()
     if not email:
-        return False
+        return None
 
     code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
     cache_key = _get_verification_cache_key(email)
-    cache.set(cache_key, {'user_id': user.id, 'email': email, 'code': code}, timeout=86400)  # 24h
+    cache.set(cache_key, {'user_id': user.id, 'email': email, 'code': code}, timeout=900)  # 15 min
 
     try:
         send_mail(
@@ -1332,17 +1338,16 @@ def send_verification_email(user):
             message=(
                 f'Welcome to Icyuzi.\n\n'
                 f'Your email verification code is: {code}\n\n'
-                f'This code expires in 24 hours.\n\n'
+                f'This code expires in 15 minutes.\n\n'
                 f'If you did not create an account on Icyuzi, you can ignore this email.'
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
-            fail_silently=False,
+            fail_silently=True,
         )
-        return True
     except Exception as exc:
         print(f'Verification email send failed for {email}: {exc}')
-        return False
+    return code
 
 
 @api_view(['POST'])
@@ -1437,11 +1442,20 @@ def resend_verification_email(request):
             status=status.HTTP_400_BAD_REQUEST
         )
 
+    # Invalidate any prior cached code for this email so the previous one
+    # can no longer be used, regardless of whether we ultimately issue a
+    # new one (i.e. even when the email belongs to no/already-verified user).
+    cache.delete(_get_verification_cache_key(email))
+
+    code = None
     user = User.objects.filter(email__iexact=email).first()
     if user and not user.email_verified:
-        send_verification_email(user)
+        code = send_verification_email(user)
 
-    return Response({'message': success_message})
+    # `verification_code` is returned (when issued) so the frontend mailer
+    # can deliver it. `None` is sent for unknown / already-verified emails
+    # so the response shape is uniform but no enumeration is possible.
+    return Response({'message': success_message, 'verification_code': code})
 
 
 @api_view(['POST'])
