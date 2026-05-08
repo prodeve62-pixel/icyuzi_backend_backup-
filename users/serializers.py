@@ -624,20 +624,52 @@ class RegisterSerializer(serializers.ModelSerializer):
         read_only_fields = ['is_staff', 'is_superuser', 'is_active', 'is_verified',
                             'date_joined', 'last_login', 'groups', 'user_permissions']
 
+    # Top-level shop fields the frontend may send flat (alongside account
+    # fields) instead of nested in vendor_details. Promoted into
+    # vendor_details by to_internal_value() so the create() path below
+    # only has to deal with one shape.
+    _VENDOR_FLAT_FIELDS = (
+        'shop_name', 'payment_phone', 'payment_name', 'whatsapp_number',
+        'address', 'description', 'description_en', 'description_rw',
+        'category', 'province', 'district', 'sector', 'handle',
+    )
+
     def to_internal_value(self, data):
         """
-        When the request is multipart/form-data, vendor_details arrives as a
-        JSON string rather than a nested object.  Parse it here so the rest of
-        the validation pipeline always sees a plain dict.
+        Normalise the vendor payload into a single `vendor_details` dict so
+        the rest of the pipeline only deals with one shape:
+
+        1. If `vendor_details` arrives as a JSON string (multipart form-data),
+           parse it.
+        2. If the frontend sends shop fields flat at the top level instead of
+           nested under `vendor_details`, gather them into vendor_details so
+           the registration flow accepts both layouts.
         """
         import json as _json
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+
         vd = mutable.get('vendor_details')
         if isinstance(vd, str) and vd.strip():
             try:
-                mutable['vendor_details'] = _json.loads(vd)
+                vd = _json.loads(vd)
+                mutable['vendor_details'] = vd
             except _json.JSONDecodeError as exc:
                 raise serializers.ValidationError({'vendor_details': f'Invalid JSON: {exc}'})
+
+        # Promote flat top-level shop fields into vendor_details. Only do this
+        # for VENDOR registrations so customer signups aren't affected.
+        role = (mutable.get('role') or '').strip().upper()
+        if role == 'VENDOR':
+            details = dict(vd) if isinstance(vd, dict) else {}
+            for field in self._VENDOR_FLAT_FIELDS:
+                if field in mutable and field not in details:
+                    val = mutable.get(field)
+                    # QueryDict.get returns the last value; lists pass through too.
+                    if val not in (None, ''):
+                        details[field] = val
+            if details:
+                mutable['vendor_details'] = details
+
         return super().to_internal_value(mutable)
 
     # Only these two roles may be self-selected at registration.
@@ -730,12 +762,11 @@ class RegisterSerializer(serializers.ModelSerializer):
         )
 
         if role == 'VENDOR':
-            if not vendor_details:
-                user.delete()
-                raise serializers.ValidationError(
-                    {'vendor_details': 'Required for vendor registration.'}
-                )
-            details = dict(vendor_details)
+            # vendor_details may be absent if the frontend sent neither nested
+            # vendor_details nor any flat shop fields. Fall through to the
+            # per-field required check below so the response calls out exactly
+            # which shop fields are missing instead of a single vague message.
+            details = dict(vendor_details) if vendor_details else {}
             # frontend sends `description` — map to `description_en`
             if 'description' in details and 'description_en' not in details:
                 details['description_en'] = details.pop('description')
