@@ -629,9 +629,17 @@ class RegisterSerializer(serializers.ModelSerializer):
     # vendor_details by to_internal_value() so the create() path below
     # only has to deal with one shape.
     _VENDOR_FLAT_FIELDS = (
-        'shop_name', 'payment_phone', 'payment_name', 'whatsapp_number',
+        'shop_name', 'name', 'shopName', 'shop', 'businessName', 'business_name',
+        'payment_phone', 'paymentPhone', 'momo_number', 'momoNumber',
+        'payment_name', 'paymentName',
+        'whatsapp_number', 'whatsappNumber', 'whatsapp',
         'address', 'description', 'description_en', 'description_rw',
-        'category', 'province', 'district', 'sector', 'handle',
+        'descriptionEn', 'descriptionRw',
+        'category', 'category_id', 'categoryId',
+        'province', 'province_id', 'provinceId',
+        'district', 'district_id', 'districtId',
+        'sector', 'sector_id', 'sectorId',
+        'handle',
     )
 
     def to_internal_value(self, data):
@@ -785,6 +793,42 @@ class RegisterSerializer(serializers.ModelSerializer):
             # per-field required check below so the response calls out exactly
             # which shop fields are missing instead of a single vague message.
             details = dict(vendor_details) if vendor_details else {}
+
+            # Normalise common camelCase / alternate keys the frontend might
+            # send into the snake_case names the backend stores.  Each pair is
+            # (alias_key, canonical_key) — only copied if the canonical isn't
+            # already populated.
+            _ALIASES = (
+                ('name', 'shop_name'),
+                ('shopName', 'shop_name'),
+                ('shop', 'shop_name'),
+                ('businessName', 'shop_name'),
+                ('business_name', 'shop_name'),
+                ('paymentPhone', 'payment_phone'),
+                ('momo_number', 'payment_phone'),
+                ('momoNumber', 'payment_phone'),
+                ('paymentName', 'payment_name'),
+                ('whatsappNumber', 'whatsapp_number'),
+                ('whatsapp', 'whatsapp_number'),
+                ('descriptionEn', 'description_en'),
+                ('descriptionRw', 'description_rw'),
+                ('province_id', 'province'),
+                ('district_id', 'district'),
+                ('sector_id', 'sector'),
+                ('category_id', 'category'),
+                ('categoryId', 'category'),
+                ('provinceId', 'province'),
+                ('districtId', 'district'),
+                ('sectorId', 'sector'),
+            )
+            for alias, canonical in _ALIASES:
+                if alias in details and canonical not in details:
+                    val = details.pop(alias)
+                    if val not in (None, ''):
+                        details[canonical] = val
+                elif alias in details:
+                    details.pop(alias, None)
+
             # frontend sends `description` — map to `description_en`
             if 'description' in details and 'description_en' not in details:
                 details['description_en'] = details.pop('description')
@@ -835,17 +879,37 @@ class RegisterSerializer(serializers.ModelSerializer):
                 fk_errors = {}
 
                 def resolve_fk(field_name, model, details_dict):
+                    """Resolve an FK by PK, falling back to a case-insensitive
+                    name lookup so frontend dropdowns that submit the option
+                    label (e.g. "Hotels") still register a valid shop."""
                     val = details_dict.get(field_name)
                     if val in (None, ''):
                         return None
+                    # Try PK first when the value looks numeric.
                     try:
-                        instance = model.objects.get(pk=val)
-                        details_dict[field_name] = instance
-                        return None
+                        if isinstance(val, int) or (isinstance(val, str) and val.isdigit()):
+                            instance = model.objects.get(pk=int(val))
+                            details_dict[field_name] = instance
+                            return None
                     except model.DoesNotExist:
-                        return f"Invalid {field_name} id: {val}"
+                        pass
                     except Exception as e:
                         return str(e)
+                    # Fall back to name lookup. Models in this project use
+                    # name_en (Category, Province, District, Sector) as the
+                    # primary label; some also have plain `name`.
+                    if isinstance(val, str):
+                        for name_field in ('name_en', 'name_rw', 'name'):
+                            if hasattr(model, name_field):
+                                instance = (
+                                    model.objects
+                                    .filter(**{f'{name_field}__iexact': val.strip()})
+                                    .first()
+                                )
+                                if instance:
+                                    details_dict[field_name] = instance
+                                    return None
+                    return f"Invalid {field_name}: {val}"
 
                 for fname, mdl in (('category', Category), ('province', Province), ('district', District), ('sector', Sector)):
                     if fname in details:
