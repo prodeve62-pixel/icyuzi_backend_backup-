@@ -26,6 +26,7 @@ from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, IsAdminOrCatalogManager, require_role
 from .throttles import AuthRateThrottle
+from .cookies import set_jwt_cookies, clear_jwt_cookies
 
 User = get_user_model()
 
@@ -49,7 +50,15 @@ class EmailTokenObtainPairView(TokenObtainPairView):
             return Response(data, status=status.HTTP_400_BAD_REQUEST)
         if data.get('requires_2fa'):
             return Response(data, status=status.HTTP_202_ACCEPTED)
-        return Response(data, status=status.HTTP_200_OK)
+
+        # Phase 1 of the cookie auth migration: response body still contains
+        # the JSON tokens (so the current Bearer-token frontend keeps working
+        # unchanged), AND we additionally set HttpOnly cookies so the new
+        # cookie-based frontend can read them once Phase 2 ships.
+        response = Response(data, status=status.HTTP_200_OK)
+        if 'access' in data and 'refresh' in data:
+            set_jwt_cookies(response, access=data['access'], refresh=data['refresh'])
+        return response
 
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
@@ -300,9 +309,10 @@ def google_login(request):
                 user.save(update_fields=updated_fields)
 
         refresh = RefreshToken.for_user(user)
+        access = refresh.access_token
 
-        return Response({
-            'access': str(refresh.access_token),
+        response = Response({
+            'access': str(access),
             'refresh': str(refresh),
             'user': {
                 'id': user.id,
@@ -313,6 +323,11 @@ def google_login(request):
             },
             'created': created,
         })
+        # Phase 1 cookie auth: set HttpOnly cookies in addition to the JSON
+        # body so the new frontend can authenticate via cookie once Phase 2
+        # ships, without breaking the current Bearer-token frontend.
+        set_jwt_cookies(response, access=access, refresh=refresh)
+        return response
 
     except ValueError as e:
         # google_id_token.verify_oauth2_token raises ValueError for invalid tokens
@@ -1843,7 +1858,112 @@ def twofa_login(request):
         )
 
     refresh = RefreshToken.for_user(user)
-    return Response({
+    access = refresh.access_token
+
+    response = Response({
         'refresh': str(refresh),
-        'access': str(refresh.access_token),
+        'access': str(access),
     })
+    # Phase 1 cookie auth: cookies + JSON body in parallel.
+    set_jwt_cookies(response, access=access, refresh=refresh)
+    return response
+
+
+# ============================================================================
+# COOKIE AUTH ENDPOINTS — Phase 1
+# ----------------------------------------------------------------------------
+# Three small endpoints supporting the migration from localStorage tokens to
+# HttpOnly cookies. The current frontend (Bearer header) is unaffected; these
+# are for the new cookie-based frontend that ships in Phase 2.
+# ============================================================================
+
+from django.views.decorators.csrf import ensure_csrf_cookie
+from django.utils.decorators import method_decorator
+from rest_framework.views import APIView
+from rest_framework_simplejwt.views import TokenRefreshView
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@authentication_classes([])
+@ensure_csrf_cookie
+def csrf_token(request):
+    """
+    GET /api/auth/csrf/
+
+    Forces Django to set the csrftoken cookie on the response. The frontend
+    calls this once at app boot to pick up the cookie, then attaches its
+    value as the X-CSRFToken header on all subsequent mutating requests.
+
+    Returns 200 with a noop body. The real payload is the Set-Cookie header.
+    """
+    return Response({'detail': 'CSRF cookie set'})
+
+
+class CookieTokenRefreshView(TokenRefreshView):
+    """
+    POST /api/auth/token/refresh/
+
+    Standard SimpleJWT refresh, but with two extras:
+
+    1. If the request body has no `refresh` field, fall back to the
+       refresh_token cookie. Cookie-based clients never need to put the
+       token in the body.
+    2. On a successful refresh, set a new access_token cookie (and, if
+       rotation is enabled, a new refresh_token cookie) so the cookie-based
+       client doesn't have to read the body to update its state.
+
+    Bearer clients keep working — the JSON body is unchanged.
+    """
+
+    def post(self, request, *args, **kwargs):
+        if not request.data.get('refresh'):
+            refresh_cookie = request.COOKIES.get('refresh_token')
+            if refresh_cookie:
+                # request.data is a QueryDict; mutate via a copy
+                data = request.data.copy()
+                data['refresh'] = refresh_cookie
+                request._full_data = data
+
+        response = super().post(request, *args, **kwargs)
+
+        if response.status_code == 200 and isinstance(response.data, dict):
+            new_access = response.data.get('access')
+            new_refresh = response.data.get('refresh')  # present only when ROTATE_REFRESH_TOKENS
+            if new_access:
+                set_jwt_cookies(response, access=new_access, refresh=new_refresh)
+        return response
+
+
+class LogoutView(APIView):
+    """
+    POST /api/auth/logout/
+
+    Blacklists the refresh token (so it can't be used again even if the
+    cookie was somehow extracted) and clears both auth cookies.
+
+    Accepts the refresh token from the refresh_token cookie or from the
+    request body. Either path is acceptable while we straddle the
+    Bearer-to-cookie migration.
+
+    Always returns 200 — even when no refresh is present, because at this
+    point we want the client to forget any local tokens unconditionally.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []  # logout shouldn't require a valid access token
+
+    def post(self, request, *args, **kwargs):
+        from rest_framework_simplejwt.exceptions import TokenError
+        refresh_token = (
+            request.COOKIES.get('refresh_token')
+            or request.data.get('refresh')
+        )
+        if refresh_token:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except TokenError:
+                pass  # already-blacklisted / malformed tokens are fine
+
+        response = Response({'detail': 'Logged out'}, status=status.HTTP_200_OK)
+        clear_jwt_cookies(response)
+        return response

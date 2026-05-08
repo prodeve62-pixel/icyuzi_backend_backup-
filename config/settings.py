@@ -311,7 +311,12 @@ LOCALE_PATHS = [
 # REST Framework
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # Cookie-aware JWT auth comes first: it reads from the access_token
+        # cookie if no Authorization header is present, AND enforces CSRF
+        # when authentication came from the cookie path. Bearer-token
+        # callers (mobile, server-to-server) keep working — the parent
+        # JWTAuthentication path is exercised when the header is set.
+        'users.auth.JWTCookieAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
@@ -352,12 +357,37 @@ AUTHENTICATION_BACKENDS = [
 CSRF_TRUSTED_ORIGINS = [
     "https://www.icyuzi.rw",
     "https://icyuzi.rw",
+    "https://api.icyuzi.rw",
     "http://localhost:3000",
     "http://localhost:5173",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
-    "http://localhost:3000",
 ]
+
+# CSRF cookie config — needs to be readable by JS so the frontend can
+# attach its value as the X-CSRFToken header on mutating requests.
+# (HttpOnly=False on this cookie is intentional and safe; the cookie
+# itself does not authorise anything on its own.)
+CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_SAMESITE = 'Lax'
+# In production the API runs at api.icyuzi.rw and the frontend at
+# www.icyuzi.rw — both share .icyuzi.rw, so a cookie set with that
+# domain is sent on requests to either.
+if not DEBUG:
+    CSRF_COOKIE_DOMAIN = '.icyuzi.rw'
+
+# ============================================================================
+# JWT COOKIE AUTH (Phase 1 of the localStorage → HttpOnly migration)
+# ----------------------------------------------------------------------------
+# The backend issues access_token + refresh_token cookies in addition to the
+# JSON token body that the current frontend reads. These settings control
+# the cookie attributes. Production sets them on the parent .icyuzi.rw
+# domain so they're sent on requests to both api.icyuzi.rw and
+# www.icyuzi.rw. Local dev leaves the domain unset so localhost works.
+# ============================================================================
+JWT_COOKIE_SECURE = not DEBUG  # only sent over HTTPS in production
+JWT_COOKIE_SAMESITE = 'Lax'    # blocks CSRF on top-level cross-site requests
+JWT_COOKIE_DOMAIN = '.icyuzi.rw' if not DEBUG else None
 
 # Jazzmin Settings
 JAZZMIN_SETTINGS = {
