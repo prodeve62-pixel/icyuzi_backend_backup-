@@ -648,6 +648,24 @@ class RegisterSerializer(serializers.ModelSerializer):
         import json as _json
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
 
+        # The "username" field is treated as a display name (full name).
+        # Accept the common alternative keys the frontend might send so
+        # registration doesn't 400 with "username: This field may not be blank."
+        if not (mutable.get('username') or '').strip():
+            alt = (
+                mutable.get('full_name')
+                or mutable.get('fullName')
+                or mutable.get('name')
+                or mutable.get('display_name')
+                or ''
+            ).strip()
+            if not alt:
+                first = (mutable.get('first_name') or mutable.get('firstName') or '').strip()
+                last = (mutable.get('last_name') or mutable.get('lastName') or '').strip()
+                alt = f'{first} {last}'.strip()
+            if alt:
+                mutable['username'] = alt
+
         vd = mutable.get('vendor_details')
         if isinstance(vd, str) and vd.strip():
             try:
