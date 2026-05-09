@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Renew Your Icyuzi Subscription</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#111827;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f9;padding:40px 0;">
+  <tr><td align="center">
+    <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+
+      <!-- Header -->
+      <tr><td style="background:linear-gradient(135deg,#b45309 0%,#d97706 50%,#f59e0b 100%);background-color:#d97706;border-radius:10px 10px 0 0;padding:32px 40px;text-align:center;">
+        <span style="color:#fff;font-size:28px;font-weight:800;letter-spacing:1px;">Icyuzi</span>
+        <span style="color:#fde68a;font-size:13px;display:block;margin-top:4px;letter-spacing:.5px;">Market · Ifatabuguzi</span>
+      </td></tr>
+
+      <!-- Status banner -->
+      <tr><td style="background:#fff7ed;border-left:1px solid #fed7aa;border-right:1px solid #fed7aa;padding:18px 40px;text-align:center;">
+        <span style="display:inline-block;background:#fed7aa;color:#9a3412;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:1px;padding:6px 14px;border-radius:999px;">
+          ⚠ Subscription Expired · Ifatabuguzi Yarangiye
+        </span>
+      </td></tr>
+
+      <!-- Body -->
+      <tr><td style="background:#fff;padding:36px 40px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+
+        <h2 style="margin:0 0 6px;font-size:22px;color:#111827;">Hello, {{ vendor.shop_name }}</h2>
+        <p style="margin:0 0 20px;font-size:14px;color:#6b7280;">Muraho neza, nyiri iduka.</p>
+
+        <p style="margin:0 0 14px;font-size:15px;color:#374151;line-height:1.7;">
+          Your Icyuzi vendor subscription has <strong style="color:#b45309;">expired</strong>
+          and your shop is no longer visible in the public listing on
+          <a href="{{ frontend_url }}" style="color:#1a56db;text-decoration:none;">icyuzi.rw</a>.
+          Renew today to instantly restore your shop, your products, and your customers' access.
+        </p>
+
+        <p style="margin:0 0 22px;font-size:14px;color:#6b7280;line-height:1.7;font-style:italic;">
+          Ifatabuguzi yawe ya Icyuzi yarangiye — iduka ryawe ntirikiboneka kuri rubanda. Vugurura ifatabuguzi vuba kugira ngo abakiliya bongere kubona ibicuruzwa byawe.
+        </p>
+
+        {% if subscription_expiry or days_expired %}
+        <table width="100%" cellpadding="0" cellspacing="0"
+               style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;margin:0 0 28px;">
+          <tr><td style="padding:16px 22px;">
+            {% if subscription_expiry %}
+            <p style="margin:0 0 4px;font-size:11px;font-weight:700;color:#92400e;text-transform:uppercase;letter-spacing:.5px;">Subscription expired on</p>
+            <p style="margin:0;font-size:16px;font-weight:700;color:#78350f;">
+              {{ subscription_expiry|date:"l, j F Y" }}{% if days_expired %} <span style="font-weight:500;color:#a16207;">({{ days_expired }} day{{ days_expired|pluralize }} ago)</span>{% endif %}
+            </p>
+            {% elif days_expired %}
+            <p style="margin:0;font-size:14px;color:#78350f;">Expired {{ days_expired }} day{{ days_expired|pluralize }} ago.</p>
+            {% endif %}
+          </td></tr>
+        </table>
+        {% endif %}
+
+        {% if message %}
+        <div style="background:#eff6ff;border-left:4px solid #1a56db;padding:14px 18px;border-radius:6px;margin:0 0 28px;">
+          <p style="margin:0;font-size:14px;color:#1e3a8a;line-height:1.6;">{{ message|linebreaksbr }}</p>
+        </div>
+        {% endif %}
+
+        <!-- Primary CTA — renew -->
+        <table cellpadding="0" cellspacing="0" style="margin:0 auto 14px;">
+          <tr><td style="background:#d97706;border-radius:8px;text-align:center;box-shadow:0 4px 10px rgba(217,119,6,.25);">
+            <a href="{{ subscription_url }}"
+               style="display:inline-block;padding:16px 38px;color:#fff;font-size:16px;font-weight:800;text-decoration:none;letter-spacing:.3px;">
+              Renew Subscription · Vugurura Ifatabuguzi →
+            </a>
+          </td></tr>
+        </table>
+
+        <!-- Secondary CTA — dashboard -->
+        <table cellpadding="0" cellspacing="0" style="margin:0 auto 28px;">
+          <tr><td style="border:1.5px solid #d1d5db;border-radius:8px;text-align:center;">
+            <a href="{{ dashboard_url }}"
+               style="display:inline-block;padding:11px 26px;color:#374151;font-size:13px;font-weight:600;text-decoration:none;">
+              Open Vendor Dashboard
+            </a>
+          </td></tr>
+        </table>
+
+        <!-- What you'll get back -->
+        <h3 style="margin:0 0 12px;font-size:14px;font-weight:700;color:#111827;text-transform:uppercase;letter-spacing:.5px;">
+          What renewing brings back
+        </h3>
+        <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
+          <tr>
+            <td style="padding:6px 0;font-size:14px;color:#374151;line-height:1.6;">
+              ✓ Your shop is visible in the public listing again
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:6px 0;font-size:14px;color:#374151;line-height:1.6;">
+              ✓ Customers can reach you on WhatsApp and place orders
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:6px 0;font-size:14px;color:#374151;line-height:1.6;">
+              ✓ Your products appear in search and category pages
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:6px 0;font-size:14px;color:#374151;line-height:1.6;">
+              ✓ Access to delivery network &amp; analytics (on Standard / Premium)
+            </td>
+          </tr>
+        </table>
+
+        <!-- Plans summary -->
+        <table width="100%" cellpadding="0" cellspacing="0"
+               style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;margin:0 0 24px;">
+          <tr>
+            <td style="padding:14px 18px;border-bottom:1px solid #e5e7eb;">
+              <strong style="color:#111827;font-size:13px;">VIP Basic</strong>
+              <span style="color:#6b7280;font-size:12px;">· 3,000 RWF / month · 20 products</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:14px 18px;border-bottom:1px solid #e5e7eb;">
+              <strong style="color:#111827;font-size:13px;">VIP Standard</strong>
+              <span style="color:#6b7280;font-size:12px;">· 5,000 RWF / month · 100 products + delivery</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:14px 18px;">
+              <strong style="color:#b45309;font-size:13px;">VIP Premium</strong>
+              <span style="color:#6b7280;font-size:12px;">· 10,000 RWF / month · unlimited + featured placement</span>
+            </td>
+          </tr>
+        </table>
+
+        <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.7;">
+          Need help paying or choosing a plan? Just reply to this email and our
+          team will get back to you.
+        </p>
+
+        <p style="margin:24px 0 0;font-size:14px;color:#6b7280;">
+          Murakoze,<br>
+          <strong style="color:#b45309;">The Icyuzi Team</strong>
+        </p>
+      </td></tr>
+
+      <!-- Footer -->
+      <tr><td style="background:#f9fafb;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px;padding:18px 40px;text-align:center;">
+        <p style="margin:0 0 6px;font-size:11px;color:#9ca3af;">
+          You received this because your shop "{{ vendor.shop_name }}" is registered on Icyuzi.
+        </p>
+        <p style="margin:0;font-size:12px;color:#9ca3af;">
+          © 2026 Icyuzi Market &nbsp;·&nbsp;
+          <a href="{{ frontend_url }}" style="color:#1a56db;text-decoration:none;">icyuzi.rw</a> &nbsp;·&nbsp;
+          <a href="{{ shop_url }}" style="color:#1a56db;text-decoration:none;">View my shop</a>
+        </p>
+      </td></tr>
+
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>
