@@ -104,30 +104,73 @@ def _safe_filename(url, content_type_header=''):
 # Stats endpoint
 # ---------------------------------------------------------------------------
 
+def _list_r2_keys():
+    """
+    Return a set of every object key currently in the R2 bucket.
+
+    The DB stores RELATIVE keys (e.g. `products/abc.jpg`), not full
+    Cloudinary URLs, so a textual filter on the field can't tell a migrated
+    row apart from one whose underlying file is missing. The honest answer
+    is to ask R2 directly. One paginated `list_objects_v2` call is cheap
+    even for buckets with tens of thousands of keys.
+    """
+    from django.core.files.storage import default_storage
+    from django.conf import settings as dj_settings
+
+    keys = set()
+    client = default_storage.connection.meta.client
+    bucket = dj_settings.AWS_STORAGE_BUCKET_NAME
+    paginator = client.get_paginator('list_objects_v2')
+    for page in paginator.paginate(Bucket=bucket):
+        for obj in page.get('Contents', []) or []:
+            keys.add(obj['Key'])
+    return keys
+
+
 class StorageStatsView(APIView):
     """
     GET /api/admin/storage/stats/
 
-    Returns the absolute-truth count of legacy Cloudinary vs migrated R2
-    images for every image-bearing model the dashboard cares about.
+    Returns the ABSOLUTE-TRUTH breakdown of which image rows are physically
+    present in the R2 bucket and which are not. The DB stores relative
+    keys rather than full Cloudinary URLs, so we cannot tell a healthy R2
+    row apart from an orphaned one by reading the field text alone — the
+    only reliable check is to list the R2 bucket and compare keys.
 
     For each model we report:
       - total           total rows in the table
-      - on_r2           rows whose tracked image field(s) do NOT contain
-                        `res.cloudinary.com` (i.e. already migrated, or empty)
-      - legacy          rows whose tracked image field(s) STILL contain
-                        `res.cloudinary.com` (pending migration)
+      - on_r2           rows whose tracked image field(s) point at a key
+                        that ACTUALLY EXISTS in the R2 bucket
+      - legacy          rows whose tracked image field is non-empty but the
+                        key is missing from R2 (still on Cloudinary, lost,
+                        or otherwise needing rescue)
       - percent_broken  legacy / total, rounded to a whole percent
 
-    A row counts as `legacy` if ANY of its tracked image fields still points
-    at Cloudinary, so a vendor with one migrated and one legacy image is
-    correctly reported as still pending.
+    A row with multiple tracked fields is counted as `legacy` if ANY of its
+    fields is missing from R2, so a vendor with one healthy and one
+    orphaned image is reported as pending.
+
+    Empty image fields don't count toward either bucket — they're neither
+    on R2 nor pending migration.
 
     No side effects — safe to call at any time.
     """
     permission_classes = [IsAuthenticated, IsAdminRole]
 
     def get(self, request):
+        # 1. Snapshot the bucket once, then compare keys in memory.
+        try:
+            r2_keys = _list_r2_keys()
+        except Exception as exc:
+            return Response(
+                {
+                    'error': 'Failed to list R2 bucket',
+                    'detail': str(exc),
+                    'hint': 'Check that R2_* env vars are set and django-storages is configured.',
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
         breakdown = []
         grand_total = 0
         grand_on_r2 = 0
@@ -138,14 +181,39 @@ class StorageStatsView(APIView):
             fields = spec['fields']
 
             total = model.objects.count()
+            on_r2 = 0
+            legacy = 0
 
-            # A row is "legacy" if any tracked image field contains the
-            # Cloudinary marker. Combine the per-field Q filters with OR.
-            legacy_q = Q()
-            for field in fields:
-                legacy_q |= _cld_q(field)
-            legacy = model.objects.filter(legacy_q).count() if fields else 0
-            on_r2 = total - legacy
+            # Pull only the PK + tracked fields, and only rows that have at
+            # least one populated image — empty rows are neither on R2 nor
+            # pending and would skew the percentages.
+            any_value_q = Q()
+            for f in fields:
+                any_value_q |= _has_value_q(f)
+            qs = model.objects.filter(any_value_q).only('pk', *fields) if fields else model.objects.none()
+
+            for instance in qs.iterator(chunk_size=500):
+                row_has_value = False
+                row_missing = False
+                for field in fields:
+                    raw = (str(getattr(instance, field) or '') or '').strip()
+                    if not raw:
+                        continue
+                    row_has_value = True
+                    # Anything that's still a full URL is definitionally not
+                    # on R2 under that key — count it as legacy.
+                    if raw.startswith(('http://', 'https://')):
+                        row_missing = True
+                        continue
+                    if raw not in r2_keys:
+                        row_missing = True
+                if not row_has_value:
+                    continue
+                if row_missing:
+                    legacy += 1
+                else:
+                    on_r2 += 1
+
             percent_broken = round((legacy / total) * 100) if total else 0
 
             breakdown.append({
@@ -170,6 +238,7 @@ class StorageStatsView(APIView):
                 'legacy': grand_legacy,
                 'percent_broken': grand_percent,
             },
+            'r2_total_objects': len(r2_keys),
             # Legacy keys retained for any older clients still polling.
             'cloudinary_count': grand_legacy,
             'r2_count': grand_on_r2,
