@@ -40,7 +40,20 @@ _REGISTRY = [
     {'model': TargetedPremiumBrand, 'fields': ['logo', 'cover_image']},
 ]
 
-_CLOUDINARY_MARKER = 'cloudinary.com'
+# Per-model display labels used by the diagnostic dashboard. The dashboard only
+# tracks the user-facing image-bearing models — every other model in the
+# registry is still migrated by the management command, but is not surfaced as
+# its own row in the diagnostic table.
+_DASHBOARD_MODELS = [
+    {'model': ProductImage,  'label': 'ProductImage', 'fields': ['image']},
+    {'model': VendorProfile, 'label': 'Vendor',       'fields': ['profile_image', 'cover_image']},
+    {'model': Category,      'label': 'Category',     'fields': ['image']},
+]
+
+# Cloudinary URLs are always served from this host. Matching against the full
+# host (rather than just 'cloudinary.com') avoids false positives on any
+# unrelated domain that happens to contain the substring.
+_CLOUDINARY_MARKER = 'res.cloudinary.com'
 
 # MIME type → file extension fallback when the filename has no extension
 _MIME_EXT = {
@@ -95,66 +108,71 @@ class StorageStatsView(APIView):
     """
     GET /api/admin/storage/stats/
 
-    Returns a breakdown of Cloudinary vs R2/local file counts for every
-    image-bearing model.  No side effects — safe to call at any time.
+    Returns the absolute-truth count of legacy Cloudinary vs migrated R2
+    images for every image-bearing model the dashboard cares about.
 
-    Response shape
-    --------------
-    {
-        "cloudinary_count": 50,
-        "r2_count": 120,
-        "breakdown": [
-            {
-                "model": "ProductImage",
-                "cloudinary": 45,
-                "r2": 110,
-                "fields": [
-                    {"field": "image", "cloudinary": 45, "r2": 110}
-                ]
-            },
-            ...
-        ]
-    }
+    For each model we report:
+      - total           total rows in the table
+      - on_r2           rows whose tracked image field(s) do NOT contain
+                        `res.cloudinary.com` (i.e. already migrated, or empty)
+      - legacy          rows whose tracked image field(s) STILL contain
+                        `res.cloudinary.com` (pending migration)
+      - percent_broken  legacy / total, rounded to a whole percent
+
+    A row counts as `legacy` if ANY of its tracked image fields still points
+    at Cloudinary, so a vendor with one migrated and one legacy image is
+    correctly reported as still pending.
+
+    No side effects — safe to call at any time.
     """
     permission_classes = [IsAuthenticated, IsAdminRole]
 
     def get(self, request):
-        total_cloudinary = 0
-        total_r2 = 0
         breakdown = []
+        grand_total = 0
+        grand_on_r2 = 0
+        grand_legacy = 0
 
-        for spec in _REGISTRY:
+        for spec in _DASHBOARD_MODELS:
             model = spec['model']
-            model_cloudinary = 0
-            model_r2 = 0
-            fields_detail = []
+            fields = spec['fields']
 
-            for field in spec['fields']:
-                has_value = _has_value_q(field)
-                cld_count = model.objects.filter(has_value & _cld_q(field)).count()
-                r2_count  = model.objects.filter(has_value & ~_cld_q(field)).count()
+            total = model.objects.count()
 
-                fields_detail.append({
-                    'field': field,
-                    'cloudinary': cld_count,
-                    'r2': r2_count,
-                })
-                model_cloudinary += cld_count
-                model_r2 += r2_count
+            # A row is "legacy" if any tracked image field contains the
+            # Cloudinary marker. Combine the per-field Q filters with OR.
+            legacy_q = Q()
+            for field in fields:
+                legacy_q |= _cld_q(field)
+            legacy = model.objects.filter(legacy_q).count() if fields else 0
+            on_r2 = total - legacy
+            percent_broken = round((legacy / total) * 100) if total else 0
 
             breakdown.append({
-                'model': model.__name__,
-                'cloudinary': model_cloudinary,
-                'r2': model_r2,
-                'fields': fields_detail,
+                'model': spec['label'],
+                'total': total,
+                'on_r2': on_r2,
+                'legacy': legacy,
+                'percent_broken': percent_broken,
+                'fields': fields,
             })
-            total_cloudinary += model_cloudinary
-            total_r2 += model_r2
+            grand_total += total
+            grand_on_r2 += on_r2
+            grand_legacy += legacy
+
+        grand_percent = round((grand_legacy / grand_total) * 100) if grand_total else 0
 
         return Response({
-            'cloudinary_count': total_cloudinary,
-            'r2_count': total_r2,
             'breakdown': breakdown,
+            'totals': {
+                'total': grand_total,
+                'on_r2': grand_on_r2,
+                'legacy': grand_legacy,
+                'percent_broken': grand_percent,
+            },
+            # Legacy keys retained for any older clients still polling.
+            'cloudinary_count': grand_legacy,
+            'r2_count': grand_on_r2,
         })
 
 
