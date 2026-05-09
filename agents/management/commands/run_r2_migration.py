@@ -11,18 +11,28 @@ Usage
 
 How it works
 ------------
-1.  Walks every (model, field) pair in `_REGISTRY` from agents.storage_views
-    that still contains a `res.cloudinary.com` URL.
-2.  Downloads the file into memory with `requests`, retrying on 429 / network
-    errors with exponential backoff.
-3.  Uploads the in-memory file to the configured default storage (Cloudflare
-    R2 in production, via django-storages / boto3).
-4.  Only after the upload returns a confirmed key does it persist the new
-    path to the database (`instance.save(update_fields=[field])`).
+The DB stores RELATIVE R2 keys (e.g. `products/abc.jpg`), not full
+Cloudinary URLs, so a textual filter on `field__contains='cloudinary'`
+misses rows whose underlying object is missing from R2. This command
+therefore physically checks the bucket for every image-bearing row:
 
-The command is fully idempotent: rows whose value no longer contains the
-Cloudinary marker are skipped, so it's safe to run again after a partial
-run or a crash.
+1.  Lists every key in the configured R2 bucket once via list_objects_v2.
+2.  Walks every (model, field) pair in `_REGISTRY` from agents.storage_views.
+3.  For each non-empty image field:
+      - if the value is a key already in R2 → skip
+      - if the value is still a full Cloudinary URL → download with
+        retries, stream into R2 via the field descriptor (so a fresh
+        upload_to key is generated), and update the DB only after the
+        upload is confirmed.
+      - if the value is a relative key NOT present in R2 → rebuild the
+        legacy Cloudinary URL
+        (https://res.cloudinary.com/<cloud>/image/upload/v1/<key>),
+        download it, and put it back at the SAME key. The DB is not
+        touched, since the key is already correct.
+
+The command is idempotent — successive runs only process rows whose
+files are still missing from R2 — so it's safe to re-run after a
+partial run, network blip, or crash.
 """
 
 import os
@@ -37,9 +47,11 @@ from django.db import transaction
 
 from agents.storage_views import (
     _REGISTRY,
-    _CLOUDINARY_MARKER,
-    _cld_q,
     _safe_filename,
+    _list_r2_keys,
+    _legacy_cloudinary_url,
+    _r2_put,
+    _LEGACY_CLOUDINARY_CLOUD,
 )
 
 
@@ -58,9 +70,10 @@ class MigrationStats:
     def __init__(self):
         self.processed = 0
         self.migrated = 0
-        self.skipped = 0
+        self.skipped = 0   # already on R2
         self.failed = 0
-        self.errors = []  # list[(model, pk, field, url, reason)]
+        self.empty = 0
+        self.errors = []   # list[(model, pk, field, value, reason)]
 
 
 @contextmanager
@@ -80,7 +93,6 @@ def _progress(total, stream):
         filled = int(bar_width * state['i'] / total)
         bar = '#' * filled + '-' * (bar_width - filled)
         msg = f'\r[{bar}] {state["i"]}/{total} ({pct:5.1f}%) {label}'
-        # Clamp to terminal width so long URLs don't wrap and corrupt the bar.
         try:
             cols = os.get_terminal_size().columns
         except OSError:
@@ -103,7 +115,6 @@ def _download_with_retries(url, *, timeout, retries, log):
         try:
             resp = requests.get(url, timeout=timeout)
             if resp.status_code in _RETRYABLE_STATUS:
-                # Honor Retry-After when the server provides one.
                 ra = resp.headers.get('Retry-After')
                 wait = (
                     int(ra)
@@ -117,7 +128,7 @@ def _download_with_retries(url, *, timeout, retries, log):
                 time.sleep(wait)
                 continue
             resp.raise_for_status()
-            return resp.content, resp.headers.get('content-type', '')
+            return resp.content, resp.headers.get('content-type', 'application/octet-stream')
         except (requests.ConnectionError, requests.Timeout) as exc:
             last_exc = exc
             wait = _BACKOFF[min(attempt, len(_BACKOFF) - 1)]
@@ -127,40 +138,35 @@ def _download_with_retries(url, *, timeout, retries, log):
             )
             time.sleep(wait)
         except requests.HTTPError as exc:
-            # Non-retryable HTTP error — fail fast.
             raise exc
 
     raise last_exc or RuntimeError(f'Exhausted retries downloading {url}')
 
 
-def _upload_and_persist(instance, field, content, filename):
+def _migrate_url_row(instance, field, content, ctype, *, log):
     """
-    Save `content` to default storage under the model field's `upload_to`,
-    then commit the new path to the DB ONLY after the storage write
-    confirms — so a failed upload never overwrites the legacy URL.
+    For rows whose DB value is a full Cloudinary URL: stream the bytes
+    through the field descriptor so the model's upload_to gives the
+    object a fresh key, then commit the new path to the DB only after
+    the storage write confirms.
     """
     descriptor = getattr(instance, field)
-
-    # Write to the storage backend first. `save=False` keeps Django from
-    # immediately writing to the DB so we control the commit.
-    descriptor.save(filename, ContentFile(content), save=False)
-
-    # Sanity-check: the descriptor's name should now be a relative R2 path,
-    # NOT a Cloudinary URL. If something went wrong, refuse to update.
+    descriptor.save(_safe_filename(str(getattr(instance, field) or ''), ctype),
+                    ContentFile(content), save=False)
     new_path = str(getattr(instance, field) or '')
-    if not new_path or _CLOUDINARY_MARKER in new_path:
-        raise RuntimeError(
-            f'Storage backend returned an unexpected path: {new_path!r}'
-        )
-
+    if not new_path or new_path.startswith(('http://', 'https://')):
+        raise RuntimeError(f'Storage backend returned unexpected path: {new_path!r}')
     with transaction.atomic():
         instance.save(update_fields=[field])
-
     return new_path
 
 
 class Command(BaseCommand):
-    help = 'Migrate every Cloudinary-hosted image referenced in the database to Cloudflare R2.'
+    help = (
+        'Walk every image-bearing row, physically check whether the file '
+        'exists in R2, and rescue missing files from the legacy Cloudinary '
+        'cloud under the same key. Idempotent and safe to re-run.'
+    )
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -192,6 +198,13 @@ class Command(BaseCommand):
             default=30,
             help='Per-request HTTP timeout in seconds (default 30).',
         )
+        parser.add_argument(
+            '--cloud',
+            type=str,
+            default=_LEGACY_CLOUDINARY_CLOUD,
+            help='Cloudinary cloud name to rebuild URLs from '
+                 f'(default: {_LEGACY_CLOUDINARY_CLOUD}).',
+        )
 
     def handle(self, *args, **opts):
         limit = opts['limit']
@@ -199,6 +212,7 @@ class Command(BaseCommand):
         only_model = opts['model']
         retries = max(0, opts['retries'])
         timeout = max(1, opts['timeout'])
+        cloud = opts['cloud']
 
         registry = _REGISTRY
         if only_model:
@@ -209,89 +223,140 @@ class Command(BaseCommand):
                     + ', '.join(s['model'].__name__ for s in _REGISTRY)
                 )
 
-        # --- Tally the work up front so the progress bar has a real total. ---
-        plan = []  # list[(model, field, queryset)]
-        total = 0
+        # 1. Snapshot the bucket once. Failure here means R2 isn't reachable
+        #    and there's no point continuing.
+        try:
+            r2_keys = _list_r2_keys()
+        except Exception as exc:
+            raise CommandError(
+                f'Could not list R2 bucket: {exc}\n'
+                'Check that R2_* environment variables are set and the bucket '
+                'is reachable from this environment.'
+            )
+
+        self.stdout.write(self.style.HTTP_INFO(
+            f'R2 bucket inventory: {len(r2_keys):,} object(s).'
+        ))
+
+        # 2. Tally the work — count rows whose key is missing from R2 OR
+        #    whose value is still a full URL.
+        plan = []  # list[(model, field, [instance, …])]
+        total_missing = 0
         for spec in registry:
             model = spec['model']
             for field in spec['fields']:
-                qs = model.objects.filter(_cld_q(field)).only('pk', field)
-                count = qs.count()
-                if count:
-                    plan.append((model, field, qs))
-                    total += count
+                missing = []
+                qs = (
+                    model.objects
+                    .only('pk', field)
+                    .iterator(chunk_size=500)
+                )
+                # We need to filter at row level since membership testing
+                # against r2_keys can't be expressed as a Q.
+                base_qs = model.objects.only('pk', field)
+                for instance in base_qs.iterator(chunk_size=500):
+                    raw = (str(getattr(instance, field) or '') or '').strip()
+                    if not raw:
+                        continue
+                    if raw.startswith(('http://', 'https://')):
+                        missing.append(instance)
+                        continue
+                    if raw not in r2_keys:
+                        missing.append(instance)
+                if missing:
+                    plan.append((model, field, missing))
+                    total_missing += len(missing)
 
-        if total == 0:
-            self.stdout.write(self.style.SUCCESS('Nothing to migrate — every image is already on R2.'))
+        if total_missing == 0:
+            self.stdout.write(self.style.SUCCESS(
+                'Nothing to migrate — every tracked image is already on R2.'
+            ))
             return
 
         if limit is not None:
-            self.stdout.write(f'Found {total} legacy file(s); will stop after {limit}.')
+            self.stdout.write(
+                f'Found {total_missing} missing/legacy file(s); will stop after {limit}.'
+            )
         else:
-            self.stdout.write(f'Found {total} legacy file(s) on Cloudinary.')
+            self.stdout.write(
+                f'Found {total_missing} missing/legacy file(s) — rescuing from Cloudinary cloud {cloud!r}.'
+            )
 
         if dry_run:
-            for model, field, qs in plan:
-                self.stdout.write(f'  - {model.__name__}.{field}: {qs.count()} row(s)')
+            for model, field, missing in plan:
+                self.stdout.write(f'  - {model.__name__}.{field}: {len(missing)} row(s)')
             self.stdout.write(self.style.WARNING('Dry run — no files downloaded or written.'))
             return
 
         stats = MigrationStats()
-        budget = limit if limit is not None else total
+        budget = limit if limit is not None else total_missing
         log = lambda msg: self.stdout.write(msg)
 
-        with _progress(min(total, budget), self.stdout) as tick:
-            for model, field, qs in plan:
-                # Iterate at the DB level so we don't hold 1000s of rows in RAM.
-                for instance in qs.iterator(chunk_size=100):
+        with _progress(min(total_missing, budget), self.stdout) as tick:
+            for model, field, missing in plan:
+                for instance in missing:
                     if stats.processed >= budget:
                         break
 
-                    stats.processed += 1
-                    url = str(getattr(instance, field) or '')
-                    label = f'{model.__name__} #{instance.pk}.{field}'
+                    raw = (str(getattr(instance, field) or '') or '').strip()
+                    if not raw:
+                        stats.empty += 1
+                        continue
 
-                    if _CLOUDINARY_MARKER not in url:
-                        # Already migrated since the queryset was materialized.
+                    stats.processed += 1
+                    label = f'{model.__name__} #{instance.pk}.{field}'
+                    is_url = raw.startswith(('http://', 'https://'))
+
+                    # Re-check membership — another worker (or an earlier
+                    # iteration of this loop) may have rescued the same key.
+                    if not is_url and raw in r2_keys:
                         stats.skipped += 1
                         tick(f'skip {label}')
                         continue
 
+                    download_url = raw if is_url else _legacy_cloudinary_url(raw, cloud)
+
                     try:
                         content, ctype = _download_with_retries(
-                            url, timeout=timeout, retries=retries, log=log,
+                            download_url, timeout=timeout, retries=retries, log=log,
                         )
-                        filename = _safe_filename(url, ctype)
-                        new_path = _upload_and_persist(instance, field, content, filename)
+                        if is_url:
+                            new_path = _migrate_url_row(instance, field, content, ctype, log=log)
+                            r2_keys.add(new_path)
+                            tick(f'ok   {label} → {new_path} (URL→R2)')
+                        else:
+                            _r2_put(raw, content, ctype)
+                            r2_keys.add(raw)
+                            tick(f'ok   {label} → {raw} (rescued)')
                         stats.migrated += 1
-                        tick(f'ok   {label} -> {new_path}')
+
                     except Exception as exc:
                         stats.failed += 1
                         stats.errors.append(
-                            (model.__name__, instance.pk, field, url, str(exc))
+                            (model.__name__, instance.pk, field, raw, str(exc))
                         )
                         tick(f'FAIL {label}: {exc}')
 
                 if stats.processed >= budget:
                     break
 
-        # --- Final summary ---
+        # ---------- summary ----------
         self.stdout.write('')
         self.stdout.write(self.style.SUCCESS(
             f'Migrated:  {stats.migrated}'
         ))
         if stats.skipped:
-            self.stdout.write(f'Skipped:   {stats.skipped} (already migrated mid-run)')
+            self.stdout.write(f'Skipped:   {stats.skipped} (already on R2)')
         if stats.failed:
             self.stdout.write(self.style.ERROR(f'Failed:    {stats.failed}'))
             self.stdout.write('First 20 failures:')
             for row in stats.errors[:20]:
-                m, pk, f, u, reason = row
+                m, pk, f, v, reason = row
                 self.stdout.write(f'  - {m}#{pk}.{f}: {reason}')
-                self.stdout.write(f'      url: {u}')
+                self.stdout.write(f'      value: {v}')
             if stats.failed > 20:
                 self.stdout.write(f'  ... and {stats.failed - 20} more')
 
-        # Non-zero exit on failure so CI / deploy hooks can catch it.
+        # Non-zero exit on total failure so CI / deploy hooks pick it up.
         if stats.failed and not stats.migrated:
             sys.exit(1)
