@@ -34,19 +34,18 @@ from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from products.models import ProductImage, Category
-from users.models import VendorProfile
+from agents.storage_views import _REGISTRY
 
 
 # Default Cloudinary cloud name. Override at the command line with --cloud.
 DEFAULT_CLOUDINARY_CLOUD = 'dzjid0ndq'
 
-# (Model, [image-bearing field names]) — exactly the three the user asked for.
-_MODEL_FIELDS = [
-    (ProductImage,  ['image']),
-    (VendorProfile, ['profile_image', 'cover_image']),
-    (Category,      ['image']),
-]
+# Sync targets are sourced from the canonical _REGISTRY in storage_views so
+# this command and the diagnostic dashboard cannot drift apart. Covers every
+# image-bearing field — including all VendorProfile assets (profile_image,
+# cover_image, tin_file) — plus Category, ProductImage, VendorSubscription
+# payment proofs, and TargetedPremiumBrand logos/covers.
+_MODEL_FIELDS = [(spec['model'], list(spec['fields'])) for spec in _REGISTRY]
 
 # Errors that justify a single retry on the Cloudinary download.
 _RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
@@ -130,8 +129,9 @@ def _upload_to_r2(client, *, bucket, key, body, content_type):
 
 class Command(BaseCommand):
     help = (
-        'Walk every ProductImage / Vendor / Category row, head_object the file '
-        'in R2, and re-upload from Cloudinary if missing.'
+        'Walk every image-bearing row (ProductImage, VendorProfile profile/'
+        'cover/TIN, Category, VendorSubscription, TargetedPremiumBrand), '
+        'head_object the file in R2, and re-upload from Cloudinary if missing.'
     )
 
     def add_arguments(self, parser):
@@ -141,7 +141,8 @@ class Command(BaseCommand):
                             help='Stop after checking this many records.')
         parser.add_argument('--model', type=str, default=None,
                             help='Restrict to a single model by class name '
-                                 '(ProductImage, VendorProfile, Category).')
+                                 '(e.g. ProductImage, VendorProfile, Category, '
+                                 'VendorSubscription, TargetedPremiumBrand).')
         parser.add_argument('--cloud', type=str, default=DEFAULT_CLOUDINARY_CLOUD,
                             help='Cloudinary cloud name to rebuild URLs from '
                                  f'(default: {DEFAULT_CLOUDINARY_CLOUD}).')
