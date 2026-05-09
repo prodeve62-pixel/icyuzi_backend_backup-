@@ -288,3 +288,129 @@ class StorageMigrateView(APIView):
             'done': remaining == 0,
             'errors': errors,
         })
+
+
+# ---------------------------------------------------------------------------
+# Audit endpoint — find DB rows whose image path doesn't actually exist on R2
+# ---------------------------------------------------------------------------
+
+class StorageAuditView(APIView):
+    """
+    GET /api/admin/storage/audit/
+
+    Compares every image-bearing DB row against the actual R2 bucket and
+    reports which paths are missing — useful after a partial migration where
+    the DB was updated but the file upload never landed.
+
+    Process
+    -------
+    1. List every object key in the R2 bucket (one paginated boto3 call).
+    2. Walk the same _REGISTRY used by the migration job.
+    3. For each row with a non-empty relative-path image field, check whether
+       that key is in the R2 set. Skip rows whose value is still a full URL
+       (legacy Cloudinary etc.) — those are a separate problem.
+
+    Query params
+    ------------
+    show_all=true   Return every missing path. Default caps at 200 to keep
+                    the response small enough for browser inspection.
+
+    Response
+    --------
+    {
+        "r2_total_objects": 405,
+        "summary": [
+            {"model": "ProductImage", "field": "image",
+             "total": 1148, "on_r2": 405, "missing": 743, "skipped_url": 0}
+        ],
+        "missing_count": 743,
+        "missing_sample": [
+            {"model": "ProductImage", "pk": 42, "field": "image",
+             "path": "products/foo.jpg"}
+        ],
+        "missing_truncated": true
+    }
+    """
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def get(self, request):
+        from django.core.files.storage import default_storage
+        from django.conf import settings
+
+        show_all = (request.query_params.get('show_all') or '').lower() == 'true'
+
+        # 1. Build the set of R2 object keys.
+        r2_keys = set()
+        try:
+            client = default_storage.connection.meta.client
+            bucket = settings.AWS_STORAGE_BUCKET_NAME
+            paginator = client.get_paginator('list_objects_v2')
+            for page in paginator.paginate(Bucket=bucket):
+                for obj in page.get('Contents', []):
+                    r2_keys.add(obj['Key'])
+        except Exception as exc:
+            return Response(
+                {
+                    'error': 'Failed to list R2 bucket',
+                    'detail': str(exc),
+                    'hint': 'Check that R2_* env vars are set and django-storages is configured.',
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        # 2. Walk the registry.
+        summary = []
+        all_missing = []
+
+        for spec in _REGISTRY:
+            model = spec['model']
+            for field in spec['fields']:
+                qs = model.objects.filter(_has_value_q(field))
+                total = 0
+                on_r2 = 0
+                missing_for_field = []
+                skipped_url = 0
+
+                for instance in qs.iterator():
+                    val = str(getattr(instance, field) or '').strip()
+                    if not val:
+                        continue
+                    total += 1
+                    # Full-URL values (e.g. legacy Cloudinary) are not stored on R2
+                    # under that key. Counted separately so the missing total
+                    # only reflects relative-path rows.
+                    if val.startswith(('http://', 'https://')):
+                        skipped_url += 1
+                        continue
+                    if val in r2_keys:
+                        on_r2 += 1
+                    else:
+                        missing_for_field.append({
+                            'model': model.__name__,
+                            'pk': instance.pk,
+                            'field': field,
+                            'path': val,
+                        })
+
+                summary.append({
+                    'model': model.__name__,
+                    'field': field,
+                    'total': total,
+                    'on_r2': on_r2,
+                    'missing': len(missing_for_field),
+                    'skipped_url': skipped_url,
+                })
+                all_missing.extend(missing_for_field)
+
+        # 3. Cap missing sample unless show_all explicitly requested.
+        cap = 200
+        truncated = (not show_all) and len(all_missing) > cap
+        sample = all_missing if show_all else all_missing[:cap]
+
+        return Response({
+            'r2_total_objects': len(r2_keys),
+            'summary': summary,
+            'missing_count': len(all_missing),
+            'missing_sample': sample,
+            'missing_truncated': truncated,
+        })
