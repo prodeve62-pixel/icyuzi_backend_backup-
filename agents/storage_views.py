@@ -29,7 +29,10 @@ from products.models import ProductImage, Category
 
 
 # ---------------------------------------------------------------------------
-# Registry — every model/field pair that may contain a Cloudinary URL.
+# Registry — every model/field pair that may contain an image.
+# This is the SINGLE source of truth for both the storage diagnostic endpoint
+# and the management commands (run_r2_migration, hard_sync_r2). Adding a new
+# image field anywhere in the codebase only requires touching this list.
 # Order matters for migration: largest tables first so partial runs are useful.
 # ---------------------------------------------------------------------------
 _REGISTRY = [
@@ -40,14 +43,16 @@ _REGISTRY = [
     {'model': TargetedPremiumBrand, 'fields': ['logo', 'cover_image']},
 ]
 
-# Per-model display labels used by the diagnostic dashboard. The dashboard only
-# tracks the user-facing image-bearing models — every other model in the
-# registry is still migrated by the management command, but is not surfaced as
-# its own row in the diagnostic table.
+# Per-model display labels surfaced in the diagnostic dashboard. The dashboard
+# now mirrors the full registry so no image-bearing model is silently skipped
+# — vendor profile/cover/TIN, subscription proofs, and premium-brand assets
+# all get their own row.
 _DASHBOARD_MODELS = [
-    {'model': ProductImage,  'label': 'ProductImage', 'fields': ['image']},
-    {'model': VendorProfile, 'label': 'Vendor',       'fields': ['profile_image', 'cover_image']},
-    {'model': Category,      'label': 'Category',     'fields': ['image']},
+    {'model': ProductImage,         'label': 'Product Image',         'fields': ['image']},
+    {'model': VendorProfile,        'label': 'Vendor Profile',        'fields': ['profile_image', 'cover_image', 'tin_file']},
+    {'model': Category,             'label': 'Category',              'fields': ['image']},
+    {'model': VendorSubscription,   'label': 'Subscription Proof',    'fields': ['payment_proof']},
+    {'model': TargetedPremiumBrand, 'label': 'Premium Brand',         'fields': ['logo', 'cover_image']},
 ]
 
 # Cloudinary URLs are always served from this host. Matching against the full
