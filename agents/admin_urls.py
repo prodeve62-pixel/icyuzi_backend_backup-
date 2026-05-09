@@ -4,7 +4,7 @@ from .admin_views import (
     admin_agent_vendors, admin_agent_territories, admin_agent_payouts,
     admin_vendor_list, admin_grant_trial,
 )
-from .storage_views import StorageStatsView, StorageMigrateView
+from .storage_views import StorageStatsView, StorageMigrateView, StorageAuditView
 from notifications.email_broadcast import BroadcastEmailView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
 from orders.admin_views import AdminOrderListView, admin_order_status_update
@@ -37,6 +37,7 @@ urlpatterns = [
     # Storage migration — Cloudinary → Cloudflare R2
     path('storage/stats/', StorageStatsView.as_view(), name='admin_storage_stats'),
     path('storage/migrate/', StorageMigrateView.as_view(), name='admin_storage_migrate'),
+    path('storage/audit/', StorageAuditView.as_view(), name='admin_storage_audit'),
 
     # Email broadcast campaigns
     path('broadcast/email/', BroadcastEmailView.as_view(), name='admin_broadcast_email'),
