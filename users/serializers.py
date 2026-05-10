@@ -508,9 +508,11 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         try:
             if not obj.category or not obj.category.image:
                 return None
-            # Use the Category's own created_at (not the vendor's) so the cutoff
-            # decision routes the category image to the storage it actually lives on.
-            return safe_image_url(obj.category.image, self.context.get('request'), created_at=obj.category.created_at)
+            # Category has no `created_at` column — use `getattr` with a None
+            # default. `safe_image_url` handles None gracefully and just falls
+            # back to the storage backend's URL resolver.
+            cat_created_at = getattr(obj.category, 'created_at', None)
+            return safe_image_url(obj.category.image, self.context.get('request'), created_at=cat_created_at)
         except Exception as e:
             print(f"[VendorProfileSerializer.get_category_image] {e}")
             try:
