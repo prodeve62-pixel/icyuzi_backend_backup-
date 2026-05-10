@@ -15,20 +15,8 @@ class Category(models.Model):
         return self.name_en
 
 class Product(models.Model):
-    # Discriminator for physical-product vs service listings. Existing rows
-    # default to PHYSICAL on migration so the 800 legacy products keep their
-    # current behaviour. The detail page, listings, and vendor forms branch
-    # on this value to render the right experience.
-    KIND_PHYSICAL = 'PHYSICAL'
-    KIND_SERVICE  = 'SERVICE'
-    KIND_CHOICES = [
-        (KIND_PHYSICAL, 'Physical Product'),
-        (KIND_SERVICE,  'Service'),
-    ]
-
     vendor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='products')
     category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, related_name='products')
-    kind = models.CharField(max_length=16, choices=KIND_CHOICES, default=KIND_PHYSICAL)
     name_en = models.CharField(max_length=255, default='')
     name_rw = models.CharField(max_length=255, default='')
     description_en = models.TextField(default='')
@@ -42,29 +30,6 @@ class Product(models.Model):
     like_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-
-    # ── Service-only fields (NULL for physical products) ─────────────────
-    # Wired up in Phase 1 so the API/admin can already accept them; the
-    # service detail page and vendor service-create flow consume them in
-    # later phases. Physical products ignore everything below.
-    delivery_days = models.PositiveIntegerField(null=True, blank=True)
-    revisions     = models.PositiveIntegerField(null=True, blank=True)
-    requires_quote = models.BooleanField(default=False)
-
-    # JSON shapes (validated lightly in the serializer):
-    #   packages = [
-    #     {"name": "Basic", "price": 15000, "delivery_days": 2,
-    #      "revisions": 1, "features": ["Logo concept", "JPG & PNG"]},
-    #     ...
-    #   ]
-    #   faqs = [{"question_en": "...", "answer_en": "...",
-    #            "question_rw": "...", "answer_rw": "..."}, ...]
-    #   service_features = ["100% Original Concepts", "Source Files", ...]
-    #   portfolio_media  = [{"url": "...", "label": "...", "type": "image|video"}, ...]
-    packages         = models.JSONField(null=True, blank=True)
-    faqs             = models.JSONField(null=True, blank=True)
-    service_features = models.JSONField(null=True, blank=True)
-    portfolio_media  = models.JSONField(null=True, blank=True)
 
     # 768-dim semantic embedding (Gemini text-embedding-004) used by the AI
     # assistant's hybrid search. Backfilled by `manage.py embed_products`
@@ -82,16 +47,10 @@ class Product(models.Model):
             models.Index(fields=['vendor', 'is_active'], name='product_vendor_active_idx'),
             # Covers category filter: WHERE category_id=X AND is_active=TRUE
             models.Index(fields=['category', 'is_active'], name='product_category_active_idx'),
-            # Covers ?kind= filtering on listing pages
-            models.Index(fields=['kind', 'is_active'], name='product_kind_active_idx'),
         ]
 
     def __str__(self):
         return self.name_en
-
-    @property
-    def is_service(self):
-        return self.kind == self.KIND_SERVICE
 
 class ProductComment(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='comments')
