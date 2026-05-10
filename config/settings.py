@@ -126,6 +126,22 @@ DATABASES = {
     'default': dj_database_url.config(default='sqlite:///db.sqlite3')
 }
 
+# Persistent DB connections.
+#
+# With Gunicorn sync workers and CONN_MAX_AGE=0 (Django's default) every
+# request opens and closes its own MySQL connection. Under any traffic spike
+# that explodes connection count and saturates Railway's MySQL slot pool
+# (`OperationalError: (1040, 'Too many connections')`).
+#
+# CONN_MAX_AGE=600 keeps each worker's connection alive for 10 minutes, so
+# concurrent connections stabilise at roughly `gunicorn_workers` rather than
+# scaling with request rate. CONN_HEALTH_CHECKS validates the socket before
+# each request — a stale connection (killed by MySQL's idle reaper) raises
+# a clean error and Django immediately reconnects, instead of the request
+# hanging on a dead socket.
+DATABASES['default']['CONN_MAX_AGE'] = 600
+DATABASES['default']['CONN_HEALTH_CHECKS'] = True
+
 # Default key
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
