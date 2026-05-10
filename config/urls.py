@@ -21,7 +21,7 @@ from django.conf.urls.static import static
 from django.http import JsonResponse
 from django.views.static import serve
 from rest_framework.routers import DefaultRouter
-from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet
+from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet, remind_vendor_renewal
 from analytics.views import AnalyticsDashboardView
 from analytics.admin_dashboard import (
     dashboard_overview,
@@ -57,6 +57,8 @@ urlpatterns = [
     path('api/vendor/accept-contract/', accept_vendor_contract, name='accept_vendor_contract'),
     # Frontend admin dashboard role-update endpoint
     path('api/admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role'),
+    # Finance — per-vendor subscription renewal reminder email
+    path('api/finance/subscriptions/<int:vendor_id>/remind/', remind_vendor_renewal, name='finance_remind_renewal'),
     path('api/', include('products.urls')),
     path('api/', include('orders.urls')),
     path('api/', include('locations.urls')),
