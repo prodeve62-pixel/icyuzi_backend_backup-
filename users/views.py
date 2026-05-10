@@ -1981,3 +1981,123 @@ class LogoutView(APIView):
         response = Response({'detail': 'Logged out'}, status=status.HTTP_200_OK)
         clear_jwt_cookies(response)
         return response
+
+
+# ---------------------------------------------------------------------------
+# Finance: per-vendor renewal reminder
+# ---------------------------------------------------------------------------
+
+@api_view(['POST'])
+@permission_classes([IsFinanceOrAdmin])
+def remind_vendor_renewal(request, vendor_id):
+    """
+    POST /api/finance/subscriptions/<vendor_id>/remind/
+
+    Restricted to ADMIN / FINANCE roles. Sends a single bilingual renewal
+    reminder email to the vendor whose VendorProfile.id == vendor_id.
+
+    Returns
+    -------
+    200 OK
+        {"success": true, "vendor_id": N, "email": "...", "sent": true}
+    404
+        Vendor not found.
+    400
+        Vendor has no email on file.
+    502
+        SMTP / Resend transport error (the vendor row exists but the email
+        could not be delivered to the upstream provider).
+    """
+    from django.template.loader import render_to_string
+    from django.core.mail import EmailMultiAlternatives
+
+    vendor = get_object_or_404(
+        VendorProfile.objects.select_related('user'),
+        pk=vendor_id,
+    )
+    email = (vendor.user.email or '').strip()
+    if not email:
+        return Response(
+            {'success': False, 'error': 'Vendor has no email address on file.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    frontend_url = getattr(settings, 'FRONTEND_URL', 'https://www.icyuzi.rw')
+    subscription_url = f'{frontend_url}/dashboard/vendor/subscription'
+    dashboard_url = f'{frontend_url}/dashboard/vendor'
+    handle = vendor.handle or str(vendor.pk)
+    shop_url = f'{frontend_url}/@{handle}'
+
+    today = timezone.now().date()
+    days_expired = None
+    if vendor.subscription_expiry:
+        try:
+            days_expired = max((today - vendor.subscription_expiry).days, 0)
+        except Exception:
+            days_expired = None
+
+    context = {
+        'vendor': vendor,
+        'shop_url': shop_url,
+        'subscription_url': subscription_url,
+        'dashboard_url': dashboard_url,
+        'frontend_url': frontend_url,
+        'subscription_expiry': vendor.subscription_expiry,
+        'days_expired': days_expired,
+        'sent_by': getattr(request.user, 'email', '') or '',
+    }
+
+    html_body = render_to_string('notifications/finance_renewal_reminder.html', context)
+    text_lines = [
+        f'Hello {vendor.shop_name},',
+        '',
+        ('Your Icyuzi Market premium subscription has expired and your '
+         'products may no longer be visible to customers.'),
+    ]
+    if days_expired is not None:
+        text_lines.append(f'It expired {days_expired} day(s) ago.')
+    text_lines += [
+        '',
+        f'Renew now via MoMo: {subscription_url}',
+        f'Dashboard         : {dashboard_url}',
+        '',
+        '— The Icyuzi Finance Team',
+    ]
+
+    subject = (
+        '⚠️ Action Required: Renew your Icyuzi Market Subscription / '
+        'Vugurura ifatabuguzi ryawe'
+    )
+
+    try:
+        msg = EmailMultiAlternatives(
+            subject=subject,
+            body='\n'.join(text_lines),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[email],
+        )
+        msg.attach_alternative(html_body, 'text/html')
+        msg.send(fail_silently=False)
+    except Exception as exc:
+        logger.exception('Renewal reminder send failed for vendor %s: %s', vendor_id, exc)
+        return Response(
+            {
+                'success': False,
+                'vendor_id': vendor.id,
+                'email': email,
+                'error': f'Email transport error: {exc}',
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    return Response(
+        {
+            'success': True,
+            'vendor_id': vendor.id,
+            'shop_name': vendor.shop_name,
+            'email': email,
+            'sent': True,
+            'days_expired': days_expired,
+        },
+        status=status.HTTP_200_OK,
+    )
