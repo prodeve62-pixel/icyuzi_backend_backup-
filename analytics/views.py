@@ -1,5 +1,6 @@
 from datetime import datetime, time
 
+from django.core.cache import cache
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import status
@@ -30,23 +31,61 @@ class TrackVisitView(APIView):
     """
     POST /api/analytics/track-visit/ — public, unauthenticated.
 
-    Creates one SiteVisit row per call.  The client should pass either
-    an IP address (server-side proxy) or a session key (client-side).
-    Both fields are optional — the call still succeeds if neither is sent.
+    Fires on EVERY page load from EVERY visitor — this used to be a
+    direct INSERT per call, which hammered MySQL when the volume was
+    tight and stretched the response past Railway's proxy timeout
+    (browser then reported a CORS error because no headers came back).
+
+    Now: debounce by (session_key, IP) using the Django cache. The
+    first call from a given session/IP within the dedupe window writes
+    a SiteVisit row; subsequent calls inside the window return 204 in
+    microseconds and never touch the DB.
+
+    The DB write is also wrapped so a slow/dead DB returns 202 instead
+    of hanging — visitors should NEVER experience a slow page because
+    analytics is degraded.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
     parser_classes = [JSONParser]
 
+    # Half-hour dedupe window. Adjust to taste; the goal is roughly one
+    # write per unique visitor per 30 min, not per pageview.
+    DEDUPE_SECONDS = 30 * 60
+
     def post(self, request):
-        # Prefer the real IP from a forwarding header, fall back to REMOTE_ADDR
         ip = (
             request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
             or request.META.get('REMOTE_ADDR')
-            or None
+            or 'noip'
         )
-        session_key = (request.data.get('session_key') or '').strip()[:40]
-        SiteVisit.objects.create(ip_address=ip or None, session_key=session_key)
+        try:
+            session_key = (request.data.get('session_key') or '').strip()[:40]
+        except Exception:
+            session_key = ''
+        cache_key = f'sv:{session_key or "anon"}:{ip}'
+
+        # Already counted within the window — skip the write entirely.
+        if cache.get(cache_key):
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        # Mark seen FIRST so a slow DB write doesn't lead to duplicate
+        # rows when the client retries before the response arrives.
+        try:
+            cache.set(cache_key, 1, self.DEDUPE_SECONDS)
+        except Exception:
+            pass  # No cache backend? Just continue — DB write still runs.
+
+        try:
+            SiteVisit.objects.create(
+                ip_address=ip if ip != 'noip' else None,
+                session_key=session_key,
+            )
+        except Exception:
+            # DB unhappy (locked, disk full, etc.) — never block the
+            # browser on analytics. Accept the call and move on.
+            return Response(status=status.HTTP_202_ACCEPTED)
+
         return Response({'message': 'Visit recorded.'}, status=status.HTTP_201_CREATED)
 
 
