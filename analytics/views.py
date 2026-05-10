@@ -1,6 +1,8 @@
 from datetime import datetime, time
+import threading
 
 from django.core.cache import cache
+from django.db import connection as _db_connection
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import status
@@ -14,6 +16,23 @@ from users.models import VendorProfile
 from orders.models import Order, OrderItem
 from delivery.models import DeliveryDriver
 from .models import AppDownloadRecord, SiteVisit
+
+
+def _async_create_visit(ip, session_key):
+    """Write SiteVisit on a daemon thread so the request never blocks
+    on MySQL. Each thread owns its own connection."""
+    try:
+        SiteVisit.objects.create(
+            ip_address=ip if ip and ip != 'noip' else None,
+            session_key=session_key,
+        )
+    except Exception:
+        pass  # Analytics is non-critical — never propagate.
+    finally:
+        try:
+            _db_connection.close()
+        except Exception:
+            pass
 
 
 class TrackDownloadView(APIView):
@@ -31,26 +50,16 @@ class TrackVisitView(APIView):
     """
     POST /api/analytics/track-visit/ — public, unauthenticated.
 
-    Fires on EVERY page load from EVERY visitor — this used to be a
-    direct INSERT per call, which hammered MySQL when the volume was
-    tight and stretched the response past Railway's proxy timeout
-    (browser then reported a CORS error because no headers came back).
-
-    Now: debounce by (session_key, IP) using the Django cache. The
-    first call from a given session/IP within the dedupe window writes
-    a SiteVisit row; subsequent calls inside the window return 204 in
-    microseconds and never touch the DB.
-
-    The DB write is also wrapped so a slow/dead DB returns 202 instead
-    of hanging — visitors should NEVER experience a slow page because
-    analytics is degraded.
+    ALL writes happen on a daemon thread; the response returns in
+    microseconds regardless of MySQL health. This is what stopped
+    gunicorn workers from dying on `track-visit` once the DB got slow.
+    A cache-backed dedupe per (session_key, IP) for 30 min keeps even
+    the daemon-thread write load down.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
     parser_classes = [JSONParser]
 
-    # Half-hour dedupe window. Adjust to taste; the goal is roughly one
-    # write per unique visitor per 30 min, not per pageview.
     DEDUPE_SECONDS = 30 * 60
 
     def post(self, request):
@@ -65,28 +74,27 @@ class TrackVisitView(APIView):
             session_key = ''
         cache_key = f'sv:{session_key or "anon"}:{ip}'
 
-        # Already counted within the window — skip the write entirely.
+        # Cache fast path — most calls hit this branch.
         if cache.get(cache_key):
             return Response(status=status.HTTP_204_NO_CONTENT)
 
-        # Mark seen FIRST so a slow DB write doesn't lead to duplicate
-        # rows when the client retries before the response arrives.
         try:
             cache.set(cache_key, 1, self.DEDUPE_SECONDS)
         except Exception:
-            pass  # No cache backend? Just continue — DB write still runs.
+            pass
 
+        # Spawn a thread, return immediately. NEVER block the worker
+        # on the DB write even when MySQL is fast — the response time
+        # is constant.
         try:
-            SiteVisit.objects.create(
-                ip_address=ip if ip != 'noip' else None,
-                session_key=session_key,
-            )
+            threading.Thread(
+                target=_async_create_visit,
+                args=(ip, session_key),
+                daemon=True,
+            ).start()
         except Exception:
-            # DB unhappy (locked, disk full, etc.) — never block the
-            # browser on analytics. Accept the call and move on.
-            return Response(status=status.HTTP_202_ACCEPTED)
-
-        return Response({'message': 'Visit recorded.'}, status=status.HTTP_201_CREATED)
+            pass
+        return Response(status=status.HTTP_202_ACCEPTED)
 
 
 def _parse_date_range(request):
