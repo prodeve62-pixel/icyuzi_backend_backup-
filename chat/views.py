@@ -676,3 +676,299 @@ def generate_description(request):
         'description_en': str(parsed.get('description_en') or '').strip(),
         'description_rw': str(parsed.get('description_rw') or '').strip(),
     })
+
+
+# ────────────────────────────────────────────────────────────────────────── #
+#  Specs / Highlights generator (physical products)
+# ────────────────────────────────────────────────────────────────────────── #
+
+_SPECS_PROMPT = """\
+You are a product copywriter for Icyuzi Market, a Rwandan e-commerce platform.
+
+Given the product name, category, and optional keywords, return a JSON object
+describing the product's structured specifications and key highlights. Use ONLY
+factual, verifiable attributes — never invent serial numbers, certifications,
+warranties, or made-up benchmarks. If you genuinely don't know a value, omit
+that row instead of guessing.
+
+Category-aware guidance:
+- Electronics / Smartphones / Laptops: include Display, RAM, Storage, Battery,
+  Camera, Processor, OS, SIM, Connectivity, Colors, Weight.
+- Fashion / Clothing / Shoes: include Material, Available Sizes, Available
+  Colors, Care Instructions, Country of Origin, Gender, Style.
+- Home / Appliances: include Power, Capacity, Dimensions, Energy Class, Color.
+- Beauty / Health: include Volume, Skin Type, Key Ingredients, Made In.
+- Generic fallback: 4–8 most relevant attributes for this kind of item.
+
+Return STRICT JSON with this exact shape:
+{{
+  "specs": [
+    {{"label": "RAM",     "value": "8 GB"}},
+    {{"label": "Storage", "value": "128 GB"}}
+  ],
+  "highlights": [
+    "100% Original",
+    "1-Year Warranty",
+    "Fast Charging Supported"
+  ]
+}}
+
+Constraints:
+- 4 to 10 spec rows.
+- 3 to 6 highlights (short marketing-friendly phrases).
+- Each label ≤ 24 characters, each value ≤ 60 characters.
+- No nested objects, no extra keys, no trailing commas.
+
+Product name: {product_name}
+Category: {category}
+Keywords: {keywords}
+"""
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def generate_specifications(request):
+    """
+    POST /api/ai/generate-specifications/
+
+    Body: { "product_name": "...", "category": "...", "keywords": "..." }
+    Response: { "specs": [{label, value}, ...], "highlights": [...] }
+    """
+    product_name = (request.data.get('product_name') or '').strip()
+    if not product_name:
+        return Response({'error': 'product_name is required.'},
+                        status=http_status.HTTP_400_BAD_REQUEST)
+
+    category = (request.data.get('category') or '').strip() or 'General'
+    keywords = (request.data.get('keywords') or '').strip() or 'none'
+
+    model = _configured_model()
+    if model is None:
+        return Response(
+            {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    prompt = _SPECS_PROMPT.format(
+        product_name=product_name, category=category, keywords=keywords,
+    )
+
+    try:
+        resp = model.generate_content(
+            prompt,
+            generation_config={'response_mime_type': 'application/json'},
+            request_options={'timeout': _GEMINI_TIMEOUT},
+        )
+        parsed = json.loads(_extract_json((resp.text or '').strip()))
+    except Exception as exc:
+        logger.exception('generate_specifications failed for %r: %s', product_name, exc)
+        return Response(
+            {'error': 'Failed to generate specifications. Please try again.'},
+            status=http_status.HTTP_502_BAD_GATEWAY,
+        )
+
+    if not isinstance(parsed, dict):
+        return Response({'error': 'AI returned unexpected format.'},
+                        status=http_status.HTTP_502_BAD_GATEWAY)
+
+    # Clean + cap shape — never trust the model blindly.
+    specs = parsed.get('specs') or []
+    if not isinstance(specs, list):
+        specs = []
+    cleaned_specs = []
+    for row in specs[:12]:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get('label') or '').strip()[:24]
+        value = str(row.get('value') or '').strip()[:60]
+        if label and value:
+            cleaned_specs.append({'label': label, 'value': value})
+
+    highlights = parsed.get('highlights') or []
+    if not isinstance(highlights, list):
+        highlights = []
+    cleaned_highlights = [
+        str(h).strip()[:80] for h in highlights[:8]
+        if isinstance(h, (str, int, float)) and str(h).strip()
+    ]
+
+    return Response({
+        'specs': cleaned_specs,
+        'highlights': cleaned_highlights,
+    })
+
+
+# ────────────────────────────────────────────────────────────────────────── #
+#  Service packages + FAQs generator
+# ────────────────────────────────────────────────────────────────────────── #
+
+_SERVICE_PROMPT = """\
+You are a marketplace copywriter for Icyuzi Market, a Rwandan platform that
+hosts both physical products and professional services.
+
+Given a service name and category, generate a complete service listing in
+JSON: three pricing tiers (Basic / Standard / Premium), 4–6 FAQs in BOTH
+English AND Kinyarwanda, and a short About summary.
+
+Pricing in Rwandan Francs (RWF). Realistic tier ratio roughly 1×/2.5×/5×.
+Faqs cover: timeline, revisions, deliverables, support, payment, ownership.
+
+Return STRICT JSON:
+{{
+  "about_en": "1–2 sentences in English.",
+  "about_rw": "1–2 sentences in Kinyarwanda.",
+  "service": {{
+    "delivery_days": 4,
+    "revisions": 3,
+    "languages": ["English", "Kinyarwanda"]
+  }},
+  "packages": [
+    {{
+      "name": "Basic",
+      "price": 15000,
+      "delivery_days": 2,
+      "revisions": 1,
+      "features": ["1 concept", "JPG & PNG output"]
+    }},
+    {{
+      "name": "Standard", "price": 35000, "delivery_days": 3, "revisions": 3,
+      "features": ["2 concepts", "High-quality files"]
+    }},
+    {{
+      "name": "Premium", "price": 80000, "delivery_days": 4, "revisions": 99,
+      "features": ["3 concepts", "All file formats", "Source files"]
+    }}
+  ],
+  "faqs": [
+    {{"q_en": "...", "a_en": "...", "q_rw": "...", "a_rw": "..."}}
+  ]
+}}
+
+Constraints:
+- Exactly 3 packages, names exactly "Basic", "Standard", "Premium".
+- price = integer RWF, no decimals, no currency symbol.
+- revisions = integer (use 99 for "Unlimited").
+- 4 to 6 FAQs.
+- Each feature ≤ 60 chars, each FAQ answer ≤ 200 chars.
+
+Service: {service_name}
+Category: {category}
+Keywords: {keywords}
+"""
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def generate_service_listing(request):
+    """
+    POST /api/ai/generate-service-listing/
+
+    Body: { "service_name": "...", "category": "...", "keywords": "..." }
+    Response: full structured service listing (about/packages/faqs/service).
+    """
+    name = (request.data.get('service_name') or request.data.get('product_name') or '').strip()
+    if not name:
+        return Response({'error': 'service_name is required.'},
+                        status=http_status.HTTP_400_BAD_REQUEST)
+
+    category = (request.data.get('category') or '').strip() or 'Services'
+    keywords = (request.data.get('keywords') or '').strip() or 'none'
+
+    model = _configured_model()
+    if model is None:
+        return Response(
+            {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    prompt = _SERVICE_PROMPT.format(
+        service_name=name, category=category, keywords=keywords,
+    )
+
+    try:
+        resp = model.generate_content(
+            prompt,
+            generation_config={'response_mime_type': 'application/json'},
+            request_options={'timeout': _GEMINI_TIMEOUT},
+        )
+        parsed = json.loads(_extract_json((resp.text or '').strip()))
+    except Exception as exc:
+        logger.exception('generate_service_listing failed for %r: %s', name, exc)
+        return Response(
+            {'error': 'Failed to generate service listing. Please try again.'},
+            status=http_status.HTTP_502_BAD_GATEWAY,
+        )
+
+    if not isinstance(parsed, dict):
+        return Response({'error': 'AI returned unexpected format.'},
+                        status=http_status.HTTP_502_BAD_GATEWAY)
+
+    # Sanitise package list (always exactly 3 named tiers, integer prices).
+    raw_packages = parsed.get('packages') or []
+    packages = []
+    expected_names = ('Basic', 'Standard', 'Premium')
+    for i, pkg in enumerate(raw_packages[:3]):
+        if not isinstance(pkg, dict):
+            continue
+        try:
+            price = int(float(pkg.get('price') or 0))
+        except (ValueError, TypeError):
+            price = 0
+        try:
+            delivery_days = int(pkg.get('delivery_days') or 0) or None
+        except (ValueError, TypeError):
+            delivery_days = None
+        try:
+            revisions = int(pkg.get('revisions') or 0)
+        except (ValueError, TypeError):
+            revisions = 0
+        features = pkg.get('features') or []
+        if not isinstance(features, list):
+            features = []
+        features = [str(f).strip()[:60] for f in features[:8] if str(f).strip()]
+        packages.append({
+            'name': expected_names[i] if i < len(expected_names) else str(pkg.get('name') or '').strip()[:20],
+            'price': max(0, price),
+            'delivery_days': delivery_days,
+            'revisions': revisions,
+            'features': features,
+        })
+
+    # Sanitise FAQs.
+    raw_faqs = parsed.get('faqs') or []
+    faqs = []
+    for f in raw_faqs[:6]:
+        if not isinstance(f, dict):
+            continue
+        faqs.append({
+            'q_en': str(f.get('q_en') or '').strip()[:120],
+            'a_en': str(f.get('a_en') or '').strip()[:300],
+            'q_rw': str(f.get('q_rw') or '').strip()[:120],
+            'a_rw': str(f.get('a_rw') or '').strip()[:300],
+        })
+
+    service_block = parsed.get('service') if isinstance(parsed.get('service'), dict) else {}
+    try:
+        delivery_days = int(service_block.get('delivery_days') or 0) or None
+    except (ValueError, TypeError):
+        delivery_days = None
+    try:
+        revisions = int(service_block.get('revisions') or 0)
+    except (ValueError, TypeError):
+        revisions = 0
+    languages = service_block.get('languages') or []
+    if not isinstance(languages, list):
+        languages = []
+    languages = [str(l).strip()[:30] for l in languages[:5] if str(l).strip()]
+
+    return Response({
+        'about_en': str(parsed.get('about_en') or '').strip(),
+        'about_rw': str(parsed.get('about_rw') or '').strip(),
+        'service': {
+            'delivery_days': delivery_days,
+            'revisions': revisions,
+            'languages': languages,
+        },
+        'packages': packages,
+        'faqs': faqs,
+    })
