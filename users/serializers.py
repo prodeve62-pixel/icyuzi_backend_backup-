@@ -18,6 +18,9 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
         self.fields['email'] = serializers.CharField(label='Email or Username')
 
     def validate(self, attrs):
+        import logging as _stdlib_logging
+        _log = _stdlib_logging.getLogger('users.login')
+
         # Support 'email', 'username', or 'identifier' from the frontend
         credential = (
             attrs.get('email') or
@@ -32,20 +35,29 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
         if not password:
             raise serializers.ValidationError({'password': 'This field is required.'})
 
-        # Case-insensitive lookup: try email first, then username
+        # Case-insensitive lookup: try email first, then username, then phone
         user = (
             User.objects.filter(email__iexact=credential).first() or
-            User.objects.filter(username__iexact=credential).first()
+            User.objects.filter(username__iexact=credential).first() or
+            # Some users registered with phone-only — accept that too.
+            User.objects.filter(phone_number=credential).first()
         )
 
         if not user:
+            # Log to Railway so we can tell unknown-user from wrong-password
+            # without leaking the distinction to the client.
+            _log.info('Login failed: no user found for credential=%r', credential)
             raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
 
         if not user.is_active:
+            _log.info('Login failed: user %s is_active=False', user.email)
             raise serializers.ValidationError({'detail': 'This account has been deactivated.'})
 
         if not user.check_password(password):
+            _log.info('Login failed: bad password for user_id=%s email=%s', user.id, user.email)
             raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
+
+        _log.info('Login OK: user_id=%s email=%s', user.id, user.email)
 
         # Email verification gate: refuse to issue tokens to users who have
         # not proven ownership of their email address. Existing users were
