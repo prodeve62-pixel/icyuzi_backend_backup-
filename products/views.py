@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from .models import Product, Category, ProductComment, Review
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
-from django.db import models
+from django.db import models, OperationalError
 from django.db.models import F, Q, Count, Sum, Case, When, IntegerField
 from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
@@ -23,6 +23,32 @@ from django.contrib.auth import get_user_model
 from users.models import VendorProfile, TargetedPremiumBrand
 from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
 from rest_framework.exceptions import PermissionDenied
+
+import logging as _stdlib_logging
+_counter_logger = _stdlib_logging.getLogger(__name__)
+
+
+def _safe_counter_bump(model, field, **filter_kwargs):
+    """
+    Best-effort `field += 1` for non-critical counters (view_count, like_count,
+    whatsapp_order_count, …).
+
+    Under heavy concurrent load on MySQL, the row-level UPDATE can hit the
+    innodb_lock_wait_timeout (default 50s) and raise OperationalError 1205,
+    which would cascade into a 500 on the entire endpoint and freeze
+    Gunicorn workers. Counters are non-critical — drop the increment, log a
+    warning, and let the response succeed. Returns True on success, False
+    on lock timeout / DB error.
+    """
+    try:
+        model.objects.filter(**filter_kwargs).update(**{field: F(field) + 1})
+        return True
+    except OperationalError as exc:
+        _counter_logger.warning(
+            'Counter bump skipped (%s.%s where %s): %s',
+            model.__name__, field, filter_kwargs, exc,
+        )
+        return False
 from .filters import ProductFilter
 from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination, InfiniteScrollPagination
 
@@ -241,8 +267,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
-        shop.refresh_from_db(fields=['view_count'])
+        if _safe_counter_bump(VendorProfile, 'view_count', pk=shop.pk):
+            shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -300,8 +326,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
-        shop.refresh_from_db(fields=['view_count'])
+        if _safe_counter_bump(VendorProfile, 'view_count', pk=shop.pk):
+            shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -339,8 +365,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
-        shop.refresh_from_db(fields=['view_count'])
+        if _safe_counter_bump(VendorProfile, 'view_count', pk=shop.pk):
+            shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -483,9 +509,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         frontend can call this directly from the product page without needing
         a separate VendorProfile pk lookup.
         """
-        VendorProfile.objects.filter(user_id=pk).update(
-            whatsapp_order_count=F('whatsapp_order_count') + 1
-        )
+        _safe_counter_bump(VendorProfile, 'whatsapp_order_count', user_id=pk)
         return Response({'status': 'success', 'message': '+1 WhatsApp order counted'})
 
 
@@ -716,27 +740,13 @@ class ProductViewSet(viewsets.ModelViewSet):
         """GET /api/products/<id>/ — increment view_count then return product.
 
         The increment is best-effort: under heavy concurrent load on MySQL the
-        UPDATE can hit `Lock wait timeout exceeded (1205)`. view_count is
-        non-critical analytics, so a failure here must NOT break the product
-        detail response. We swallow OperationalError, log a warning, and
-        return the product with the stale counter — the next request will
-        succeed and bring it back in line.
+        UPDATE can hit `Lock wait timeout exceeded (1205)`, which would 500
+        the entire endpoint. view_count is non-critical analytics, so we
+        swallow it and return the product with the stale counter.
         """
-        from django.db import OperationalError
-        import logging
-        logger = logging.getLogger(__name__)
-
         instance = self.get_object()
-        try:
-            Product.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
+        if _safe_counter_bump(Product, 'view_count', pk=instance.pk):
             instance.refresh_from_db(fields=['view_count'])
-        except OperationalError as exc:
-            # Most commonly: 1205 Lock wait timeout under concurrent retrieve.
-            # Don't fail the response — analytics counters can drift one click.
-            logger.warning(
-                'view_count increment skipped for product %s: %s',
-                instance.pk, exc,
-            )
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
@@ -745,12 +755,17 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer.save()
 
     def _do_increment_view(self, pk):
-        updated = Product.objects.filter(pk=pk, is_active=True).update(
-            view_count=F('view_count') + 1
-        )
-        if not updated:
-            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
-        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+        # Best-effort — a lock timeout returns 200 with a "skipped" hint
+        # rather than 500ing the call. Use the existence check on the row
+        # only when the bump actually ran.
+        ok = _safe_counter_bump(Product, 'view_count', pk=pk, is_active=True)
+        if ok:
+            # If the row didn't exist, the counter bump returned True with
+            # zero rows updated — distinguish via a quick existence probe.
+            if not Product.objects.filter(pk=pk, is_active=True).exists():
+                return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+        return Response({'detail': 'View recorded (counter skipped).'}, status=status.HTTP_200_OK)
 
     @action(
         detail=True,

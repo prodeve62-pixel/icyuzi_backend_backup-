@@ -126,6 +126,27 @@ DATABASES = {
     'default': dj_database_url.config(default='sqlite:///db.sqlite3')
 }
 
+# --- DB connection robustness ---------------------------------------------
+# Persistent connections (60s) reduce reconnect overhead under load.
+# health_checks force pymysql to validate the socket before reuse so a stale
+# / killed connection from MySQL's idle reaper raises a clean error on the
+# NEXT request instead of hanging the current one.
+# Tighten the InnoDB lock-wait timeout from the 50s default to 5s — long
+# enough for normal contention, short enough that a stuck row can't strangle
+# every Gunicorn worker waiting on it.
+DATABASES['default']['CONN_MAX_AGE'] = 60
+DATABASES['default']['CONN_HEALTH_CHECKS'] = True
+_db_options = DATABASES['default'].setdefault('OPTIONS', {})
+if (DATABASES['default'].get('ENGINE') or '').endswith('mysql'):
+    _db_options.setdefault('connect_timeout', 10)
+    # `init_command` is sent on every new connection. innodb_lock_wait_timeout
+    # is a session-level GLOBAL var so this scopes it just to the web app.
+    existing_init = _db_options.get('init_command', '')
+    lock_cmd = 'SET SESSION innodb_lock_wait_timeout = 5'
+    _db_options['init_command'] = (
+        f'{existing_init}; {lock_cmd}' if existing_init else lock_cmd
+    )
+
 # Default key
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
