@@ -148,6 +148,10 @@ class Command(BaseCommand):
                                  f'(default: {DEFAULT_CLOUDINARY_CLOUD}).')
         parser.add_argument('--timeout', type=int, default=30,
                             help='HTTP timeout per Cloudinary download (default 30s).')
+        parser.add_argument('--sleep', type=float, default=0.0,
+                            help='Seconds to sleep between rows so the live '
+                                 'Gunicorn workers stay responsive while the '
+                                 'sync runs (e.g. 0.3). Default 0 (full speed).')
 
     def handle(self, *args, **opts):
         dry_run = opts['dry_run']
@@ -155,6 +159,7 @@ class Command(BaseCommand):
         only_model = opts['model']
         cloud = opts['cloud']
         timeout = max(1, opts['timeout'])
+        sleep_between = max(0.0, opts['sleep'])
 
         targets = _MODEL_FIELDS
         if only_model:
@@ -272,6 +277,11 @@ class Command(BaseCommand):
                     self.stdout.write(self.style.SUCCESS(
                         f'           + Rescued ({len(body):,} bytes, {ctype})'
                     ))
+
+                    # Yield CPU/network back to the live Gunicorn workers
+                    # between rescues so the production API stays responsive.
+                    if sleep_between > 0:
+                        time.sleep(sleep_between)
 
             if limit is not None and c.checked >= limit:
                 break
