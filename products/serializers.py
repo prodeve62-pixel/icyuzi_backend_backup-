@@ -21,22 +21,13 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
     )
     category_slug = serializers.CharField(source='category.slug', read_only=True)
 
-    kind = serializers.SerializerMethodField()
-
     class Meta:
         model = Product
         fields = [
-            'id', 'kind', 'name_en', 'name_rw', 'price',
+            'id', 'name_en', 'name_rw', 'price',
             'category_slug', 'vendor_shop_name', 'vendor_handle',
             'thumbnail', 'view_count', 'like_count',
         ]
-
-    def get_kind(self, obj):
-        # Read defensively — `metadata` may be NULL on legacy rows or
-        # absent entirely if the migration hasn't run yet.
-        meta = getattr(obj, 'metadata', None) or {}
-        k = (meta.get('kind') or 'PHYSICAL').upper()
-        return 'SERVICE' if k == 'SERVICE' else 'PHYSICAL'
 
     def get_thumbnail(self, obj):
         try:
@@ -139,12 +130,6 @@ class ProductSerializer(serializers.ModelSerializer):
     discount_percentage = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
     review_count = serializers.SerializerMethodField()
-    # `metadata` is a JSONField on Product holding kind/specs/highlights/
-    # service.* — see Product.metadata docstring. Exposed read-write so
-    # vendor/admin forms can persist the structured data; `kind` is a
-    # convenience read derived from metadata.kind.
-    metadata = serializers.JSONField(required=False, allow_null=True)
-    kind = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -153,7 +138,6 @@ class ProductSerializer(serializers.ModelSerializer):
             'vendor_phone_number', 'vendor_whatsapp_number',
             'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
-            'kind', 'metadata',
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'price', 'original_price', 'discount_percentage',
             'stock', 'is_active', 'created_at', 'view_count', 'images', 'uploaded_images', 'delete_images',
@@ -161,36 +145,6 @@ class ProductSerializer(serializers.ModelSerializer):
             'rating', 'review_count',
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
-
-    def get_kind(self, obj):
-        meta = getattr(obj, 'metadata', None) or {}
-        k = (meta.get('kind') or 'PHYSICAL').upper()
-        return 'SERVICE' if k == 'SERVICE' else 'PHYSICAL'
-
-    def validate_metadata(self, value):
-        # Accept None/empty silently. If provided, must be an object so
-        # downstream code can dict-access it.
-        if value in (None, ''):
-            return None
-        if not isinstance(value, dict):
-            raise serializers.ValidationError('metadata must be a JSON object.')
-        kind = (value.get('kind') or 'PHYSICAL').upper()
-        if kind not in ('PHYSICAL', 'SERVICE'):
-            raise serializers.ValidationError('metadata.kind must be PHYSICAL or SERVICE.')
-        value['kind'] = kind
-        # Light shape checks on the nested service block.
-        svc = value.get('service')
-        if svc is not None and not isinstance(svc, dict):
-            raise serializers.ValidationError('metadata.service must be a JSON object.')
-        if svc:
-            for key in ('packages', 'portfolio', 'faqs'):
-                v = svc.get(key)
-                if v is not None and not isinstance(v, list):
-                    raise serializers.ValidationError(f'metadata.service.{key} must be a list.')
-        specs = value.get('specs')
-        if specs is not None and not isinstance(specs, list):
-            raise serializers.ValidationError('metadata.specs must be a list of {label, value} objects.')
-        return value
 
     def to_internal_value(self, data):
         """
@@ -230,14 +184,6 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def get_review_count(self, obj):
         return obj.reviews.count()
-
-    def validate(self, attrs):
-        # Services have no stock. Coerce whatever the client sent to 0 so
-        # the cart layer doesn't accidentally show "Out of Stock".
-        md = attrs.get('metadata')
-        if md and isinstance(md, dict) and (md.get('kind') or '').upper() == 'SERVICE':
-            attrs['stock'] = 0
-        return attrs
 
     def validate_name_en(self, value):
         if not value or not value.strip():

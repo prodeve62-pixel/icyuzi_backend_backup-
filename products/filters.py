@@ -31,14 +31,6 @@ class ProductFilter(django_filters.FilterSet):
         method='filter_status',
     )
 
-    # ── Listing kind ───────────────────────────────────────────────────────
-    # ?kind=PHYSICAL | SERVICE  (case-insensitive). Lives inside the
-    # Product.metadata JSON field; uses Django's `__kind` lookup which
-    # MySQL evaluates as JSON_EXTRACT under the hood. PHYSICAL matches
-    # rows where metadata.kind is 'PHYSICAL' OR NULL/missing — the
-    # implicit default — so legacy products keep behaving the same.
-    kind = django_filters.CharFilter(method='filter_kind')
-
     def filter_by_category(self, queryset, name, value):
         if not value:
             return queryset
@@ -66,27 +58,11 @@ class ProductFilter(django_filters.FilterSet):
             return queryset.filter(is_active=False)
         return queryset
 
-    def filter_kind(self, queryset, name, value):
-        if not value:
-            return queryset
-        from django.db.models import Q
-        v = value.upper()
-        if v == 'SERVICE':
-            return queryset.filter(metadata__kind='SERVICE')
-        if v == 'PHYSICAL':
-            # PHYSICAL = explicit PHYSICAL OR missing/null metadata
-            return queryset.filter(
-                Q(metadata__kind='PHYSICAL')
-                | Q(metadata__isnull=True)
-                | ~Q(metadata__has_key='kind')
-            )
-        return queryset.none()
-
     class Meta:
         model = Product
         fields = [
             'category',
             'shop', 'vendor', 'handle',
             'min_price', 'max_price', 'price__gte', 'price__lte',
-            'is_active', 'status', 'kind',
+            'is_active', 'status',
         ]

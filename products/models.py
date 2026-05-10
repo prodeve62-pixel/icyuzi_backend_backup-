@@ -38,37 +38,6 @@ class Product(models.Model):
     embedding = models.JSONField(null=True, blank=True)
     embedding_updated_at = models.DateTimeField(null=True, blank=True)
 
-    # Single-column home for all structured product/service data that
-    # doesn't deserve its own column. NULL on legacy rows — every reader
-    # treats missing/None as an empty dict.
-    #
-    # Shape (all keys optional):
-    #   {
-    #     "kind": "PHYSICAL" | "SERVICE",           # default PHYSICAL
-    #     "specs":     [{"label": "...", "value": "..."}, ...],
-    #     "highlights": ["Fast charging", "Original", ...],
-    #     "service": {
-    #       "delivery_days": 4,
-    #       "revisions": 3,
-    #       "location": "Kigali, Rwanda",
-    #       "languages": ["English", "Kinyarwanda"],
-    #       "experience_years": 3,
-    #       "completed_orders": 230,
-    #       "packages": [
-    #         {"name": "Basic", "price": 15000, "delivery_days": 2,
-    #          "revisions": 1, "features": ["..."]}, ...
-    #       ],
-    #       "portfolio": [
-    #         {"image": "url", "title": "...", "subtitle": "..."}, ...
-    #       ],
-    #       "faqs": [
-    #         {"q_en": "...", "a_en": "...",
-    #          "q_rw": "...", "a_rw": "..."}, ...
-    #       ]
-    #     }
-    #   }
-    metadata = models.JSONField(null=True, blank=True)
-
     class Meta:
         ordering = ['-created_at']
         indexes = [
@@ -82,17 +51,6 @@ class Product(models.Model):
 
     def __str__(self):
         return self.name_en
-
-    @property
-    def kind(self):
-        """'PHYSICAL' or 'SERVICE' — defaults to PHYSICAL on legacy rows."""
-        meta = self.metadata or {}
-        k = (meta.get('kind') or 'PHYSICAL').upper()
-        return 'SERVICE' if k == 'SERVICE' else 'PHYSICAL'
-
-    @property
-    def is_service(self):
-        return self.kind == 'SERVICE'
 
 class ProductComment(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='comments')
