@@ -205,6 +205,17 @@ class Command(BaseCommand):
             help='Cloudinary cloud name to rebuild URLs from '
                  f'(default: {_LEGACY_CLOUDINARY_CLOUD}).',
         )
+        parser.add_argument(
+            '--sleep',
+            type=float,
+            default=0.0,
+            help=(
+                'Seconds to sleep between rows. Use a small value '
+                '(e.g. 0.3) when running on a live production container '
+                'so Gunicorn workers stay responsive while the migration '
+                'runs. Default 0 (full speed).'
+            ),
+        )
 
     def handle(self, *args, **opts):
         limit = opts['limit']
@@ -213,6 +224,7 @@ class Command(BaseCommand):
         retries = max(0, opts['retries'])
         timeout = max(1, opts['timeout'])
         cloud = opts['cloud']
+        sleep_between = max(0.0, opts['sleep'])
 
         registry = _REGISTRY
         if only_model:
@@ -336,6 +348,11 @@ class Command(BaseCommand):
                             (model.__name__, instance.pk, field, raw, str(exc))
                         )
                         tick(f'FAIL {label}: {exc}')
+
+                    # Yield CPU/network back to the live Gunicorn workers
+                    # between rows so the production API stays responsive.
+                    if sleep_between > 0:
+                        time.sleep(sleep_between)
 
                 if stats.processed >= budget:
                     break
