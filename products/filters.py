@@ -21,6 +21,10 @@ class ProductFilter(django_filters.FilterSet):
     price__gte   = django_filters.NumberFilter(field_name='price', lookup_expr='gte')
     price__lte   = django_filters.NumberFilter(field_name='price', lookup_expr='lte')
 
+    # ── Listing kind (physical product vs service) ─────────────────────────
+    # Case-insensitive: ?kind=service / ?kind=SERVICE / ?kind=physical all work.
+    kind = django_filters.CharFilter(method='filter_kind')
+
     # ── Active status ──────────────────────────────────────────────────────
     # Boolean form:  ?is_active=true | false
     is_active = django_filters.BooleanFilter()
@@ -58,11 +62,19 @@ class ProductFilter(django_filters.FilterSet):
             return queryset.filter(is_active=False)
         return queryset
 
+    def filter_kind(self, queryset, name, value):
+        if not value:
+            return queryset
+        v = value.upper()
+        if v in (Product.KIND_PHYSICAL, Product.KIND_SERVICE):
+            return queryset.filter(kind=v)
+        return queryset.none()
+
     class Meta:
         model = Product
         fields = [
             'category',
             'shop', 'vendor', 'handle',
             'min_price', 'max_price', 'price__gte', 'price__lte',
-            'is_active', 'status',
+            'is_active', 'status', 'kind',
         ]

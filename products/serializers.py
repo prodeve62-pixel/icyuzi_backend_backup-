@@ -24,7 +24,7 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = [
-            'id', 'name_en', 'name_rw', 'price',
+            'id', 'kind', 'name_en', 'name_rw', 'price',
             'category_slug', 'vendor_shop_name', 'vendor_handle',
             'thumbnail', 'view_count', 'like_count',
         ]
@@ -138,11 +138,15 @@ class ProductSerializer(serializers.ModelSerializer):
             'vendor_phone_number', 'vendor_whatsapp_number',
             'vendor_payment_phone', 'vendor_payment_name', 'vendor_profile',
             'category', 'category_slug', 'category_name_en', 'category_name_rw',
+            'kind',
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'price', 'original_price', 'discount_percentage',
             'stock', 'is_active', 'created_at', 'view_count', 'images', 'uploaded_images', 'delete_images',
             'admin_vendor_id', 'like_count', 'is_liked',
             'rating', 'review_count',
+            # Service-only fields (NULL on physical products)
+            'delivery_days', 'revisions', 'requires_quote',
+            'packages', 'faqs', 'service_features', 'portfolio_media',
         ]
         read_only_fields = ['vendor', 'vendor_id', 'created_at']
 
@@ -201,7 +205,11 @@ class ProductSerializer(serializers.ModelSerializer):
         return value
 
     def validate_stock(self, value):
-        if value is None or value < 0:
+        # Services don't track stock — accept None / 0 silently. Physical
+        # products keep the existing "must not be negative" rule.
+        if value is None:
+            return 0
+        if value < 0:
             raise serializers.ValidationError('Stock cannot be negative.')
         return value
 
@@ -209,6 +217,40 @@ class ProductSerializer(serializers.ModelSerializer):
         if not value:
             raise serializers.ValidationError('Category is required.')
         return value
+
+    def validate_packages(self, value):
+        if value in (None, '', []):
+            return value
+        if not isinstance(value, list):
+            raise serializers.ValidationError('packages must be a list of package objects.')
+        for i, pkg in enumerate(value):
+            if not isinstance(pkg, dict):
+                raise serializers.ValidationError(f'packages[{i}] must be an object.')
+            if not pkg.get('name'):
+                raise serializers.ValidationError(f'packages[{i}].name is required.')
+            price = pkg.get('price')
+            if price is None or (isinstance(price, (int, float)) and price < 0):
+                raise serializers.ValidationError(f'packages[{i}].price must be a non-negative number.')
+        return value
+
+    def validate_faqs(self, value):
+        if value in (None, '', []):
+            return value
+        if not isinstance(value, list):
+            raise serializers.ValidationError('faqs must be a list.')
+        for i, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise serializers.ValidationError(f'faqs[{i}] must be an object.')
+        return value
+
+    def validate(self, attrs):
+        # Force services to stock=0 regardless of what the client sent —
+        # the service detail page never reads stock and the cart layer
+        # treats anything > 0 as buyable.
+        kind = attrs.get('kind') or getattr(self.instance, 'kind', Product.KIND_PHYSICAL)
+        if kind == Product.KIND_SERVICE:
+            attrs['stock'] = 0
+        return attrs
 
     def get_vendor_shop_name(self, obj):
         try:
