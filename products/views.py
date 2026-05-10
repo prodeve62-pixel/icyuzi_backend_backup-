@@ -28,27 +28,53 @@ import logging as _stdlib_logging
 _counter_logger = _stdlib_logging.getLogger(__name__)
 
 
+import threading as _threading
+from django.db import connection as _db_connection
+
+
 def _safe_counter_bump(model, field, **filter_kwargs):
     """
-    Best-effort `field += 1` for non-critical counters (view_count, like_count,
-    whatsapp_order_count, …).
+    TRULY fire-and-forget `field += 1` for non-critical counters
+    (view_count, like_count, whatsapp_order_count, …).
 
-    Under heavy concurrent load on MySQL, the row-level UPDATE can hit the
-    innodb_lock_wait_timeout (default 50s) and raise OperationalError 1205,
-    which would cascade into a 500 on the entire endpoint and freeze
-    Gunicorn workers. Counters are non-critical — drop the increment, log a
-    warning, and let the response succeed. Returns True on success, False
-    on lock timeout / DB error.
+    Production lesson: under MySQL pressure (tight disk, lock waits,
+    connection pool exhaustion) the UPDATE doesn't always raise — it
+    just *hangs* on the socket read until gunicorn kills the worker
+    on its 30 s timeout. The previous try/except OperationalError
+    didn't help because no exception was ever raised.
+
+    Now: the UPDATE runs on a daemon thread with its own connection.
+    The view returns immediately whether or not the bump succeeds.
+    Always returns False so callers don't trigger expensive
+    `refresh_from_db` lookups for an increment that may never land.
     """
+    def _worker():
+        try:
+            model.objects.filter(**filter_kwargs).update(**{field: F(field) + 1})
+        except OperationalError as exc:
+            _counter_logger.warning(
+                'Counter bump skipped (%s.%s where %s): %s',
+                model.__name__, field, filter_kwargs, exc,
+            )
+        except Exception as exc:                       # pragma: no cover
+            _counter_logger.warning(
+                'Counter bump errored (%s.%s where %s): %s',
+                model.__name__, field, filter_kwargs, exc,
+            )
+        finally:
+            # Each thread opens its own connection; close it so we don't
+            # leak file descriptors into the pool.
+            try:
+                _db_connection.close()
+            except Exception:
+                pass
+
     try:
-        model.objects.filter(**filter_kwargs).update(**{field: F(field) + 1})
-        return True
-    except OperationalError as exc:
-        _counter_logger.warning(
-            'Counter bump skipped (%s.%s where %s): %s',
-            model.__name__, field, filter_kwargs, exc,
-        )
-        return False
+        _threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        # Even spawning a thread can fail under extreme load — swallow.
+        pass
+    return False
 from .filters import ProductFilter
 from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination, InfiniteScrollPagination
 
@@ -737,18 +763,18 @@ class ProductViewSet(viewsets.ModelViewSet):
             serializer.save()
 
     def retrieve(self, request, *args, **kwargs):
-        """GET /api/products/<id>/ — increment view_count then return product.
+        """GET /api/products/<id>/ — return the product, NEVER touch the DB
+        write path.
 
-        The increment is best-effort: under heavy concurrent load on MySQL the
-        UPDATE can hit `Lock wait timeout exceeded (1205)`, which would 500
-        the entire endpoint. view_count is non-critical analytics, so we
-        swallow it and return the product with the stale counter.
+        view_count used to be bumped here, but `_safe_counter_bump` only
+        catches OperationalError — under MySQL pressure the UPDATE just
+        *hangs* (no exception raised) until gunicorn kills the worker
+        on its 30-second timeout. That cascaded into 500s and CORS-
+        masked errors in production. The bump now lives ONLY in the
+        dedicated POST /api/products/<id>/increment-view/ endpoint,
+        which the frontend already calls separately fire-and-forget.
         """
-        instance = self.get_object()
-        if _safe_counter_bump(Product, 'view_count', pk=instance.pk):
-            instance.refresh_from_db(fields=['view_count'])
-        serializer = self.get_serializer(instance)
-        return Response(serializer.data)
+        return super().retrieve(request, *args, **kwargs)
 
     def perform_update(self, serializer):
         # Don't pass vendor here; the serializer.update() method handles it
