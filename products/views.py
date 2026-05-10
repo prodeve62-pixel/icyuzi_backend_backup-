@@ -713,10 +713,30 @@ class ProductViewSet(viewsets.ModelViewSet):
             serializer.save()
 
     def retrieve(self, request, *args, **kwargs):
-        """GET /api/products/<id>/ — increment view_count atomically then return product."""
+        """GET /api/products/<id>/ — increment view_count then return product.
+
+        The increment is best-effort: under heavy concurrent load on MySQL the
+        UPDATE can hit `Lock wait timeout exceeded (1205)`. view_count is
+        non-critical analytics, so a failure here must NOT break the product
+        detail response. We swallow OperationalError, log a warning, and
+        return the product with the stale counter — the next request will
+        succeed and bring it back in line.
+        """
+        from django.db import OperationalError
+        import logging
+        logger = logging.getLogger(__name__)
+
         instance = self.get_object()
-        Product.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
-        instance.refresh_from_db(fields=['view_count'])
+        try:
+            Product.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
+            instance.refresh_from_db(fields=['view_count'])
+        except OperationalError as exc:
+            # Most commonly: 1205 Lock wait timeout under concurrent retrieve.
+            # Don't fail the response — analytics counters can drift one click.
+            logger.warning(
+                'view_count increment skipped for product %s: %s',
+                instance.pk, exc,
+            )
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
