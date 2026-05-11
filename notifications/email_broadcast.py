@@ -58,23 +58,45 @@ def _vendor_queryset(target_group, vendor_ids):
     """
     Return a VendorProfile queryset for the target audience.
 
+    target_group values
+    -------------------
+    ALL_VENDORS  every active vendor account (default)
+    ACTIVE       vendors with a live paid subscription OR within the
+                 24-hour automatic trial window (mirrors _public_shop_q)
+    EXPIRED      vendors whose subscription has lapsed AND are no longer
+                 within the 24-hour automatic trial window — i.e. shops
+                 that are not visible to the public and need to renew
+
     vendor_ids (list[int] | None) — when provided, restricts to those vendors
     regardless of target_group.
     """
+    from datetime import timedelta as _td
+
     qs = VendorProfile.objects.select_related('user').filter(
         user__is_active=True,
         user__role='VENDOR',
     )
     if vendor_ids:
-        qs = qs.filter(pk__in=vendor_ids)
-    elif target_group == 'ACTIVE':
-        # Only vendors with a live subscription or on trial
-        today = timezone.now().date()
-        grace_cutoff = timezone.now() - __import__('datetime').timedelta(hours=24)
+        return qs.filter(pk__in=vendor_ids)
+
+    today = timezone.now().date()
+    grace_cutoff = timezone.now() - _td(hours=24)
+
+    if target_group == 'ACTIVE':
         qs = qs.filter(
             Q(is_approved=True, subscription_expiry__gte=today) |
             Q(is_approved=False, created_at__gte=grace_cutoff)
         )
+    elif target_group == 'EXPIRED':
+        # NOT (active or trial) — must own a subscription_expiry that has
+        # lapsed, OR be approved without an expiry, OR be unapproved past
+        # the 24h trial window. Inverting the active/trial Q matches
+        # billing_status='Expired' from VendorProfileSerializer.
+        active_or_trial = (
+            Q(is_approved=True, subscription_expiry__gte=today) |
+            Q(is_approved=False, created_at__gte=grace_cutoff)
+        )
+        qs = qs.exclude(active_or_trial)
     # target_group == 'ALL_VENDORS' → no extra filter
     return qs
 
@@ -170,6 +192,67 @@ def _run_shop_links(vendors, subject, message):
         _send_email(subject, text, html, email)
 
 
+def _run_subscription_renewal(vendors, subject, message):
+    """
+    Personalised "renew your subscription" email per vendor.
+
+    The body is rendered from templates/notifications/subscription_renewal_email.html
+    which contains bilingual copy (English + Kinyarwanda) and two CTA
+    buttons: one to the subscription page, one to the dashboard. The
+    optional `message` is shown as a brief admin note at the top.
+    """
+    today = timezone.now().date()
+    for vp in vendors:
+        email = vp.user.email
+        if not email:
+            continue
+
+        handle = vp.handle or str(vp.pk)
+        shop_url = f'{FRONTEND_URL}/@{handle}'
+        subscription_url = f'{FRONTEND_URL}/dashboard/vendor/subscription'
+        dashboard_url = f'{FRONTEND_URL}/dashboard/vendor'
+
+        days_expired = None
+        if vp.subscription_expiry:
+            try:
+                days_expired = max((today - vp.subscription_expiry).days, 0)
+            except Exception:
+                days_expired = None
+
+        html = render_to_string('notifications/subscription_renewal_email.html', {
+            'vendor': vp,
+            'message': message,
+            'shop_url': shop_url,
+            'subscription_url': subscription_url,
+            'dashboard_url': dashboard_url,
+            'frontend_url': FRONTEND_URL,
+            'subscription_expiry': vp.subscription_expiry,
+            'days_expired': days_expired,
+        })
+
+        text_lines = [
+            f'Hello {vp.shop_name},',
+            '',
+            (
+                'Your Icyuzi vendor subscription (Ifatabuguzi) has expired '
+                'and your shop is no longer visible to customers.'
+            ),
+        ]
+        if days_expired is not None:
+            text_lines.append(f'It expired {days_expired} day(s) ago.')
+        if message:
+            text_lines += ['', message]
+        text_lines += [
+            '',
+            f'Renew now: {subscription_url}',
+            f'Your shop : {shop_url}',
+            '',
+            '— The Icyuzi Team',
+        ]
+
+        _send_email(subject, '\n'.join(text_lines), html, email)
+
+
 def _run_performance_report(vendors, subject, start_dt, end_dt):
     # Pre-compute order counts in two queries across all vendors
     user_ids = [vp.user_id for vp in vendors]
@@ -256,7 +339,12 @@ class BroadcastEmailView(APIView):
     """
     permission_classes = [IsAuthenticated, IsAdminRole]
 
-    CAMPAIGN_TYPES = ('standard', 'shop_links', 'performance_report')
+    CAMPAIGN_TYPES = (
+        'standard',
+        'shop_links',
+        'performance_report',
+        'subscription_renewal',
+    )
 
     def post(self, request):
         campaign_type = (request.data.get('campaign_type') or '').strip().lower()
@@ -297,6 +385,8 @@ class BroadcastEmailView(APIView):
                 _run_shop_links(vendors, subject, message)
             elif campaign_type == 'performance_report':
                 _run_performance_report(vendors, subject, start_dt, end_dt)
+            elif campaign_type == 'subscription_renewal':
+                _run_subscription_renewal(vendors, subject, message)
 
         thread = threading.Thread(target=_run, daemon=True)
         thread.start()

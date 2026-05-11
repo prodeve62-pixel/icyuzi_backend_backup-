@@ -1,11 +1,44 @@
+import logging
+
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
+from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
+from django.db import DatabaseError, OperationalError
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
 
 User = get_user_model()
+
+_login_log = logging.getLogger('users.login')
+
+
+def _issue_refresh_token(user):
+    """Issue a JWT refresh token for the user.
+
+    Normally delegates to RefreshToken.for_user(user), which — when
+    BLACKLIST_AFTER_ROTATION is enabled — writes an OutstandingToken row
+    so the token can later be revoked. If that write hangs / fails (the
+    MySQL connection wedge we observed on Railway), we degrade gracefully:
+    issue a valid-but-unblacklistable token so the user can still log in.
+    Access tokens are short-lived (30 min) so the security cost is
+    bounded; refresh-token revocation simply won't work for this session.
+    """
+    try:
+        return RefreshToken.for_user(user)
+    except (OperationalError, DatabaseError) as exc:
+        _login_log.error(
+            'OutstandingToken write failed for user_id=%s; issuing '
+            'unblacklistable token. Underlying error: %s',
+            user.pk, exc,
+        )
+        token = RefreshToken()
+        user_id_field = getattr(django_settings, 'SIMPLE_JWT', {}).get('USER_ID_FIELD', 'id')
+        user_id_claim = getattr(django_settings, 'SIMPLE_JWT', {}).get('USER_ID_CLAIM', 'user_id')
+        token[user_id_claim] = getattr(user, user_id_field, user.pk)
+        return token
 
 
 class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -18,6 +51,9 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
         self.fields['email'] = serializers.CharField(label='Email or Username')
 
     def validate(self, attrs):
+        import logging as _stdlib_logging
+        _log = _stdlib_logging.getLogger('users.login')
+
         # Support 'email', 'username', or 'identifier' from the frontend
         credential = (
             attrs.get('email') or
@@ -32,20 +68,29 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
         if not password:
             raise serializers.ValidationError({'password': 'This field is required.'})
 
-        # Case-insensitive lookup: try email first, then username
+        # Case-insensitive lookup: try email first, then username, then phone
         user = (
             User.objects.filter(email__iexact=credential).first() or
-            User.objects.filter(username__iexact=credential).first()
+            User.objects.filter(username__iexact=credential).first() or
+            # Some users registered with phone-only — accept that too.
+            User.objects.filter(phone_number=credential).first()
         )
 
         if not user:
+            # Log to Railway so we can tell unknown-user from wrong-password
+            # without leaking the distinction to the client.
+            _log.info('Login failed: no user found for credential=%r', credential)
             raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
 
         if not user.is_active:
+            _log.info('Login failed: user %s is_active=False', user.email)
             raise serializers.ValidationError({'detail': 'This account has been deactivated.'})
 
         if not user.check_password(password):
+            _log.info('Login failed: bad password for user_id=%s email=%s', user.id, user.email)
             raise serializers.ValidationError({'detail': 'Invalid credentials. Please try again.'})
+
+        _log.info('Login OK: user_id=%s email=%s', user.id, user.email)
 
         # Email verification gate: refuse to issue tokens to users who have
         # not proven ownership of their email address. Existing users were
@@ -69,7 +114,7 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
             )
             return {'requires_2fa': True, 'temp_token': temp_token}
 
-        refresh = self.get_token(user)
+        refresh = _issue_refresh_token(user)
         return {
             'refresh': str(refresh),
             'access': str(refresh.access_token),
@@ -508,9 +553,11 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         try:
             if not obj.category or not obj.category.image:
                 return None
-            # Use the Category's own created_at (not the vendor's) so the cutoff
-            # decision routes the category image to the storage it actually lives on.
-            return safe_image_url(obj.category.image, self.context.get('request'), created_at=obj.category.created_at)
+            # Category has no `created_at` column — use `getattr` with a None
+            # default. `safe_image_url` handles None gracefully and just falls
+            # back to the storage backend's URL resolver.
+            cat_created_at = getattr(obj.category, 'created_at', None)
+            return safe_image_url(obj.category.image, self.context.get('request'), created_at=cat_created_at)
         except Exception as e:
             print(f"[VendorProfileSerializer.get_category_image] {e}")
             try:
@@ -624,20 +671,78 @@ class RegisterSerializer(serializers.ModelSerializer):
         read_only_fields = ['is_staff', 'is_superuser', 'is_active', 'is_verified',
                             'date_joined', 'last_login', 'groups', 'user_permissions']
 
+    # Top-level shop fields the frontend may send flat (alongside account
+    # fields) instead of nested in vendor_details. Promoted into
+    # vendor_details by to_internal_value() so the create() path below
+    # only has to deal with one shape.
+    _VENDOR_FLAT_FIELDS = (
+        'shop_name', 'name', 'shopName', 'shop', 'businessName', 'business_name',
+        'payment_phone', 'paymentPhone', 'momo_number', 'momoNumber',
+        'payment_name', 'paymentName',
+        'whatsapp_number', 'whatsappNumber', 'whatsapp',
+        'address', 'description', 'description_en', 'description_rw',
+        'descriptionEn', 'descriptionRw',
+        'category', 'category_id', 'categoryId',
+        'province', 'province_id', 'provinceId',
+        'district', 'district_id', 'districtId',
+        'sector', 'sector_id', 'sectorId',
+        'handle',
+    )
+
     def to_internal_value(self, data):
         """
-        When the request is multipart/form-data, vendor_details arrives as a
-        JSON string rather than a nested object.  Parse it here so the rest of
-        the validation pipeline always sees a plain dict.
+        Normalise the vendor payload into a single `vendor_details` dict so
+        the rest of the pipeline only deals with one shape:
+
+        1. If `vendor_details` arrives as a JSON string (multipart form-data),
+           parse it.
+        2. If the frontend sends shop fields flat at the top level instead of
+           nested under `vendor_details`, gather them into vendor_details so
+           the registration flow accepts both layouts.
         """
         import json as _json
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+
+        # The "username" field is treated as a display name (full name).
+        # Accept the common alternative keys the frontend might send so
+        # registration doesn't 400 with "username: This field may not be blank."
+        if not (mutable.get('username') or '').strip():
+            alt = (
+                mutable.get('full_name')
+                or mutable.get('fullName')
+                or mutable.get('name')
+                or mutable.get('display_name')
+                or ''
+            ).strip()
+            if not alt:
+                first = (mutable.get('first_name') or mutable.get('firstName') or '').strip()
+                last = (mutable.get('last_name') or mutable.get('lastName') or '').strip()
+                alt = f'{first} {last}'.strip()
+            if alt:
+                mutable['username'] = alt
+
         vd = mutable.get('vendor_details')
         if isinstance(vd, str) and vd.strip():
             try:
-                mutable['vendor_details'] = _json.loads(vd)
+                vd = _json.loads(vd)
+                mutable['vendor_details'] = vd
             except _json.JSONDecodeError as exc:
                 raise serializers.ValidationError({'vendor_details': f'Invalid JSON: {exc}'})
+
+        # Promote flat top-level shop fields into vendor_details. Only do this
+        # for VENDOR registrations so customer signups aren't affected.
+        role = (mutable.get('role') or '').strip().upper()
+        if role == 'VENDOR':
+            details = dict(vd) if isinstance(vd, dict) else {}
+            for field in self._VENDOR_FLAT_FIELDS:
+                if field in mutable and field not in details:
+                    val = mutable.get(field)
+                    # QueryDict.get returns the last value; lists pass through too.
+                    if val not in (None, ''):
+                        details[field] = val
+            if details:
+                mutable['vendor_details'] = details
+
         return super().to_internal_value(mutable)
 
     # Only these two roles may be self-selected at registration.
@@ -730,12 +835,47 @@ class RegisterSerializer(serializers.ModelSerializer):
         )
 
         if role == 'VENDOR':
-            if not vendor_details:
-                user.delete()
-                raise serializers.ValidationError(
-                    {'vendor_details': 'Required for vendor registration.'}
-                )
-            details = dict(vendor_details)
+            # vendor_details may be absent if the frontend sent neither nested
+            # vendor_details nor any flat shop fields. Fall through to the
+            # per-field required check below so the response calls out exactly
+            # which shop fields are missing instead of a single vague message.
+            details = dict(vendor_details) if vendor_details else {}
+
+            # Normalise common camelCase / alternate keys the frontend might
+            # send into the snake_case names the backend stores.  Each pair is
+            # (alias_key, canonical_key) — only copied if the canonical isn't
+            # already populated.
+            _ALIASES = (
+                ('name', 'shop_name'),
+                ('shopName', 'shop_name'),
+                ('shop', 'shop_name'),
+                ('businessName', 'shop_name'),
+                ('business_name', 'shop_name'),
+                ('paymentPhone', 'payment_phone'),
+                ('momo_number', 'payment_phone'),
+                ('momoNumber', 'payment_phone'),
+                ('paymentName', 'payment_name'),
+                ('whatsappNumber', 'whatsapp_number'),
+                ('whatsapp', 'whatsapp_number'),
+                ('descriptionEn', 'description_en'),
+                ('descriptionRw', 'description_rw'),
+                ('province_id', 'province'),
+                ('district_id', 'district'),
+                ('sector_id', 'sector'),
+                ('category_id', 'category'),
+                ('categoryId', 'category'),
+                ('provinceId', 'province'),
+                ('districtId', 'district'),
+                ('sectorId', 'sector'),
+            )
+            for alias, canonical in _ALIASES:
+                if alias in details and canonical not in details:
+                    val = details.pop(alias)
+                    if val not in (None, ''):
+                        details[canonical] = val
+                elif alias in details:
+                    details.pop(alias, None)
+
             # frontend sends `description` — map to `description_en`
             if 'description' in details and 'description_en' not in details:
                 details['description_en'] = details.pop('description')
@@ -777,7 +917,15 @@ class RegisterSerializer(serializers.ModelSerializer):
             }
             if missing:
                 user.delete()
-                raise serializers.ValidationError({'vendor_details': missing})
+                # Include the keys we actually received so the frontend / logs
+                # can see exactly what was submitted vs. what we expected.
+                # Helps diagnose alias mismatches without needing to inspect
+                # raw network traffic.
+                received_keys = sorted(details.keys()) if isinstance(details, dict) else []
+                raise serializers.ValidationError({
+                    'vendor_details': missing,
+                    'vendor_details_received_keys': received_keys,
+                })
 
             try:
                 from products.models import Category
@@ -786,17 +934,37 @@ class RegisterSerializer(serializers.ModelSerializer):
                 fk_errors = {}
 
                 def resolve_fk(field_name, model, details_dict):
+                    """Resolve an FK by PK, falling back to a case-insensitive
+                    name lookup so frontend dropdowns that submit the option
+                    label (e.g. "Hotels") still register a valid shop."""
                     val = details_dict.get(field_name)
                     if val in (None, ''):
                         return None
+                    # Try PK first when the value looks numeric.
                     try:
-                        instance = model.objects.get(pk=val)
-                        details_dict[field_name] = instance
-                        return None
+                        if isinstance(val, int) or (isinstance(val, str) and val.isdigit()):
+                            instance = model.objects.get(pk=int(val))
+                            details_dict[field_name] = instance
+                            return None
                     except model.DoesNotExist:
-                        return f"Invalid {field_name} id: {val}"
+                        pass
                     except Exception as e:
                         return str(e)
+                    # Fall back to name lookup. Models in this project use
+                    # name_en (Category, Province, District, Sector) as the
+                    # primary label; some also have plain `name`.
+                    if isinstance(val, str):
+                        for name_field in ('name_en', 'name_rw', 'name'):
+                            if hasattr(model, name_field):
+                                instance = (
+                                    model.objects
+                                    .filter(**{f'{name_field}__iexact': val.strip()})
+                                    .first()
+                                )
+                                if instance:
+                                    details_dict[field_name] = instance
+                                    return None
+                    return f"Invalid {field_name}: {val}"
 
                 for fname, mdl in (('category', Category), ('province', Province), ('district', District), ('sector', Sector)):
                     if fname in details:

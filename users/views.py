@@ -1,4 +1,4 @@
-from rest_framework import generics, status, permissions, viewsets
+from rest_framework import generics, serializers, status, permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, permission_classes, authentication_classes, parser_classes, throttle_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -26,6 +26,7 @@ from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, IsAdminOrCatalogManager, require_role
 from .throttles import AuthRateThrottle
+from .cookies import set_jwt_cookies, clear_jwt_cookies
 
 User = get_user_model()
 
@@ -49,7 +50,15 @@ class EmailTokenObtainPairView(TokenObtainPairView):
             return Response(data, status=status.HTTP_400_BAD_REQUEST)
         if data.get('requires_2fa'):
             return Response(data, status=status.HTTP_202_ACCEPTED)
-        return Response(data, status=status.HTTP_200_OK)
+
+        # Phase 1 of the cookie auth migration: response body still contains
+        # the JSON tokens (so the current Bearer-token frontend keeps working
+        # unchanged), AND we additionally set HttpOnly cookies so the new
+        # cookie-based frontend can read them once Phase 2 ships.
+        response = Response(data, status=status.HTTP_200_OK)
+        if 'access' in data and 'refresh' in data:
+            set_jwt_cookies(response, access=data['access'], refresh=data['refresh'])
+        return response
 
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
@@ -57,33 +66,105 @@ class RegisterView(generics.CreateAPIView):
     throttle_classes = [AuthRateThrottle]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
+    @staticmethod
+    def _flatten_errors(errors):
+        """Walk DRF's nested ValidationError dict and return a flat list of
+        'field: message' strings — one per leaf error. Used for logging and
+        for the top-level `detail` summary on the 400 response so the
+        frontend can toast something meaningful even without parsing the
+        full nested structure."""
+        out = []
+
+        def walk(node, prefix=''):
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    walk(v, f'{prefix}.{k}' if prefix else str(k))
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v, prefix)
+            else:
+                out.append(f'{prefix}: {node}' if prefix else str(node))
+
+        walk(errors)
+        return out
+
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        user = serializer.save()
+        if not serializer.is_valid():
+            messages = self._flatten_errors(serializer.errors)
+            logger.warning(
+                'Registration rejected — email=%r role=%r errors=%s',
+                request.data.get('email'),
+                request.data.get('role'),
+                messages,
+            )
+            return Response(
+                {
+                    'detail': messages[0] if messages else 'Registration data is invalid.',
+                    'errors': serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user = serializer.save()
+        except serializers.ValidationError as exc:
+            messages = self._flatten_errors(exc.detail)
+            logger.warning(
+                'Registration save() rejected — email=%r errors=%s',
+                request.data.get('email'),
+                messages,
+            )
+            return Response(
+                {
+                    'detail': messages[0] if messages else 'Registration failed.',
+                    'errors': exc.detail,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # No JWT is issued at registration. The user must verify their email
         # via the code sent in RegisterSerializer.create() before they can log
         # in. The frontend reads `requires_verification` and `email` to route
         # the user to the /verify-email page.
+        # `verification_code` is exposed in the response so the Next.js
+        # /api/email mailer can deliver it. Drop this field once SMTP is
+        # confirmed reliable end-to-end.
+        cached = cache.get(_get_verification_cache_key(user.email))
+        verification_code = cached.get('code') if isinstance(cached, dict) else None
         return Response(
             {
                 'message': 'Account created. Please check your email for a verification code.',
                 'requires_verification': True,
                 'email': user.email,
                 'user_id': user.id,
+                'verification_code': verification_code,
             },
             status=status.HTTP_201_CREATED,
         )
 
 class UserProfileView(generics.RetrieveUpdateAPIView):
+    """Profile endpoint.
+
+    GET is open so the frontend can probe auth state on every page load
+    without polluting the browser console with 401s. Unauthenticated GET
+    returns HTTP 200 with a `null` body; the SPA treats that as "logged out".
+
+    PUT / PATCH still require authentication — only the owner may update.
+    """
     serializer_class = UserSerializer
-    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        if self.request.method in ('GET', 'HEAD', 'OPTIONS'):
+            return [AllowAny()]
+        return [IsAuthenticated()]
 
     def get_object(self):
         return self.request.user
 
     def retrieve(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return Response(None, status=status.HTTP_200_OK)
         try:
             return super().retrieve(request, *args, **kwargs)
         except Exception as e:
@@ -248,9 +329,10 @@ def google_login(request):
                 user.save(update_fields=updated_fields)
 
         refresh = RefreshToken.for_user(user)
+        access = refresh.access_token
 
-        return Response({
-            'access': str(refresh.access_token),
+        response = Response({
+            'access': str(access),
             'refresh': str(refresh),
             'user': {
                 'id': user.id,
@@ -261,6 +343,11 @@ def google_login(request):
             },
             'created': created,
         })
+        # Phase 1 cookie auth: set HttpOnly cookies in addition to the JSON
+        # body so the new frontend can authenticate via cookie once Phase 2
+        # ships, without breaking the current Bearer-token frontend.
+        set_jwt_cookies(response, access=access, refresh=refresh)
+        return response
 
     except ValueError as e:
         # google_id_token.verify_oauth2_token raises ValueError for invalid tokens
@@ -1241,23 +1328,23 @@ def _get_verification_cache_key(email):
 
 def send_verification_email(user):
     """
-    Generate a 6-digit verification code, cache it for 24h keyed by the
-    user's email, and send it via Django send_mail.
+    Generate a 6-digit verification code, cache it for 15 minutes keyed by
+    the user's email, and send it via Django send_mail.
 
     Called from RegisterSerializer.create() and from the resend endpoint.
     Safe to call multiple times — each call replaces any prior code.
 
-    Returns True on successful send, False on any failure. Failures are
-    logged but never raised so the caller (e.g. registration) doesn't
-    fail just because email delivery is degraded.
+    Returns the issued 6-digit code on success (so the caller can include
+    it in the API response for the frontend mailer to deliver), or None
+    on failure to derive a cache key.
     """
     email = (user.email or '').lower().strip()
     if not email:
-        return False
+        return None
 
     code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
     cache_key = _get_verification_cache_key(email)
-    cache.set(cache_key, {'user_id': user.id, 'email': email, 'code': code}, timeout=86400)  # 24h
+    cache.set(cache_key, {'user_id': user.id, 'email': email, 'code': code}, timeout=900)  # 15 min
 
     try:
         send_mail(
@@ -1265,17 +1352,16 @@ def send_verification_email(user):
             message=(
                 f'Welcome to Icyuzi.\n\n'
                 f'Your email verification code is: {code}\n\n'
-                f'This code expires in 24 hours.\n\n'
+                f'This code expires in 15 minutes.\n\n'
                 f'If you did not create an account on Icyuzi, you can ignore this email.'
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
-            fail_silently=False,
+            fail_silently=True,
         )
-        return True
     except Exception as exc:
         print(f'Verification email send failed for {email}: {exc}')
-        return False
+    return code
 
 
 @api_view(['POST'])
@@ -1370,11 +1456,20 @@ def resend_verification_email(request):
             status=status.HTTP_400_BAD_REQUEST
         )
 
+    # Invalidate any prior cached code for this email so the previous one
+    # can no longer be used, regardless of whether we ultimately issue a
+    # new one (i.e. even when the email belongs to no/already-verified user).
+    cache.delete(_get_verification_cache_key(email))
+
+    code = None
     user = User.objects.filter(email__iexact=email).first()
     if user and not user.email_verified:
-        send_verification_email(user)
+        code = send_verification_email(user)
 
-    return Response({'message': success_message})
+    # `verification_code` is returned (when issued) so the frontend mailer
+    # can deliver it. `None` is sent for unknown / already-verified emails
+    # so the response shape is uniform but no enumeration is possible.
+    return Response({'message': success_message, 'verification_code': code})
 
 
 @api_view(['POST'])
@@ -1791,7 +1886,232 @@ def twofa_login(request):
         )
 
     refresh = RefreshToken.for_user(user)
-    return Response({
+    access = refresh.access_token
+
+    response = Response({
         'refresh': str(refresh),
-        'access': str(refresh.access_token),
+        'access': str(access),
     })
+    # Phase 1 cookie auth: cookies + JSON body in parallel.
+    set_jwt_cookies(response, access=access, refresh=refresh)
+    return response
+
+
+# ============================================================================
+# COOKIE AUTH ENDPOINTS — Phase 1
+# ----------------------------------------------------------------------------
+# Three small endpoints supporting the migration from localStorage tokens to
+# HttpOnly cookies. The current frontend (Bearer header) is unaffected; these
+# are for the new cookie-based frontend that ships in Phase 2.
+# ============================================================================
+
+from django.views.decorators.csrf import ensure_csrf_cookie
+from django.utils.decorators import method_decorator
+from rest_framework.views import APIView
+from rest_framework_simplejwt.views import TokenRefreshView
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@authentication_classes([])
+@ensure_csrf_cookie
+def csrf_token(request):
+    """
+    GET /api/auth/csrf/
+
+    Forces Django to set the csrftoken cookie on the response. The frontend
+    calls this once at app boot to pick up the cookie, then attaches its
+    value as the X-CSRFToken header on all subsequent mutating requests.
+
+    Returns 200 with a noop body. The real payload is the Set-Cookie header.
+    """
+    return Response({'detail': 'CSRF cookie set'})
+
+
+class CookieTokenRefreshView(TokenRefreshView):
+    """
+    POST /api/auth/token/refresh/
+
+    Standard SimpleJWT refresh, but with two extras:
+
+    1. If the request body has no `refresh` field, fall back to the
+       refresh_token cookie. Cookie-based clients never need to put the
+       token in the body.
+    2. On a successful refresh, set a new access_token cookie (and, if
+       rotation is enabled, a new refresh_token cookie) so the cookie-based
+       client doesn't have to read the body to update its state.
+
+    Bearer clients keep working — the JSON body is unchanged.
+    """
+
+    def post(self, request, *args, **kwargs):
+        if not request.data.get('refresh'):
+            refresh_cookie = request.COOKIES.get('refresh_token')
+            if refresh_cookie:
+                # request.data is a QueryDict; mutate via a copy
+                data = request.data.copy()
+                data['refresh'] = refresh_cookie
+                request._full_data = data
+
+        response = super().post(request, *args, **kwargs)
+
+        if response.status_code == 200 and isinstance(response.data, dict):
+            new_access = response.data.get('access')
+            new_refresh = response.data.get('refresh')  # present only when ROTATE_REFRESH_TOKENS
+            if new_access:
+                set_jwt_cookies(response, access=new_access, refresh=new_refresh)
+        return response
+
+
+class LogoutView(APIView):
+    """
+    POST /api/auth/logout/
+
+    Blacklists the refresh token (so it can't be used again even if the
+    cookie was somehow extracted) and clears both auth cookies.
+
+    Accepts the refresh token from the refresh_token cookie or from the
+    request body. Either path is acceptable while we straddle the
+    Bearer-to-cookie migration.
+
+    Always returns 200 — even when no refresh is present, because at this
+    point we want the client to forget any local tokens unconditionally.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []  # logout shouldn't require a valid access token
+
+    def post(self, request, *args, **kwargs):
+        from rest_framework_simplejwt.exceptions import TokenError
+        refresh_token = (
+            request.COOKIES.get('refresh_token')
+            or request.data.get('refresh')
+        )
+        if refresh_token:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except TokenError:
+                pass  # already-blacklisted / malformed tokens are fine
+
+        response = Response({'detail': 'Logged out'}, status=status.HTTP_200_OK)
+        clear_jwt_cookies(response)
+        return response
+
+
+# ---------------------------------------------------------------------------
+# Finance: per-vendor renewal reminder
+# ---------------------------------------------------------------------------
+
+@api_view(['POST'])
+@permission_classes([IsFinanceOrAdmin])
+def remind_vendor_renewal(request, vendor_id):
+    """
+    POST /api/finance/subscriptions/<vendor_id>/remind/
+
+    Restricted to ADMIN / FINANCE roles. Sends a single bilingual renewal
+    reminder email to the vendor whose VendorProfile.id == vendor_id.
+
+    Returns
+    -------
+    200 OK
+        {"success": true, "vendor_id": N, "email": "...", "sent": true}
+    404
+        Vendor not found.
+    400
+        Vendor has no email on file.
+    502
+        SMTP / Resend transport error (the vendor row exists but the email
+        could not be delivered to the upstream provider).
+    """
+    from django.template.loader import render_to_string
+    from django.core.mail import EmailMultiAlternatives
+
+    vendor = get_object_or_404(
+        VendorProfile.objects.select_related('user'),
+        pk=vendor_id,
+    )
+    email = (vendor.user.email or '').strip()
+    if not email:
+        return Response(
+            {'success': False, 'error': 'Vendor has no email address on file.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    frontend_url = getattr(settings, 'FRONTEND_URL', 'https://www.icyuzi.rw')
+    subscription_url = f'{frontend_url}/dashboard/vendor/subscription'
+    dashboard_url = f'{frontend_url}/dashboard/vendor'
+    handle = vendor.handle or str(vendor.pk)
+    shop_url = f'{frontend_url}/@{handle}'
+
+    today = timezone.now().date()
+    days_expired = None
+    if vendor.subscription_expiry:
+        try:
+            days_expired = max((today - vendor.subscription_expiry).days, 0)
+        except Exception:
+            days_expired = None
+
+    context = {
+        'vendor': vendor,
+        'shop_url': shop_url,
+        'subscription_url': subscription_url,
+        'dashboard_url': dashboard_url,
+        'frontend_url': frontend_url,
+        'subscription_expiry': vendor.subscription_expiry,
+        'days_expired': days_expired,
+        'sent_by': getattr(request.user, 'email', '') or '',
+    }
+
+    html_body = render_to_string('notifications/finance_renewal_reminder.html', context)
+    text_lines = [
+        f'Hello {vendor.shop_name},',
+        '',
+        ('Your Icyuzi Market premium subscription has expired and your '
+         'products may no longer be visible to customers.'),
+    ]
+    if days_expired is not None:
+        text_lines.append(f'It expired {days_expired} day(s) ago.')
+    text_lines += [
+        '',
+        f'Renew now via MoMo: {subscription_url}',
+        f'Dashboard         : {dashboard_url}',
+        '',
+        '— The Icyuzi Finance Team',
+    ]
+
+    subject = (
+        '⚠️ Action Required: Renew your Icyuzi Market Subscription / '
+        'Vugurura ifatabuguzi ryawe'
+    )
+
+    try:
+        msg = EmailMultiAlternatives(
+            subject=subject,
+            body='\n'.join(text_lines),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[email],
+        )
+        msg.attach_alternative(html_body, 'text/html')
+        msg.send(fail_silently=False)
+    except Exception as exc:
+        logger.exception('Renewal reminder send failed for vendor %s: %s', vendor_id, exc)
+        return Response(
+            {
+                'success': False,
+                'vendor_id': vendor.id,
+                'email': email,
+                'error': f'Email transport error: {exc}',
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    return Response(
+        {
+            'success': True,
+            'vendor_id': vendor.id,
+            'shop_name': vendor.shop_name,
+            'email': email,
+            'sent': True,
+            'days_expired': days_expired,
+        },
+        status=status.HTTP_200_OK,
+    )

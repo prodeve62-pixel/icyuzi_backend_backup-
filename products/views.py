@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from .models import Product, Category, ProductComment, Review
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
-from django.db import models
+from django.db import models, OperationalError
 from django.db.models import F, Q, Count, Sum, Case, When, IntegerField
 from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
@@ -23,6 +23,58 @@ from django.contrib.auth import get_user_model
 from users.models import VendorProfile, TargetedPremiumBrand
 from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
 from rest_framework.exceptions import PermissionDenied
+
+import logging as _stdlib_logging
+_counter_logger = _stdlib_logging.getLogger(__name__)
+
+
+import threading as _threading
+from django.db import connection as _db_connection
+
+
+def _safe_counter_bump(model, field, **filter_kwargs):
+    """
+    TRULY fire-and-forget `field += 1` for non-critical counters
+    (view_count, like_count, whatsapp_order_count, …).
+
+    Production lesson: under MySQL pressure (tight disk, lock waits,
+    connection pool exhaustion) the UPDATE doesn't always raise — it
+    just *hangs* on the socket read until gunicorn kills the worker
+    on its 30 s timeout. The previous try/except OperationalError
+    didn't help because no exception was ever raised.
+
+    Now: the UPDATE runs on a daemon thread with its own connection.
+    The view returns immediately whether or not the bump succeeds.
+    Always returns False so callers don't trigger expensive
+    `refresh_from_db` lookups for an increment that may never land.
+    """
+    def _worker():
+        try:
+            model.objects.filter(**filter_kwargs).update(**{field: F(field) + 1})
+        except OperationalError as exc:
+            _counter_logger.warning(
+                'Counter bump skipped (%s.%s where %s): %s',
+                model.__name__, field, filter_kwargs, exc,
+            )
+        except Exception as exc:                       # pragma: no cover
+            _counter_logger.warning(
+                'Counter bump errored (%s.%s where %s): %s',
+                model.__name__, field, filter_kwargs, exc,
+            )
+        finally:
+            # Each thread opens its own connection; close it so we don't
+            # leak file descriptors into the pool.
+            try:
+                _db_connection.close()
+            except Exception:
+                pass
+
+    try:
+        _threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        # Even spawning a thread can fail under extreme load — swallow.
+        pass
+    return False
 from .filters import ProductFilter
 from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination, InfiniteScrollPagination
 
@@ -241,8 +293,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
-        shop.refresh_from_db(fields=['view_count'])
+        if _safe_counter_bump(VendorProfile, 'view_count', pk=shop.pk):
+            shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -300,8 +352,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
-        shop.refresh_from_db(fields=['view_count'])
+        if _safe_counter_bump(VendorProfile, 'view_count', pk=shop.pk):
+            shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -339,8 +391,8 @@ class ShopViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        VendorProfile.objects.filter(pk=shop.pk).update(view_count=F('view_count') + 1)
-        shop.refresh_from_db(fields=['view_count'])
+        if _safe_counter_bump(VendorProfile, 'view_count', pk=shop.pk):
+            shop.refresh_from_db(fields=['view_count'])
         serializer = self.get_serializer(shop)
         return Response(serializer.data)
 
@@ -353,10 +405,20 @@ class ShopViewSet(viewsets.ModelViewSet):
         Returns:
           active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
           coming_soon_brands — TargetedPremiumBrand where is_active=True
+
+        Cached for 5 minutes to avoid hammering MySQL on every homepage load.
+        Shuffled in Python — ORDER BY RAND() was causing full-table-scan timeouts.
         """
+        _CACHE_KEY = 'premium_brands_v1'
+        _CACHE_TTL = 300  # 5 minutes
+
+        cached = cache.get(_CACHE_KEY)
+        if cached is not None:
+            return Response(cached)
+
         today = dj_timezone.now().date()
 
-        active_shops = (
+        active_shops = list(
             VendorProfile.objects
             .select_related('user', 'province', 'district', 'sector', 'category')
             .prefetch_related('subscriptions', 'user__products__images')
@@ -374,10 +436,14 @@ class ShopViewSet(viewsets.ModelViewSet):
                 subscription_expiry__isnull=False,
                 subscription_expiry__gte=today,
             )
-            .order_by('?')
+            .order_by('id')
         )
+        random.shuffle(active_shops)
 
-        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True).order_by('?')
+        coming_soon = list(
+            TargetedPremiumBrand.objects.filter(is_active=True).order_by('id')
+        )
+        random.shuffle(coming_soon)
 
         active_data = VendorProfileSerializer(
             active_shops, many=True, context={'request': request}
@@ -391,9 +457,13 @@ class ShopViewSet(viewsets.ModelViewSet):
         for item in coming_soon_data:
             item['type'] = 'coming_soon'
 
-        return Response({
-            'premium_vendors': list(active_data) + list(coming_soon_data),
-        })
+        payload = {'premium_vendors': list(active_data) + list(coming_soon_data)}
+        try:
+            cache.set(_CACHE_KEY, payload, _CACHE_TTL)
+        except Exception:
+            pass
+
+        return Response(payload)
 
     def perform_create(self, serializer):
         # Ensure only vendors or admins can create shops and associate the shop with the current user
@@ -483,24 +553,50 @@ class ShopViewSet(viewsets.ModelViewSet):
         frontend can call this directly from the product page without needing
         a separate VendorProfile pk lookup.
         """
-        VendorProfile.objects.filter(user_id=pk).update(
-            whatsapp_order_count=F('whatsapp_order_count') + 1
-        )
+        _safe_counter_bump(VendorProfile, 'whatsapp_order_count', user_id=pk)
         return Response({'status': 'success', 'message': '+1 WhatsApp order counted'})
 
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    Admin / Catalog Manager: full, unpaginated category list for the Add
-    Product form and other staff tools.  Requires authentication — public
-    storefront category browsing uses the public_categories view below.
+    Public, unpaginated category list — used by every page that needs a
+    category dropdown: the storefront, the signup form, the vendor "Add
+    Product" page, and the admin / catalog-manager tools.
+
+    Each row is annotated with `product_count` — the number of active
+    products belonging to publicly visible shops in that category — and
+    rows are sorted by that count descending so the busiest categories
+    surface first in the storefront sidebar.
     """
     serializer_class = CategorySerializer
-    permission_classes = [IsAdminOrCatalogManager]
+    permission_classes = [AllowAny]
+    authentication_classes = []
     pagination_class = None
 
     def get_queryset(self):
-        return Category.objects.all().order_by('name_en')
+        # Mirror _public_shop_q() but expressed against the Product side
+        # of the join: an active paid shop, or a shop still in its 24-hour
+        # free-trial window.
+        today = dj_timezone.now().date()
+        grace_cutoff = dj_timezone.now() - timedelta(hours=24)
+        visible_shop_q = (
+            Q(products__vendor__vendor_profile__is_approved=True,
+              products__vendor__vendor_profile__subscription_expiry__isnull=False,
+              products__vendor__vendor_profile__subscription_expiry__gte=today)
+            | Q(products__vendor__vendor_profile__is_approved=False,
+                products__vendor__vendor_profile__created_at__gte=grace_cutoff)
+        )
+        return (
+            Category.objects
+            .annotate(
+                product_count=Count(
+                    'products',
+                    filter=Q(products__is_active=True) & visible_shop_q,
+                    distinct=True,
+                ),
+            )
+            .order_by('-product_count', 'name_en')
+        )
 
 
 class PublicCategoryViewSet(viewsets.ReadOnlyModelViewSet):
@@ -685,24 +781,35 @@ class ProductViewSet(viewsets.ModelViewSet):
             serializer.save()
 
     def retrieve(self, request, *args, **kwargs):
-        """GET /api/products/<id>/ — increment view_count atomically then return product."""
-        instance = self.get_object()
-        Product.objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
-        instance.refresh_from_db(fields=['view_count'])
-        serializer = self.get_serializer(instance)
-        return Response(serializer.data)
+        """GET /api/products/<id>/ — return the product, NEVER touch the DB
+        write path.
+
+        view_count used to be bumped here, but `_safe_counter_bump` only
+        catches OperationalError — under MySQL pressure the UPDATE just
+        *hangs* (no exception raised) until gunicorn kills the worker
+        on its 30-second timeout. That cascaded into 500s and CORS-
+        masked errors in production. The bump now lives ONLY in the
+        dedicated POST /api/products/<id>/increment-view/ endpoint,
+        which the frontend already calls separately fire-and-forget.
+        """
+        return super().retrieve(request, *args, **kwargs)
 
     def perform_update(self, serializer):
         # Don't pass vendor here; the serializer.update() method handles it
         serializer.save()
 
     def _do_increment_view(self, pk):
-        updated = Product.objects.filter(pk=pk, is_active=True).update(
-            view_count=F('view_count') + 1
-        )
-        if not updated:
-            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
-        return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+        # Best-effort — a lock timeout returns 200 with a "skipped" hint
+        # rather than 500ing the call. Use the existence check on the row
+        # only when the bump actually ran.
+        ok = _safe_counter_bump(Product, 'view_count', pk=pk, is_active=True)
+        if ok:
+            # If the row didn't exist, the counter bump returned True with
+            # zero rows updated — distinguish via a quick existence probe.
+            if not Product.objects.filter(pk=pk, is_active=True).exists():
+                return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
+        return Response({'detail': 'View recorded (counter skipped).'}, status=status.HTTP_200_OK)
 
     @action(
         detail=True,

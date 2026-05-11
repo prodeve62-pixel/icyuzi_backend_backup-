@@ -126,6 +126,41 @@ DATABASES = {
     'default': dj_database_url.config(default='sqlite:///db.sqlite3')
 }
 
+# Persistent DB connections.
+#
+# With Gunicorn sync workers and CONN_MAX_AGE=0 (Django's default) every
+# request opens and closes its own MySQL connection. Under any traffic spike
+# that explodes connection count and saturates Railway's MySQL slot pool
+# (`OperationalError: (1040, 'Too many connections')`).
+#
+# CONN_MAX_AGE=600 keeps each worker's connection alive for 10 minutes, so
+# concurrent connections stabilise at roughly `gunicorn_workers` rather than
+# scaling with request rate. CONN_HEALTH_CHECKS validates the socket before
+# each request — a stale connection (killed by MySQL's idle reaper) raises
+# a clean error and Django immediately reconnects, instead of the request
+# hanging on a dead socket.
+DATABASES['default']['CONN_MAX_AGE'] = 600
+DATABASES['default']['CONN_HEALTH_CHECKS'] = True
+
+# Socket-level timeouts for the MySQL driver.
+#
+# CONN_HEALTH_CHECKS catches dead connections *before* a request runs, but
+# does nothing once a query is already in flight. Without these timeouts a
+# transient packet drop between the Railway worker and the MySQL instance
+# (we hit this on the SimpleJWT OutstandingToken INSERT during login) made
+# pymysql hang in `recv_into()` until gunicorn killed the worker — the
+# client saw a 30-60 s "Network Error" instead of a real DB error.
+#
+# These three options are forwarded to pymysql.connect() and translate to
+# `socket.settimeout()` calls. 10 s is generous for any production query
+# (healthy responses are <100 ms) while still failing fast on a stalled
+# socket so the request can return a clean 500 / fall back to the no-DB
+# token path below.
+_db_options = DATABASES['default'].setdefault('OPTIONS', {})
+_db_options.setdefault('connect_timeout', 5)
+_db_options.setdefault('read_timeout', 10)
+_db_options.setdefault('write_timeout', 10)
+
 # Default key
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -311,7 +346,12 @@ LOCALE_PATHS = [
 # REST Framework
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        # Cookie-aware JWT auth comes first: it reads from the access_token
+        # cookie if no Authorization header is present, AND enforces CSRF
+        # when authentication came from the cookie path. Bearer-token
+        # callers (mobile, server-to-server) keep working — the parent
+        # JWTAuthentication path is exercised when the header is set.
+        'users.auth.JWTCookieAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
@@ -352,12 +392,37 @@ AUTHENTICATION_BACKENDS = [
 CSRF_TRUSTED_ORIGINS = [
     "https://www.icyuzi.rw",
     "https://icyuzi.rw",
+    "https://api.icyuzi.rw",
     "http://localhost:3000",
     "http://localhost:5173",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
-    "http://localhost:3000",
 ]
+
+# CSRF cookie config — needs to be readable by JS so the frontend can
+# attach its value as the X-CSRFToken header on mutating requests.
+# (HttpOnly=False on this cookie is intentional and safe; the cookie
+# itself does not authorise anything on its own.)
+CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_SAMESITE = 'Lax'
+# In production the API runs at api.icyuzi.rw and the frontend at
+# www.icyuzi.rw — both share .icyuzi.rw, so a cookie set with that
+# domain is sent on requests to either.
+if not DEBUG:
+    CSRF_COOKIE_DOMAIN = '.icyuzi.rw'
+
+# ============================================================================
+# JWT COOKIE AUTH (Phase 1 of the localStorage → HttpOnly migration)
+# ----------------------------------------------------------------------------
+# The backend issues access_token + refresh_token cookies in addition to the
+# JSON token body that the current frontend reads. These settings control
+# the cookie attributes. Production sets them on the parent .icyuzi.rw
+# domain so they're sent on requests to both api.icyuzi.rw and
+# www.icyuzi.rw. Local dev leaves the domain unset so localhost works.
+# ============================================================================
+JWT_COOKIE_SECURE = not DEBUG  # only sent over HTTPS in production
+JWT_COOKIE_SAMESITE = 'Lax'    # blocks CSRF on top-level cross-site requests
+JWT_COOKIE_DOMAIN = '.icyuzi.rw' if not DEBUG else None
 
 # Jazzmin Settings
 JAZZMIN_SETTINGS = {

@@ -1,5 +1,8 @@
 from datetime import datetime, time
+import threading
 
+from django.core.cache import cache
+from django.db import connection as _db_connection
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import status
@@ -13,6 +16,23 @@ from users.models import VendorProfile
 from orders.models import Order, OrderItem
 from delivery.models import DeliveryDriver
 from .models import AppDownloadRecord, SiteVisit
+
+
+def _async_create_visit(ip, session_key):
+    """Write SiteVisit on a daemon thread so the request never blocks
+    on MySQL. Each thread owns its own connection."""
+    try:
+        SiteVisit.objects.create(
+            ip_address=ip if ip and ip != 'noip' else None,
+            session_key=session_key,
+        )
+    except Exception:
+        pass  # Analytics is non-critical — never propagate.
+    finally:
+        try:
+            _db_connection.close()
+        except Exception:
+            pass
 
 
 class TrackDownloadView(APIView):
@@ -30,24 +50,51 @@ class TrackVisitView(APIView):
     """
     POST /api/analytics/track-visit/ — public, unauthenticated.
 
-    Creates one SiteVisit row per call.  The client should pass either
-    an IP address (server-side proxy) or a session key (client-side).
-    Both fields are optional — the call still succeeds if neither is sent.
+    ALL writes happen on a daemon thread; the response returns in
+    microseconds regardless of MySQL health. This is what stopped
+    gunicorn workers from dying on `track-visit` once the DB got slow.
+    A cache-backed dedupe per (session_key, IP) for 30 min keeps even
+    the daemon-thread write load down.
     """
     authentication_classes = []
     permission_classes = [AllowAny]
     parser_classes = [JSONParser]
 
+    DEDUPE_SECONDS = 30 * 60
+
     def post(self, request):
-        # Prefer the real IP from a forwarding header, fall back to REMOTE_ADDR
         ip = (
             request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
             or request.META.get('REMOTE_ADDR')
-            or None
+            or 'noip'
         )
-        session_key = (request.data.get('session_key') or '').strip()[:40]
-        SiteVisit.objects.create(ip_address=ip or None, session_key=session_key)
-        return Response({'message': 'Visit recorded.'}, status=status.HTTP_201_CREATED)
+        try:
+            session_key = (request.data.get('session_key') or '').strip()[:40]
+        except Exception:
+            session_key = ''
+        cache_key = f'sv:{session_key or "anon"}:{ip}'
+
+        # Cache fast path — most calls hit this branch.
+        if cache.get(cache_key):
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        try:
+            cache.set(cache_key, 1, self.DEDUPE_SECONDS)
+        except Exception:
+            pass
+
+        # Spawn a thread, return immediately. NEVER block the worker
+        # on the DB write even when MySQL is fast — the response time
+        # is constant.
+        try:
+            threading.Thread(
+                target=_async_create_visit,
+                args=(ip, session_key),
+                daemon=True,
+            ).start()
+        except Exception:
+            pass
+        return Response(status=status.HTTP_202_ACCEPTED)
 
 
 def _parse_date_range(request):
