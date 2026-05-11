@@ -14,7 +14,7 @@ class Migration(migrations.Migration):
     """
 
     dependencies = [
-        ('products', '0011_product_kind_and_service_tables'),
+        ('products', '0010_product_embedding_and_fulltext'),
     ]
 
     operations = [
