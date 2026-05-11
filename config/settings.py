@@ -152,14 +152,18 @@ DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 # client saw a 30-60 s "Network Error" instead of a real DB error.
 #
 # These three options are forwarded to pymysql.connect() and translate to
-# `socket.settimeout()` calls. 10 s is generous for any production query
-# (healthy responses are <100 ms) while still failing fast on a stalled
-# socket so the request can return a clean 500 / fall back to the no-DB
-# token path below.
+# `socket.settimeout()` calls.
+#
+# 120 s for read/write: DDL migrations (ALTER TABLE ADD COLUMN + CREATE INDEX
+# on the large products_product table) legitimately take >10 s while waiting
+# for metadata locks from the still-running old container. 120 s gives them
+# enough headroom. Healthy runtime queries finish in <100 ms so the
+# OutstandingToken fallback in _issue_refresh_token still catches a truly
+# stalled socket well within the gunicorn worker timeout.
 _db_options = DATABASES['default'].setdefault('OPTIONS', {})
 _db_options.setdefault('connect_timeout', 5)
-_db_options.setdefault('read_timeout', 10)
-_db_options.setdefault('write_timeout', 10)
+_db_options.setdefault('read_timeout', 120)
+_db_options.setdefault('write_timeout', 120)
 
 # Default key
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
@@ -505,4 +509,3 @@ CACHES = {
         }
     }
 }
-
