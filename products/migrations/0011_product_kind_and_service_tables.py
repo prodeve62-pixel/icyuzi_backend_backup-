@@ -2,11 +2,17 @@ from django.db import migrations, models
 import django.db.models.deletion
 
 
-def _add_column_instant(schema_editor, table, column, col_ddl):
-    """Add a column with ALGORITHM=INSTANT, skip silently if it already exists.
+def _add_column_if_missing(schema_editor, table, column, col_ddl):
+    """Add a column only if it doesn't already exist, MySQL-friendly.
 
-    MySQL has no ADD COLUMN IF NOT EXISTS (that's MariaDB-only). We check
-    information_schema instead, which is fast and reliable.
+    MySQL has no ADD COLUMN IF NOT EXISTS (that's MariaDB-only), so we
+    check information_schema first. Uses ALGORITHM=COPY because the
+    products_product table has a FULLTEXT index (from migration 0010),
+    and MySQL forbids ALGORITHM=INSTANT/INPLACE on ADD COLUMN when a
+    FULLTEXT index is present on the table. COPY rebuilds the table once
+    per column added — slower than INSTANT, but acceptable for products
+    on the typical small/medium row count and survives the FULLTEXT
+    restriction.
     """
     with schema_editor.connection.cursor() as cur:
         cur.execute(
@@ -17,38 +23,46 @@ def _add_column_instant(schema_editor, table, column, col_ddl):
         )
         if cur.fetchone() is None:
             schema_editor.execute(
-                "ALTER TABLE `%s` ADD COLUMN `%s` %s, ALGORITHM=INSTANT"
+                "ALTER TABLE `%s` ADD COLUMN `%s` %s, ALGORITHM=COPY"
                 % (table, column, col_ddl)
             )
 
 
 def forwards_add_product_columns(apps, schema_editor):
     t = 'products_product'
-    _add_column_instant(schema_editor, t, 'kind',
-                        "VARCHAR(10) NOT NULL DEFAULT 'PHYSICAL'")
-    _add_column_instant(schema_editor, t, 'service_delivery_days',
-                        'INT UNSIGNED NULL')
-    _add_column_instant(schema_editor, t, 'service_revisions',
-                        'INT UNSIGNED NULL')
-    _add_column_instant(schema_editor, t, 'service_location',
-                        "VARCHAR(120) NOT NULL DEFAULT ''")
-    _add_column_instant(schema_editor, t, 'about_en',
-                        "LONGTEXT NOT NULL DEFAULT ''")
-    _add_column_instant(schema_editor, t, 'about_rw',
-                        "LONGTEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(schema_editor, t, 'kind',
+                           "VARCHAR(10) NOT NULL DEFAULT 'PHYSICAL'")
+    _add_column_if_missing(schema_editor, t, 'service_delivery_days',
+                           'INT UNSIGNED NULL')
+    _add_column_if_missing(schema_editor, t, 'service_revisions',
+                           'INT UNSIGNED NULL')
+    _add_column_if_missing(schema_editor, t, 'service_location',
+                           "VARCHAR(120) NOT NULL DEFAULT ''")
+    # MySQL forbids server-side DEFAULT values on TEXT/BLOB/JSON/GEOMETRY
+    # columns, so about_en/about_rw are added NULL. The Django model's
+    # `default=''` still kicks in for new rows created through the ORM;
+    # legacy rows simply get NULL (read as None) until backfilled.
+    _add_column_if_missing(schema_editor, t, 'about_en',
+                           "LONGTEXT NULL")
+    _add_column_if_missing(schema_editor, t, 'about_rw',
+                           "LONGTEXT NULL")
 
 
 class Migration(migrations.Migration):
     """
     Replace the metadata JSONField with explicit columns + related tables.
 
-    ADD COLUMN operations use ALGORITHM=INSTANT (MySQL 8.0.12+) so that only
-    the data dictionary is updated (<1 s, no table rebuild, no exclusive
-    metadata lock). Existence is checked via information_schema because MySQL
-    has no ADD COLUMN IF NOT EXISTS syntax.
+    ADD COLUMN operations use ALGORITHM=COPY. INSTANT/INPLACE would be faster
+    on a plain table, but MySQL rejects both when the target table has any
+    FULLTEXT index — and products_product picked one up in migration 0010
+    (the embedding/fulltext addition). COPY rebuilds the table once per
+    column added; on the typical few-hundred-row products table this still
+    completes in a few seconds total. Existence is checked via
+    information_schema since MySQL has no ADD COLUMN IF NOT EXISTS syntax.
 
     The `kind` index (db_index=True on the model) is deferred. Create it
-    manually after deployment:
+    manually after deployment — CREATE INDEX is allowed INPLACE even when
+    FULLTEXT indexes exist on the table:
 
         CREATE INDEX products_product_kind_e07a73_idx
         ON products_product (kind) ALGORITHM=INPLACE, LOCK=NONE;
