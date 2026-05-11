@@ -84,7 +84,7 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name='ProductVariant',
             fields=[
-                ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('kind', models.CharField(choices=[('COLOR', 'Color'), ('STORAGE', 'Storage'), ('SIZE', 'Size')], max_length=10)),
                 ('label', models.CharField(max_length=40)),
                 ('value', models.CharField(blank=True, default='', max_length=40)),
