@@ -2,20 +2,40 @@ from django.db import migrations, models
 import django.db.models.deletion
 
 
+def _add_column_instant(schema_editor, table, column, col_ddl):
+    """Add a column with ALGORITHM=INSTANT, skip silently if it already exists."""
+    with schema_editor.connection.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() "
+            "  AND TABLE_NAME = %s AND COLUMN_NAME = %s",
+            [table, column],
+        )
+        if cur.fetchone() is None:
+            schema_editor.execute(
+                "ALTER TABLE `%s` ADD COLUMN `%s` %s, ALGORITHM=INSTANT"
+                % (table, column, col_ddl)
+            )
+
+
+def forwards_add_storefront_columns(apps, schema_editor):
+    t = 'products_product'
+    _add_column_instant(schema_editor, t, 'tagline_en',      "VARCHAR(160) NOT NULL DEFAULT ''")
+    _add_column_instant(schema_editor, t, 'tagline_rw',      "VARCHAR(160) NOT NULL DEFAULT ''")
+    _add_column_instant(schema_editor, t, 'video_url',       "VARCHAR(500) NOT NULL DEFAULT ''")
+    _add_column_instant(schema_editor, t, 'service_type_en', "VARCHAR(60) NOT NULL DEFAULT ''")
+    _add_column_instant(schema_editor, t, 'service_type_rw', "VARCHAR(60) NOT NULL DEFAULT ''")
+
+
 class Migration(migrations.Migration):
     """
-    Storefront polish fields for product / service detail pages.
-
-    Same ALGORITHM=INSTANT strategy as 0011 — all AddField ops on the large
-    products_product table use explicit INSTANT DDL to avoid table rebuilds.
-    IF NOT EXISTS makes each op idempotent against partially-applied deploys.
+    Storefront polish fields. Same ALGORITHM=INSTANT + information_schema
+    existence-check strategy as 0011.
     """
 
     atomic = False
 
     dependencies = [
-        # Corrected from 0010 to 0011: both migrations modify products_product
-        # and must be applied in order.
         ('products', '0011_product_kind_and_service_tables'),
     ]
 
@@ -25,54 +45,34 @@ class Migration(migrations.Migration):
             migrations.RunSQL.noop,
         ),
 
-        migrations.RunSQL(
-            sql="ALTER TABLE `products_product` ADD COLUMN IF NOT EXISTS `tagline_en` VARCHAR(160) NOT NULL DEFAULT '', ALGORITHM=INSTANT",
-            reverse_sql="ALTER TABLE `products_product` DROP COLUMN IF EXISTS `tagline_en`",
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.RunPython(
+                    forwards_add_storefront_columns,
+                    migrations.RunPython.noop,
+                ),
+            ],
             state_operations=[
                 migrations.AddField(
                     model_name='product',
                     name='tagline_en',
                     field=models.CharField(blank=True, default='', max_length=160),
                 ),
-            ],
-        ),
-        migrations.RunSQL(
-            sql="ALTER TABLE `products_product` ADD COLUMN IF NOT EXISTS `tagline_rw` VARCHAR(160) NOT NULL DEFAULT '', ALGORITHM=INSTANT",
-            reverse_sql="ALTER TABLE `products_product` DROP COLUMN IF EXISTS `tagline_rw`",
-            state_operations=[
                 migrations.AddField(
                     model_name='product',
                     name='tagline_rw',
                     field=models.CharField(blank=True, default='', max_length=160),
                 ),
-            ],
-        ),
-        migrations.RunSQL(
-            sql="ALTER TABLE `products_product` ADD COLUMN IF NOT EXISTS `video_url` VARCHAR(500) NOT NULL DEFAULT '', ALGORITHM=INSTANT",
-            reverse_sql="ALTER TABLE `products_product` DROP COLUMN IF EXISTS `video_url`",
-            state_operations=[
                 migrations.AddField(
                     model_name='product',
                     name='video_url',
                     field=models.URLField(blank=True, default='', max_length=500),
                 ),
-            ],
-        ),
-        migrations.RunSQL(
-            sql="ALTER TABLE `products_product` ADD COLUMN IF NOT EXISTS `service_type_en` VARCHAR(60) NOT NULL DEFAULT '', ALGORITHM=INSTANT",
-            reverse_sql="ALTER TABLE `products_product` DROP COLUMN IF EXISTS `service_type_en`",
-            state_operations=[
                 migrations.AddField(
                     model_name='product',
                     name='service_type_en',
                     field=models.CharField(blank=True, default='', max_length=60),
                 ),
-            ],
-        ),
-        migrations.RunSQL(
-            sql="ALTER TABLE `products_product` ADD COLUMN IF NOT EXISTS `service_type_rw` VARCHAR(60) NOT NULL DEFAULT '', ALGORITHM=INSTANT",
-            reverse_sql="ALTER TABLE `products_product` DROP COLUMN IF EXISTS `service_type_rw`",
-            state_operations=[
                 migrations.AddField(
                     model_name='product',
                     name='service_type_rw',
