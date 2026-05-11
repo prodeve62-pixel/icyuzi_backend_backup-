@@ -144,13 +144,27 @@ class RegisterView(generics.CreateAPIView):
         )
 
 class UserProfileView(generics.RetrieveUpdateAPIView):
+    """Profile endpoint.
+
+    GET is open so the frontend can probe auth state on every page load
+    without polluting the browser console with 401s. Unauthenticated GET
+    returns HTTP 200 with a `null` body; the SPA treats that as "logged out".
+
+    PUT / PATCH still require authentication — only the owner may update.
+    """
     serializer_class = UserSerializer
-    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        if self.request.method in ('GET', 'HEAD', 'OPTIONS'):
+            return [AllowAny()]
+        return [IsAuthenticated()]
 
     def get_object(self):
         return self.request.user
 
     def retrieve(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return Response(None, status=status.HTTP_200_OK)
         try:
             return super().retrieve(request, *args, **kwargs)
         except Exception as e:
