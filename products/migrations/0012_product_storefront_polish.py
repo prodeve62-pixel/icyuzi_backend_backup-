@@ -14,8 +14,8 @@ class Migration(migrations.Migration):
     atomic = False
 
     dependencies = [
-        # Depends on 0011 (not 0010) because both migrations modify
-        # products_product and must be applied in order.
+        # Corrected from 0010 to 0011: both migrations modify products_product
+        # and must be applied in order.
         ('products', '0011_product_kind_and_service_tables'),
     ]
 

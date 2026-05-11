@@ -31,7 +31,10 @@ class Migration(migrations.Migration):
             migrations.RunSQL.noop,
         ),
 
-        # ── Product columns ───────────────────────────────────────────────
+        # All ADD COLUMN ops use ALGORITHM=INSTANT (MySQL 8.0.12+).
+        # INSTANT touches only the data dictionary — completes in <1 s
+        # regardless of table size, with no exclusive metadata lock.
+        # IF NOT EXISTS makes each op safe to re-run after a partial failure.
         migrations.RunSQL(
             sql="ALTER TABLE `products_product` ADD COLUMN IF NOT EXISTS `kind` VARCHAR(10) NOT NULL DEFAULT 'PHYSICAL', ALGORITHM=INSTANT",
             reverse_sql="ALTER TABLE `products_product` DROP COLUMN IF EXISTS `kind`",
@@ -102,7 +105,7 @@ class Migration(migrations.Migration):
             ],
         ),
 
-        # ── Related tables (CREATE TABLE is always fast) ──────────────────
+        # New tables — CREATE TABLE is always fast regardless of row counts.
         migrations.CreateModel(
             name='ProductSpec',
             fields=[
