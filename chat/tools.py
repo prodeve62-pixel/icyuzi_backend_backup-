@@ -43,7 +43,8 @@ def _product_to_dict(product, request=None):
     main_image = product.images.filter(is_main=True).first() or product.images.first()
     image_url = None
     if main_image and main_image.image:
-        image_url = safe_image_url(main_image.image, request, created_at=product.created_at)
+        img_ts = getattr(main_image, 'created_at', None) or product.created_at
+        image_url = safe_image_url(main_image.image, request, created_at=img_ts)
 
     shop_name = None
     vendor_id = None

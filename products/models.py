@@ -120,6 +120,13 @@ class ProductImage(models.Model):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
     image = models.ImageField(upload_to='products/')
     is_main = models.BooleanField(default=False)
+    # Per-image upload timestamp. Used by config.image_utils.safe_image_url to
+    # decide whether the file lives on Cloudinary (pre-cutoff) or R2 (post-
+    # cutoff) — the parent Product.created_at is unreliable because admins
+    # re-upload images on legacy products long after the storage migration.
+    # Null on rows that predate this column; serializers fall back to the
+    # product's created_at in that case.
+    created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
 
     def __str__(self):
         return f"Image for {self.product.name_en}"
