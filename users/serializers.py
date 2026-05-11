@@ -304,7 +304,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
                 main_img = next((img for img in p.images.all() if img.is_main), p.images.first())
                 image_url = None
                 if main_img and main_img.image:
-                    image_url = safe_image_url(main_img.image, request, created_at=p.created_at)
+                    img_ts = getattr(main_img, 'created_at', None) or p.created_at
+                    image_url = safe_image_url(main_img.image, request, created_at=img_ts)
                 result.append({
                     'id': p.id,
                     'name_en': p.name_en,
@@ -615,7 +616,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
                     first_image = p.images.first()
                     if first_image and first_image.image:
                         try:
-                            image_url = safe_image_url(first_image.image, request, created_at=p.created_at)
+                            img_ts = getattr(first_image, 'created_at', None) or p.created_at
+                            image_url = safe_image_url(first_image.image, request, created_at=img_ts)
                         except Exception as e:
                             print(f"[VendorProfileSerializer.get_top_products inner] {e}")
                             try:

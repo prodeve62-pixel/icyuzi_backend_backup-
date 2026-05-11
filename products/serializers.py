@@ -91,7 +91,11 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
             first = obj.images.first()
             if not first or not first.image:
                 return None
-            return safe_image_url(first.image, self.context.get('request'), created_at=obj.created_at)
+            # See ProductImageSerializer.get_image: prefer the image's own
+            # upload timestamp so a freshly re-uploaded thumbnail on a
+            # legacy product resolves to R2 rather than Cloudinary.
+            created_at = getattr(first, 'created_at', None) or obj.created_at
+            return safe_image_url(first.image, self.context.get('request'), created_at=created_at)
         except Exception as e:
             print(f"[ProductPreviewSerializer.get_thumbnail] {e}")
             try:
@@ -147,7 +151,14 @@ class ProductImageSerializer(serializers.ModelSerializer):
         try:
             if not obj.image:
                 return None
-            created_at = getattr(obj.product, 'created_at', None) if obj.product_id else None
+            # Prefer the image's own upload timestamp so re-uploads onto
+            # legacy products resolve to R2 instead of being treated as
+            # Cloudinary-era based on the parent product's age. Fall back
+            # to the product's created_at for rows that predate the
+            # ProductImage.created_at column (NULL on legacy rows).
+            created_at = getattr(obj, 'created_at', None)
+            if created_at is None and obj.product_id:
+                created_at = getattr(obj.product, 'created_at', None)
             return safe_image_url(obj.image, self.context.get('request'), created_at=created_at)
         except Exception as e:
             print(f"[ProductImageSerializer.get_image] {e}")
