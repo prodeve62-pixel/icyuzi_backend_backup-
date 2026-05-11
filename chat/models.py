@@ -48,9 +48,17 @@ class ChatSession(models.Model):
     last_activity_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        # Names are pinned (not auto-generated) so they match the names
+        # Django wrote to the DB via 0001_initial. Auto-generated names
+        # depend on a deterministic hash that hand-written migrations
+        # can't reproduce; without pinning, makemigrations would print
+        # "Your models in app(s): 'chat' have changes that are not yet
+        # reflected in a migration" on every deploy.
         indexes = [
-            models.Index(fields=['user', '-last_activity_at']),
-            models.Index(fields=['-last_activity_at']),
+            models.Index(fields=['user', '-last_activity_at'],
+                         name='chat_chatse_user_id_45d8c1_idx'),
+            models.Index(fields=['-last_activity_at'],
+                         name='chat_chatse_last_ac_8b61f6_idx'),
         ]
         ordering = ['-last_activity_at']
 
@@ -79,8 +87,10 @@ class ChatMessage(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        # See ChatSession.Meta — names pinned to match 0001_initial.
         indexes = [
-            models.Index(fields=['session', 'created_at']),
+            models.Index(fields=['session', 'created_at'],
+                         name='chat_chatme_session_d7e1a2_idx'),
         ]
         ordering = ['created_at']
 
@@ -128,9 +138,12 @@ class UserBehaviorEvent(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        # See ChatSession.Meta — names pinned to match 0002_userbehaviorevent.
         indexes = [
-            models.Index(fields=['user', '-created_at']),
-            models.Index(fields=['event', '-created_at']),
+            models.Index(fields=['user', '-created_at'],
+                         name='chat_userbe_user_id_53a9c2_idx'),
+            models.Index(fields=['event', '-created_at'],
+                         name='chat_userbe_event_71b6c8_idx'),
         ]
         ordering = ['-created_at']
 
