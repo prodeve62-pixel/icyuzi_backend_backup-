@@ -2,10 +2,10 @@
 builder = "nixpacks"
 
 [deploy]
-# Migrations run inside the web container at startup, NOT during build/release.
-# Railway's release phase on Nixpacks does not have access to the private
-# MySQL network, so any migrate there fails with "Name or service not known".
-startCommand = "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --timeout 120 --workers 3 --max-requests 500 --max-requests-jitter 50 --access-logfile - --error-logfile -"
+# Migrations are NOT run automatically. Run them manually when needed:
+#   railway run python manage.py migrate --noinput
+# This avoids deployment timeouts caused by slow ALTER TABLE migrations.
+startCommand = "python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --timeout 120 --workers 3 --max-requests 500 --max-requests-jitter 50 --access-logfile - --error-logfile -"
 healthcheckPath = "/api/health/"
 healthcheckTimeout = 300
 restartPolicyType = "on_failure"
