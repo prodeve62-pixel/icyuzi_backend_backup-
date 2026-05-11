@@ -405,10 +405,20 @@ class ShopViewSet(viewsets.ModelViewSet):
         Returns:
           active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
           coming_soon_brands — TargetedPremiumBrand where is_active=True
+
+        Cached for 5 minutes to avoid hammering MySQL on every homepage load.
+        Shuffled in Python — ORDER BY RAND() was causing full-table-scan timeouts.
         """
+        _CACHE_KEY = 'premium_brands_v1'
+        _CACHE_TTL = 300  # 5 minutes
+
+        cached = cache.get(_CACHE_KEY)
+        if cached is not None:
+            return Response(cached)
+
         today = dj_timezone.now().date()
 
-        active_shops = (
+        active_shops = list(
             VendorProfile.objects
             .select_related('user', 'province', 'district', 'sector', 'category')
             .prefetch_related('subscriptions', 'user__products__images')
@@ -426,10 +436,14 @@ class ShopViewSet(viewsets.ModelViewSet):
                 subscription_expiry__isnull=False,
                 subscription_expiry__gte=today,
             )
-            .order_by('?')
+            .order_by('id')
         )
+        random.shuffle(active_shops)
 
-        coming_soon = TargetedPremiumBrand.objects.filter(is_active=True).order_by('?')
+        coming_soon = list(
+            TargetedPremiumBrand.objects.filter(is_active=True).order_by('id')
+        )
+        random.shuffle(coming_soon)
 
         active_data = VendorProfileSerializer(
             active_shops, many=True, context={'request': request}
@@ -443,9 +457,13 @@ class ShopViewSet(viewsets.ModelViewSet):
         for item in coming_soon_data:
             item['type'] = 'coming_soon'
 
-        return Response({
-            'premium_vendors': list(active_data) + list(coming_soon_data),
-        })
+        payload = {'premium_vendors': list(active_data) + list(coming_soon_data)}
+        try:
+            cache.set(_CACHE_KEY, payload, _CACHE_TTL)
+        except Exception:
+            pass
+
+        return Response(payload)
 
     def perform_create(self, serializer):
         # Ensure only vendors or admins can create shops and associate the shop with the current user
