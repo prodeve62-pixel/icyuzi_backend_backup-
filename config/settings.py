@@ -142,6 +142,25 @@ DATABASES = {
 DATABASES['default']['CONN_MAX_AGE'] = 600
 DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 
+# Socket-level timeouts for the MySQL driver.
+#
+# CONN_HEALTH_CHECKS catches dead connections *before* a request runs, but
+# does nothing once a query is already in flight. Without these timeouts a
+# transient packet drop between the Railway worker and the MySQL instance
+# (we hit this on the SimpleJWT OutstandingToken INSERT during login) made
+# pymysql hang in `recv_into()` until gunicorn killed the worker — the
+# client saw a 30-60 s "Network Error" instead of a real DB error.
+#
+# These three options are forwarded to pymysql.connect() and translate to
+# `socket.settimeout()` calls. 10 s is generous for any production query
+# (healthy responses are <100 ms) while still failing fast on a stalled
+# socket so the request can return a clean 500 / fall back to the no-DB
+# token path below.
+_db_options = DATABASES['default'].setdefault('OPTIONS', {})
+_db_options.setdefault('connect_timeout', 5)
+_db_options.setdefault('read_timeout', 10)
+_db_options.setdefault('write_timeout', 10)
+
 # Default key
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 

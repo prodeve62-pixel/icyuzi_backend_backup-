@@ -1,11 +1,44 @@
+import logging
+
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
+from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
+from django.db import DatabaseError, OperationalError
 from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
 from config.image_utils import safe_image_url
 
 User = get_user_model()
+
+_login_log = logging.getLogger('users.login')
+
+
+def _issue_refresh_token(user):
+    """Issue a JWT refresh token for the user.
+
+    Normally delegates to RefreshToken.for_user(user), which — when
+    BLACKLIST_AFTER_ROTATION is enabled — writes an OutstandingToken row
+    so the token can later be revoked. If that write hangs / fails (the
+    MySQL connection wedge we observed on Railway), we degrade gracefully:
+    issue a valid-but-unblacklistable token so the user can still log in.
+    Access tokens are short-lived (30 min) so the security cost is
+    bounded; refresh-token revocation simply won't work for this session.
+    """
+    try:
+        return RefreshToken.for_user(user)
+    except (OperationalError, DatabaseError) as exc:
+        _login_log.error(
+            'OutstandingToken write failed for user_id=%s; issuing '
+            'unblacklistable token. Underlying error: %s',
+            user.pk, exc,
+        )
+        token = RefreshToken()
+        user_id_field = getattr(django_settings, 'SIMPLE_JWT', {}).get('USER_ID_FIELD', 'id')
+        user_id_claim = getattr(django_settings, 'SIMPLE_JWT', {}).get('USER_ID_CLAIM', 'user_id')
+        token[user_id_claim] = getattr(user, user_id_field, user.pk)
+        return token
 
 
 class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -81,7 +114,7 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
             )
             return {'requires_2fa': True, 'temp_token': temp_token}
 
-        refresh = self.get_token(user)
+        refresh = _issue_refresh_token(user)
         return {
             'refresh': str(refresh),
             'access': str(refresh.access_token),
