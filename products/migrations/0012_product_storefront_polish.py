@@ -2,8 +2,13 @@ from django.db import migrations, models
 import django.db.models.deletion
 
 
-def _add_column_instant(schema_editor, table, column, col_ddl):
-    """Add a column with ALGORITHM=INSTANT, skip silently if it already exists."""
+def _add_column_if_missing(schema_editor, table, column, col_ddl):
+    """Add a column only if it doesn't already exist, MySQL-friendly.
+
+    Uses ALGORITHM=COPY for the same reason as 0011 — the products_product
+    table has a FULLTEXT index that disqualifies INSTANT/INPLACE for
+    ADD COLUMN. See 0011 for the longer explanation.
+    """
     with schema_editor.connection.cursor() as cur:
         cur.execute(
             "SELECT 1 FROM information_schema.COLUMNS "
@@ -13,24 +18,25 @@ def _add_column_instant(schema_editor, table, column, col_ddl):
         )
         if cur.fetchone() is None:
             schema_editor.execute(
-                "ALTER TABLE `%s` ADD COLUMN `%s` %s, ALGORITHM=INSTANT"
+                "ALTER TABLE `%s` ADD COLUMN `%s` %s, ALGORITHM=COPY"
                 % (table, column, col_ddl)
             )
 
 
 def forwards_add_storefront_columns(apps, schema_editor):
     t = 'products_product'
-    _add_column_instant(schema_editor, t, 'tagline_en',      "VARCHAR(160) NOT NULL DEFAULT ''")
-    _add_column_instant(schema_editor, t, 'tagline_rw',      "VARCHAR(160) NOT NULL DEFAULT ''")
-    _add_column_instant(schema_editor, t, 'video_url',       "VARCHAR(500) NOT NULL DEFAULT ''")
-    _add_column_instant(schema_editor, t, 'service_type_en', "VARCHAR(60) NOT NULL DEFAULT ''")
-    _add_column_instant(schema_editor, t, 'service_type_rw', "VARCHAR(60) NOT NULL DEFAULT ''")
+    _add_column_if_missing(schema_editor, t, 'tagline_en',      "VARCHAR(160) NOT NULL DEFAULT ''")
+    _add_column_if_missing(schema_editor, t, 'tagline_rw',      "VARCHAR(160) NOT NULL DEFAULT ''")
+    _add_column_if_missing(schema_editor, t, 'video_url',       "VARCHAR(500) NOT NULL DEFAULT ''")
+    _add_column_if_missing(schema_editor, t, 'service_type_en', "VARCHAR(60) NOT NULL DEFAULT ''")
+    _add_column_if_missing(schema_editor, t, 'service_type_rw', "VARCHAR(60) NOT NULL DEFAULT ''")
 
 
 class Migration(migrations.Migration):
     """
-    Storefront polish fields. Same ALGORITHM=INSTANT + information_schema
-    existence-check strategy as 0011.
+    Storefront polish fields. Same ALGORITHM=COPY + information_schema
+    existence-check strategy as 0011 — INSTANT/INPLACE both rejected by
+    MySQL because the products_product table has a FULLTEXT index.
     """
 
     atomic = False
