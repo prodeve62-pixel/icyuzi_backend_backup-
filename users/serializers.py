@@ -232,6 +232,11 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     has_full_access = serializers.SerializerMethodField()
     # Admin-facing billing label: "Premium" | "Trial" | "Expired"
     billing_status = serializers.SerializerMethodField()
+    # Storefront detail-page metrics — drive the "230 orders completed" pill
+    # and the stats strip ("4.8 ★ 124 reviews", etc.) on product/service pages.
+    completed_orders = serializers.SerializerMethodField()
+    vendor_rating = serializers.SerializerMethodField()
+    vendor_review_count = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -251,6 +256,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'sector_name_en', 'sector_name_rw',
             'subscription_status', 'grace_period_hours_left', 'plan_name', 'latest_subscription',
             'top_products', 'has_full_access', 'billing_status',
+            'experience_years', 'response_time_minutes',
+            'completed_orders', 'vendor_rating', 'vendor_review_count',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -420,6 +427,37 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return 'Expired'
         except Exception:
             return 'Expired'
+
+    def get_completed_orders(self, obj):
+        """Number of distinct orders involving any product from this vendor.
+        Used for the "230 orders completed" pill on the service detail page.
+        Falls back to 0 if the orders app isn't reachable."""
+        try:
+            from orders.models import OrderItem
+            return (
+                OrderItem.objects
+                .filter(product__vendor_id=obj.user_id)
+                .values('order_id').distinct().count()
+            )
+        except Exception:
+            return 0
+
+    def get_vendor_rating(self, obj):
+        """Average rating across every review on this vendor's products."""
+        try:
+            from django.db.models import Avg
+            from products.models import Review
+            avg = Review.objects.filter(product__vendor_id=obj.user_id).aggregate(a=Avg('rating')).get('a')
+            return round(avg, 1) if avg is not None else None
+        except Exception:
+            return None
+
+    def get_vendor_review_count(self, obj):
+        try:
+            from products.models import Review
+            return Review.objects.filter(product__vendor_id=obj.user_id).count()
+        except Exception:
+            return 0
 
     def validate_handle(self, value):
         import re

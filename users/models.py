@@ -96,6 +96,13 @@ class VendorProfile(models.Model):
     has_accepted_kinyarwanda_terms = models.BooleanField(default=False)
     # Icyuzi Market Vendor Partner Agreement: vendor has accepted the platform contract.
     has_accepted_terms = models.BooleanField(default=False)
+    # Public-facing stats surfaced on the product / service detail pages.
+    # `experience_years`     → "3 Years Experience" in the stats strip.
+    # `response_time_minutes`→ "Responds in 5 mins" pill next to the chat CTA.
+    # Both are vendor-supplied (entered via the shop profile editor); the
+    # frontend hides them when null/zero.
+    experience_years = models.PositiveIntegerField(null=True, blank=True)
+    response_time_minutes = models.PositiveIntegerField(null=True, blank=True)
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
