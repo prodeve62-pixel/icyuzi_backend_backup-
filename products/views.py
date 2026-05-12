@@ -574,29 +574,50 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        # Mirror _public_shop_q() but expressed against the Product side
-        # of the join: an active paid shop, or a shop still in its 24-hour
-        # free-trial window.
-        today = dj_timezone.now().date()
-        grace_cutoff = dj_timezone.now() - timedelta(hours=24)
-        visible_shop_q = (
-            Q(products__vendor__vendor_profile__is_approved=True,
-              products__vendor__vendor_profile__subscription_expiry__isnull=False,
-              products__vendor__vendor_profile__subscription_expiry__gte=today)
-            | Q(products__vendor__vendor_profile__is_approved=False,
-                products__vendor__vendor_profile__created_at__gte=grace_cutoff)
-        )
+        # The previous implementation joined Category → Product → User →
+        # VendorProfile twice (once per branch of the visibility Q) and
+        # ran a distinct Count over the result. Under MySQL pressure
+        # that query took >30 s and gunicorn killed the worker, surfacing
+        # as a 500 on /api/categories/ — which then broke every page
+        # that needed the category dropdown (admin Products Management
+        # included). Push the visibility check into a single subquery
+        # against VendorProfile so the Count only touches Category and
+        # Product.
+        visible_vendor_ids = VendorProfile.objects.filter(
+            _public_shop_q()
+        ).values('user_id')
         return (
             Category.objects
             .annotate(
                 product_count=Count(
                     'products',
-                    filter=Q(products__is_active=True) & visible_shop_q,
+                    filter=Q(
+                        products__is_active=True,
+                        products__vendor_id__in=visible_vendor_ids,
+                    ),
                     distinct=True,
                 ),
             )
             .order_by('-product_count', 'name_en')
         )
+
+    def list(self, request, *args, **kwargs):
+        # Defense in depth: if the annotated query fails (lock wait,
+        # connection drop, …) return a plain alphabetical list instead
+        # of 500-ing. A category dropdown without counts is far better
+        # than a dashboard with no products at all.
+        try:
+            return super().list(request, *args, **kwargs)
+        except Exception:
+            import traceback
+            _counter_logger.warning(
+                'CategoryViewSet.list annotated path failed; '
+                'falling back to plain list: %s',
+                traceback.format_exc(),
+            )
+            qs = Category.objects.all().order_by('name_en')
+            serializer = self.get_serializer(qs, many=True)
+            return Response(serializer.data)
 
 
 class PublicCategoryViewSet(viewsets.ReadOnlyModelViewSet):
