@@ -73,6 +73,8 @@ urlpatterns = [
     path('api/analytics/', include('analytics.urls')),
     path('api/', include('shares.urls')),
     path('api/', include('reports.urls')),
+    # Service bookings — distinct from orders (orders=physical goods, bookings=services)
+    path('api/', include('bookings.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
     # New per-widget admin dashboard endpoints (BACKEND_ADMIN_DASHBOARD_SPEC.md)
     path('api/admin/dashboard/overview/',        dashboard_overview,        name='admin_dash_overview'),
