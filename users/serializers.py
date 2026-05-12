@@ -7,7 +7,7 @@ from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import DatabaseError, OperationalError
-from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink
 from config.image_utils import safe_image_url
 
 User = get_user_model()
@@ -195,6 +195,14 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
         return 0
 
 
+class VendorSocialLinkSerializer(serializers.ModelSerializer):
+    """Read-side representation of one social-media presence."""
+    class Meta:
+        model = VendorSocialLink
+        fields = ['id', 'platform', 'url', 'label', 'order']
+        read_only_fields = ['id']
+
+
 class VendorProfileSerializer(serializers.ModelSerializer):
     profile_image = serializers.SerializerMethodField()
     cover_image = serializers.SerializerMethodField()
@@ -237,6 +245,15 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     completed_orders = serializers.SerializerMethodField()
     vendor_rating = serializers.SerializerMethodField()
     vendor_review_count = serializers.SerializerMethodField()
+    # Multiple social-media presences. Read side is a nested list; write side
+    # accepts a JSON-encoded string in `social_links_data` so the same payload
+    # works for both multipart/form-data (vendor profile editor) and JSON
+    # API consumers.
+    social_links = VendorSocialLinkSerializer(many=True, read_only=True)
+    social_links_data = serializers.CharField(
+        write_only=True, required=False, allow_blank=True,
+        help_text='JSON-encoded list of {platform, url, label?, order?} objects.',
+    )
 
     class Meta:
         model = VendorProfile
@@ -259,9 +276,12 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'experience_years', 'response_time_minutes',
             'completed_orders', 'vendor_rating', 'vendor_review_count',
             # Business type + external links — drive the homepage's
-            # premium-brands showcase CTAs (Hotel → Website + Catalogue,
+            # premium-brands showcase CTAs (Hotel → Booking + Catalogue,
             # Restaurant → Reserve + Catalogue, others → Visit Shop).
-            'business_type', 'website_url', 'booking_url', 'social_url',
+            'business_type', 'website_url', 'booking_url',
+            # Multi-platform social presence. social_links is read-only;
+            # social_links_data is the write-only JSON-string mirror.
+            'social_links', 'social_links_data',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -279,6 +299,11 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         else:
             profile_img = cover_img = None
 
+        # Pop the write-only social_links_data field before super().update()
+        # so the ModelSerializer doesn't choke on it; we sync the related table
+        # manually below.
+        social_payload_raw = validated_data.pop('social_links_data', None)
+
         instance = super().update(instance, validated_data)
 
         update_fields = []
@@ -291,7 +316,82 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         if update_fields:
             instance.save(update_fields=update_fields)
 
+        # Sync social_links if the editor sent any payload (even an empty
+        # list — that's how the vendor clears all their socials).
+        if social_payload_raw is not None:
+            self._sync_social_links(instance, social_payload_raw)
+
         return instance
+
+    def _sync_social_links(self, instance, raw_payload):
+        """Replace the vendor's social_links with the parsed payload.
+
+        Accepts:
+          - JSON string (multipart form-data path)
+          - Empty string / 'null' / '[]' — clears all rows
+          - A real list (JSON-body path)
+        """
+        import json as _json
+        if isinstance(raw_payload, (list, tuple)):
+            entries = list(raw_payload)
+        elif isinstance(raw_payload, str):
+            stripped = raw_payload.strip()
+            if not stripped or stripped.lower() == 'null':
+                entries = []
+            else:
+                try:
+                    parsed = _json.loads(stripped)
+                except _json.JSONDecodeError as exc:
+                    raise serializers.ValidationError(
+                        {'social_links_data': f'Invalid JSON: {exc}'}
+                    )
+                if parsed is None:
+                    entries = []
+                elif isinstance(parsed, list):
+                    entries = parsed
+                else:
+                    raise serializers.ValidationError(
+                        {'social_links_data': 'Expected a JSON list of social-link objects.'}
+                    )
+        else:
+            raise serializers.ValidationError(
+                {'social_links_data': 'Unsupported type; expected a JSON string or list.'}
+            )
+
+        # Validate every entry up front so a bad entry never produces a partial
+        # write (we delete-all-then-insert below).
+        valid_platforms = {choice[0] for choice in VendorSocialLink.PLATFORM_CHOICES}
+        normalised = []
+        for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                raise serializers.ValidationError(
+                    {'social_links_data': f'Entry {idx}: expected object, got {type(entry).__name__}.'}
+                )
+            url = (entry.get('url') or '').strip()
+            if not url:
+                # Skip blank rows — the editor may submit a half-filled row.
+                continue
+            platform = (entry.get('platform') or 'OTHER').strip().upper()
+            if platform not in valid_platforms:
+                platform = 'OTHER'
+            label = (entry.get('label') or '').strip()[:80]
+            order_raw = entry.get('order', idx)
+            try:
+                order = int(order_raw)
+            except (TypeError, ValueError):
+                order = idx
+            normalised.append({
+                'platform': platform,
+                'url': url,
+                'label': label,
+                'order': max(order, 0),
+            })
+
+        # Replace-all is simplest and matches the vendor profile editor's
+        # "the list you see is the list you save" semantics.
+        instance.social_links.all().delete()
+        for entry in normalised:
+            VendorSocialLink.objects.create(vendor=instance, **entry)
 
     def get_top_products(self, obj):
         try:

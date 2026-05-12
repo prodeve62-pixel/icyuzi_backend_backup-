@@ -1,6 +1,12 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBrand
+from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink
+
+
+class VendorSocialLinkInline(admin.TabularInline):
+    model = VendorSocialLink
+    extra = 1
+    fields = ('platform', 'url', 'label', 'order')
 
 class VendorProfileInline(admin.StackedInline):
     model = VendorProfile
@@ -74,6 +80,7 @@ class VendorProfileAdmin(admin.ModelAdmin):
     list_editable = ('is_approved',)
     search_fields = ('shop_name', 'user__username', 'user__email', 'website_url')
     actions = ['approve_shops', 'unapprove_shops']
+    inlines = (VendorSocialLinkInline,)
     fieldsets = (
         ('Shop identity', {
             'fields': ('user', 'shop_name', 'handle', 'profile_image', 'cover_image',
@@ -91,10 +98,11 @@ class VendorProfileAdmin(admin.ModelAdmin):
         }),
         ('Premium-brand showcase', {
             'description': 'These fields drive the homepage Trusted Brands carousel for '
-                           'PREMIUM-tier vendors. Hotels get Visit-Website + View-Catalogue '
-                           'CTAs; restaurants get Reserve via booking_url; everyone else '
-                           'gets a single Visit-Shop button.',
-            'fields': ('business_type', 'website_url', 'booking_url', 'social_url'),
+                           'PREMIUM-tier vendors. Hotels get Book-Now + View-Catalogue '
+                           'CTAs (booking_url primary); restaurants reserve via booking_url; '
+                           'everyone else gets a single Visit-Shop button. Add social-media '
+                           'presences in the "Vendor Social Links" inline below.',
+            'fields': ('business_type', 'website_url', 'booking_url'),
         }),
         ('Storefront stats', {
             'fields': ('experience_years', 'response_time_minutes', 'view_count'),

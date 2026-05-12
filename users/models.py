@@ -125,18 +125,21 @@ class VendorProfile(models.Model):
 
     # ── Business type + external links (premium-brand showcase) ─────────
     # Drives the homepage premium-brands carousel:
-    #   HOTEL       → "Visit Website" + "View Catalogue" twin CTAs
+    #   HOTEL       → "Book Now" (booking_url) + "View Catalogue" twin CTAs
     #   RESTAURANT  → "Reserve" (booking_url) + "View Menu" (catalogue)
     #   others      → single "Visit Shop" (catalogue) + optional website icon
+    # Social media links live in a separate VendorSocialLink table so a single
+    # vendor can advertise as many platforms (Instagram, Facebook, TikTok…)
+    # as they want.
     business_type = models.CharField(
         max_length=15,
         choices=BUSINESS_TYPE_CHOICES,
         default=BUSINESS_TYPE_OTHER,
         help_text='Drives the action buttons on the premium-brands showcase.',
     )
-    # Three external URLs, all optional. Frontend reads them based on
-    # business_type — booking_url is hotel/restaurant-specific, social_url
-    # is for the vendor's Instagram/Facebook page when set.
+    # Two external URLs, both optional. Frontend reads them based on
+    # business_type — booking_url is the primary CTA for hotels/restaurants;
+    # website_url is the corporate / brochure site shown as a secondary link.
     website_url = models.URLField(
         max_length=500, blank=True, default='',
         help_text='Official website. Shown as "Visit Website" on premium-brand cards.',
@@ -144,10 +147,6 @@ class VendorProfile(models.Model):
     booking_url = models.URLField(
         max_length=500, blank=True, default='',
         help_text='Direct booking / reservation URL. Used for hotels and restaurants.',
-    )
-    social_url = models.URLField(
-        max_length=500, blank=True, default='',
-        help_text='Instagram / Facebook / LinkedIn page URL.',
     )
 
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
@@ -393,6 +392,62 @@ class VendorSubscription(models.Model):
         if not self.end_date:
             return True
         return self.end_date < timezone.now().date()
+
+
+class VendorSocialLink(models.Model):
+    """
+    A single social-media presence for a vendor — Instagram page, Facebook page,
+    TikTok handle, etc. A vendor may have zero or many of these.
+
+    Rendered as icon buttons on premium-brand cards and the shop detail page.
+    ``platform`` drives which icon to render; ``url`` is the destination.
+    ``label`` is an optional human-readable name (e.g. "Our chef's TikTok") when
+    the platform alone isn't enough context. ``order`` lets vendors control the
+    icon ordering on the public page (lower = leftmost).
+    """
+    PLATFORM_INSTAGRAM = 'INSTAGRAM'
+    PLATFORM_FACEBOOK  = 'FACEBOOK'
+    PLATFORM_TWITTER   = 'TWITTER'
+    PLATFORM_TIKTOK    = 'TIKTOK'
+    PLATFORM_YOUTUBE   = 'YOUTUBE'
+    PLATFORM_LINKEDIN  = 'LINKEDIN'
+    PLATFORM_WHATSAPP  = 'WHATSAPP'
+    PLATFORM_TELEGRAM  = 'TELEGRAM'
+    PLATFORM_OTHER     = 'OTHER'
+    PLATFORM_CHOICES = (
+        (PLATFORM_INSTAGRAM, 'Instagram'),
+        (PLATFORM_FACEBOOK,  'Facebook'),
+        (PLATFORM_TWITTER,   'X / Twitter'),
+        (PLATFORM_TIKTOK,    'TikTok'),
+        (PLATFORM_YOUTUBE,   'YouTube'),
+        (PLATFORM_LINKEDIN,  'LinkedIn'),
+        (PLATFORM_WHATSAPP,  'WhatsApp'),
+        (PLATFORM_TELEGRAM,  'Telegram'),
+        (PLATFORM_OTHER,     'Other'),
+    )
+
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='social_links',
+    )
+    platform = models.CharField(
+        max_length=15, choices=PLATFORM_CHOICES, default=PLATFORM_OTHER,
+        help_text='Drives the icon rendered on the public-facing card.',
+    )
+    url = models.URLField(max_length=500)
+    label = models.CharField(
+        max_length=80, blank=True, default='',
+        help_text='Optional display label (defaults to the platform name).',
+    )
+    order = models.PositiveIntegerField(default=0, help_text='Lower = displayed first.')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Vendor Social Link'
+        verbose_name_plural = 'Vendor Social Links'
+
+    def __str__(self):
+        return f'{self.vendor.shop_name} — {self.platform}'
 
 
 class TargetedPremiumBrand(models.Model):
