@@ -10,7 +10,12 @@ from users.throttles import ProductFeedAnonThrottle
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from .models import Product, Category, ProductComment, Review
+from .models import (
+    Product, Category, ProductComment, Review,
+    ProductSpec, ProductHighlight, ProductLanguage, ProductVariant,
+    ServicePackage, ServicePackageFeature,
+    ServiceFaq, ServicePortfolioItem,
+)
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models, OperationalError
@@ -1066,9 +1071,212 @@ def sitemap_data(request):
 
 import csv
 import io
+import json as _json
 
+from django.db import transaction as _transaction
 from rest_framework.decorators import api_view, permission_classes as _perm_classes
 from users.permissions import IsAdminRole
+
+
+# CSV columns the parser knows about. Anything not in this list is ignored.
+# Keep this in sync with the frontend's column-hint UI and the downloadable
+# template — both should match exactly so admins never see a column they
+# can't actually use.
+_REQUIRED_HEADERS = {'name_en', 'name_rw', 'category_id', 'price'}
+
+_SCALAR_TEXT_FIELDS = (
+    'name_en', 'name_rw',
+    'description_en', 'description_rw',
+    'tagline_en', 'tagline_rw',
+    'service_type_en', 'service_type_rw',
+    'about_en', 'about_rw',
+    'service_location', 'video_url',
+)
+
+_PIPE_LIST_FIELDS = ('highlights', 'languages')
+_JSON_LIST_FIELDS = ('specs', 'variants', 'packages', 'faqs', 'portfolio')
+
+
+def _parse_bool(val, default=True):
+    """Permissive bool parser — accepts truthy/falsy strings, falls back to default."""
+    if val is None:
+        return default
+    s = str(val).strip().lower()
+    if s == '':
+        return default
+    if s in ('true', '1', 'yes', 'y', 't'):
+        return True
+    if s in ('false', '0', 'no', 'n', 'f'):
+        return False
+    return default
+
+
+def _parse_int_or_none(val):
+    """Return int(val) if it parses to a non-negative int, else None."""
+    if val is None:
+        return None
+    s = str(val).strip()
+    if s == '':
+        return None
+    try:
+        n = int(s)
+        return n if n >= 0 else None
+    except ValueError:
+        return None
+
+
+def _parse_decimal_or_none(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    if s == '':
+        return None
+    try:
+        f = float(s)
+        return f if f >= 0 else None
+    except ValueError:
+        return None
+
+
+def _parse_pipe_list(val):
+    """Pipe-separated string → list of trimmed strings.
+       'a | b | c' → ['a', 'b', 'c']  (whitespace tolerated)
+    """
+    if not val:
+        return []
+    return [s.strip() for s in str(val).split('|') if s.strip()]
+
+
+def _parse_json_list(val, field_name):
+    """JSON string → list. Empty cell → []. Anything else raises ValueError."""
+    if val is None:
+        return []
+    s = str(val).strip()
+    if s == '':
+        return []
+    try:
+        parsed = _json.loads(s)
+    except _json.JSONDecodeError as exc:
+        raise ValueError(f'{field_name}: invalid JSON ({exc.msg})')
+    if not isinstance(parsed, list):
+        raise ValueError(f'{field_name}: must be a JSON array, got {type(parsed).__name__}')
+    return parsed
+
+
+def _attach_nested_rows(product, row):
+    """Create the related rows (specs, highlights, ..., portfolio) for one
+    product based on the CSV row. Raises ValueError on bad shapes so the
+    caller can record a per-row error and skip."""
+    # Pipe-separated simple-string lists
+    highlights = _parse_pipe_list(row.get('highlights'))
+    if highlights:
+        ProductHighlight.objects.bulk_create([
+            ProductHighlight(product=product, text=str(t)[:80], order=i)
+            for i, t in enumerate(highlights)
+        ])
+    languages = _parse_pipe_list(row.get('languages'))
+    if languages:
+        ProductLanguage.objects.bulk_create([
+            ProductLanguage(product=product, name=str(n)[:50], order=i)
+            for i, n in enumerate(languages)
+        ])
+
+    # JSON-list fields with structured shape
+    specs = _parse_json_list(row.get('specs'), 'specs')
+    if specs:
+        clean = []
+        for i, sp in enumerate(specs):
+            if not isinstance(sp, dict):
+                continue
+            label = str(sp.get('label') or '').strip()[:60]
+            value = str(sp.get('value') or '').strip()[:120]
+            if label and value:
+                clean.append(ProductSpec(product=product, label=label, value=value, order=i))
+        if clean:
+            ProductSpec.objects.bulk_create(clean)
+
+    variants = _parse_json_list(row.get('variants'), 'variants')
+    allowed_variant_kinds = {'COLOR', 'STORAGE', 'SIZE'}
+    if variants:
+        clean = []
+        for i, v in enumerate(variants):
+            if not isinstance(v, dict):
+                continue
+            kind = str(v.get('kind') or '').strip().upper()
+            label = str(v.get('label') or '').strip()[:40]
+            if kind not in allowed_variant_kinds or not label:
+                continue
+            value = str(v.get('value') or '').strip()[:40]
+            clean.append(ProductVariant(
+                product=product, kind=kind, label=label, value=value, order=i,
+            ))
+        if clean:
+            ProductVariant.objects.bulk_create(clean)
+
+    packages = _parse_json_list(row.get('packages'), 'packages')
+    for i, pkg in enumerate(packages or []):
+        if not isinstance(pkg, dict):
+            continue
+        name = str(pkg.get('name') or '').strip()[:20]
+        if not name:
+            continue
+        try:
+            price_int = max(0, int(float(pkg.get('price') or 0)))
+        except (TypeError, ValueError):
+            price_int = 0
+        delivery_days = _parse_int_or_none(pkg.get('delivery_days'))
+        revisions = _parse_int_or_none(pkg.get('revisions'))
+        sp = ServicePackage.objects.create(
+            product=product, name=name, price=price_int,
+            delivery_days=delivery_days, revisions=revisions, order=i,
+        )
+        feats = pkg.get('features') or []
+        if isinstance(feats, str):
+            feats = _parse_pipe_list(feats)
+        if isinstance(feats, list):
+            feat_rows = []
+            for j, f in enumerate(feats):
+                txt = str(f or '').strip()[:80]
+                if txt:
+                    feat_rows.append(ServicePackageFeature(package=sp, text=txt, order=j))
+            if feat_rows:
+                ServicePackageFeature.objects.bulk_create(feat_rows)
+
+    faqs = _parse_json_list(row.get('faqs'), 'faqs')
+    if faqs:
+        clean = []
+        for i, f in enumerate(faqs):
+            if not isinstance(f, dict):
+                continue
+            q_en = str(f.get('q_en') or '').strip()[:200]
+            a_en = str(f.get('a_en') or '').strip()
+            q_rw = str(f.get('q_rw') or '').strip()[:200]
+            a_rw = str(f.get('a_rw') or '').strip()
+            if q_en or q_rw:
+                clean.append(ServiceFaq(
+                    product=product, q_en=q_en, a_en=a_en, q_rw=q_rw, a_rw=a_rw, order=i,
+                ))
+        if clean:
+            ServiceFaq.objects.bulk_create(clean)
+
+    portfolio = _parse_json_list(row.get('portfolio'), 'portfolio')
+    if portfolio:
+        clean = []
+        for i, p in enumerate(portfolio):
+            if not isinstance(p, dict):
+                continue
+            image_url = str(p.get('image_url') or p.get('image') or '').strip()[:500]
+            if not image_url:
+                continue
+            clean.append(ServicePortfolioItem(
+                product=product,
+                image_url=image_url,
+                title=str(p.get('title') or '').strip()[:120],
+                subtitle=str(p.get('subtitle') or '').strip()[:200],
+                order=i,
+            ))
+        if clean:
+            ServicePortfolioItem.objects.bulk_create(clean)
 
 
 @api_view(['POST'])
@@ -1078,23 +1286,55 @@ def bulk_upload_products(request):
     POST /api/products/bulk-upload/
 
     Multipart form:
-        admin_vendor_id  — User.id of the vendor to assign products to
-        file             — CSV file
+        admin_vendor_id   — User.id of the vendor to assign products to
+        csv_file          — CSV file (the legacy `file` key is also accepted)
 
-    Expected CSV headers (order doesn't matter):
-        name_en, name_rw, category_id, price, stock,
+    CSV columns
+    -----------
+    Required (per-row):
+        name_en, name_rw, category_id, price
+
+    Scalar (optional):
         description_en, description_rw
+        original_price, stock, is_active
+        kind                  PHYSICAL | SERVICE  (default PHYSICAL)
+        tagline_en, tagline_rw
+        video_url
+        service_type_en, service_type_rw
+        service_delivery_days, service_revisions, service_location
+        about_en, about_rw
+
+    Pipe-separated lists (optional, '|' as delimiter):
+        highlights            "100% Original|1 Year Warranty"
+        languages             "English|Kinyarwanda"
+
+    JSON arrays (optional, one cell per array):
+        specs                 [{"label":"RAM","value":"8GB"}]
+        variants              [{"kind":"COLOR","label":"Black","value":"#000000"}]
+        packages              [{"name":"Basic","price":15000,"delivery_days":2,
+                               "revisions":1,"features":["1 concept","JPG"]}]
+        faqs                  [{"q_en":"How long?","a_en":"2 days"}]
+        portfolio             [{"image_url":"https://...","title":"Coffee Brand"}]
+
+    Images are NOT uploaded via CSV — add them through the per-product
+    edit screen after the row exists.
+
+    Each row is processed inside its own transaction, so one bad row never
+    blocks the rest of the batch. Rows with validation errors are skipped
+    and reported in the `errors` array of the response.
 
     Returns:
         { "created": N, "skipped": N, "errors": [{"row": N, "error": "..."}] }
     """
     vendor_id = request.data.get('admin_vendor_id')
-    csv_file = request.FILES.get('file')
+    # Accept the canonical `csv_file` key the frontend sends, plus the
+    # original `file` key for backward compatibility with any older tooling.
+    csv_file = request.FILES.get('csv_file') or request.FILES.get('file')
 
     if not vendor_id:
         return Response({'error': 'admin_vendor_id is required.'}, status=400)
     if not csv_file:
-        return Response({'error': 'file is required.'}, status=400)
+        return Response({'error': 'csv_file is required.'}, status=400)
 
     try:
         vendor_user = get_user_model().objects.get(pk=vendor_id)
@@ -1107,8 +1347,6 @@ def bulk_upload_products(request):
         return Response({'error': 'File must be UTF-8 encoded.'}, status=400)
 
     reader = csv.DictReader(io.StringIO(decoded))
-
-    _REQUIRED_HEADERS = {'name_en', 'name_rw', 'category_id', 'price'}
     if reader.fieldnames is None or not _REQUIRED_HEADERS.issubset(set(reader.fieldnames)):
         missing = _REQUIRED_HEADERS - set(reader.fieldnames or [])
         return Response(
@@ -1116,76 +1354,85 @@ def bulk_upload_products(request):
             status=400,
         )
 
+    created = 0
     errors = []
-    to_create = []
 
     for row_num, row in enumerate(reader, start=2):
+        row_errors = []
+
+        # Required text fields
         name_en = (row.get('name_en') or '').strip()
         name_rw = (row.get('name_rw') or '').strip()
-        category_id_raw = (row.get('category_id') or '').strip()
-        price_raw = (row.get('price') or '').strip()
-        stock_raw = (row.get('stock') or '0').strip()
-        description_en = (row.get('description_en') or '').strip()
-        description_rw = (row.get('description_rw') or '').strip()
-
-        row_errors = []
         if not name_en:
             row_errors.append('name_en is required')
         if not name_rw:
             row_errors.append('name_rw is required')
+
+        # Category FK
+        category_id_raw = (row.get('category_id') or '').strip()
+        category = None
         if not category_id_raw:
             row_errors.append('category_id is required')
-        if not price_raw:
-            row_errors.append('price is required')
-
-        category = None
-        if category_id_raw:
+        else:
             try:
                 category = Category.objects.get(pk=int(category_id_raw))
             except (ValueError, Category.DoesNotExist):
                 row_errors.append(f'category_id {category_id_raw!r} does not exist')
 
-        price = None
-        if price_raw:
-            try:
-                price = float(price_raw)
-                if price <= 0:
-                    row_errors.append('price must be greater than 0')
-            except ValueError:
-                row_errors.append(f'price {price_raw!r} is not a valid number')
+        # Price (required, > 0)
+        price = _parse_decimal_or_none(row.get('price'))
+        if price is None or price <= 0:
+            row_errors.append('price must be a positive number')
 
-        stock = 0
-        if stock_raw:
-            try:
-                stock = int(stock_raw)
-                if stock < 0:
-                    row_errors.append('stock cannot be negative')
-            except ValueError:
-                row_errors.append(f'stock {stock_raw!r} is not a valid integer')
+        # kind discriminator
+        kind_raw = (row.get('kind') or 'PHYSICAL').strip().upper()
+        if kind_raw not in (Product.KIND_PHYSICAL, Product.KIND_SERVICE):
+            row_errors.append(f'kind must be PHYSICAL or SERVICE, got {kind_raw!r}')
 
         if row_errors:
             errors.append({'row': row_num, 'error': '; '.join(row_errors)})
             continue
 
-        to_create.append(Product(
-            vendor=vendor_user,
-            name_en=name_en,
-            name_rw=name_rw,
-            category=category,
-            price=price,
-            stock=stock,
-            description_en=description_en,
-            description_rw=description_rw,
-            is_active=True,
-        ))
+        # Build the Product. Services always get stock=0 — mirrors the
+        # serializer's invariant.
+        stock_val = _parse_int_or_none(row.get('stock')) or 0
+        if kind_raw == Product.KIND_SERVICE:
+            stock_val = 0
 
-    created_count = 0
-    if to_create:
-        Product.objects.bulk_create(to_create)
-        created_count = len(to_create)
+        product_kwargs = {
+            'vendor': vendor_user,
+            'category': category,
+            'price': price,
+            'stock': stock_val,
+            'kind': kind_raw,
+            'is_active': _parse_bool(row.get('is_active'), default=True),
+        }
+        # Text fields — empty string is the sane default for blank=True/default=''
+        for f in _SCALAR_TEXT_FIELDS:
+            product_kwargs[f] = (row.get(f) or '').strip()
+        # Service numeric fields — nullable, only populate for services
+        if kind_raw == Product.KIND_SERVICE:
+            product_kwargs['service_delivery_days'] = _parse_int_or_none(row.get('service_delivery_days'))
+            product_kwargs['service_revisions']     = _parse_int_or_none(row.get('service_revisions'))
+        # original_price — nullable decimal
+        original_price = _parse_decimal_or_none(row.get('original_price'))
+        if original_price is not None and original_price > 0:
+            product_kwargs['original_price'] = original_price
+
+        try:
+            with _transaction.atomic():
+                product = Product.objects.create(**product_kwargs)
+                _attach_nested_rows(product, row)
+            created += 1
+        except ValueError as exc:
+            # Bad JSON / nested shape — the transaction rolls back, no
+            # half-created product survives.
+            errors.append({'row': row_num, 'error': str(exc)})
+        except Exception as exc:
+            errors.append({'row': row_num, 'error': f'unexpected error: {exc}'})
 
     return Response({
-        'created': created_count,
+        'created': created,
         'skipped': len(errors),
         'errors': errors,
-    }, status=201 if created_count > 0 else 200)
+    }, status=201 if created > 0 else 200)
