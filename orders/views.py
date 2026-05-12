@@ -197,6 +197,22 @@ class OrderViewSet(viewsets.ModelViewSet):
         if status_filter:
             qs = qs.filter(status=status_filter.upper())
 
+        # Optional source filter — separates system (website) orders from
+        # WhatsApp / manual orders on the admin orders page. Frontend tabs
+        # pass ?order_source=WEBSITE or =WHATSAPP; absent param means "all".
+        source_filter = self.request.query_params.get('order_source') or self.request.query_params.get('source')
+        if source_filter:
+            qs = qs.filter(order_source=source_filter.upper())
+
+        # Optional "guest-only" / "authed-only" filter — the admin UI's
+        # "Guest orders" tab passes is_guest=1 to surface every order with
+        # customer=NULL (WhatsApp orders + guest website checkouts).
+        is_guest = self.request.query_params.get('is_guest')
+        if is_guest in ('1', 'true', 'True'):
+            qs = qs.filter(customer__isnull=True)
+        elif is_guest in ('0', 'false', 'False'):
+            qs = qs.filter(customer__isnull=False)
+
         return qs.select_related('customer').prefetch_related(
             'order_items__product__images',
             'order_items__product__vendor__vendor_profile',

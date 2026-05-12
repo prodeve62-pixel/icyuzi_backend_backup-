@@ -150,6 +150,17 @@ class OrderSerializer(serializers.ModelSerializer):
     payment_method_display = serializers.SerializerMethodField()
     payment_status_display = serializers.SerializerMethodField()
     guest_customer = GuestCustomerSerializer(write_only=True, required=False)
+    # Distinguishes a guest order (no authenticated user) from a registered
+    # customer order. The admin orders page uses this to render different
+    # rows: WhatsApp / guest orders are leads (no payment captured, partial
+    # contact info), system orders are full checkout flows.
+    is_guest_order = serializers.SerializerMethodField()
+    # Channel the order came in through:
+    #   WEBSITE  — standard cart + checkout flow
+    #   WHATSAPP — quick "order on WhatsApp" button (track-whatsapp endpoint)
+    #   MANUAL   — admin-created order
+    # Surfaced read-only so the admin UI can group / filter by source.
+    order_source = serializers.CharField(read_only=True)
 
     class Meta:
         model = Order
@@ -159,12 +170,26 @@ class OrderSerializer(serializers.ModelSerializer):
             'payment_method', 'payment_method_display', 'payment_status',
             'payment_status_display', 'payment_phone', 'payment_reference',
             'created_at', 'updated_at', 'items',
-            'items_write', 'guest_customer'
+            'items_write', 'guest_customer',
+            # New: source + guest-flag for the admin UI
+            'order_source', 'is_guest_order',
+            'guest_name', 'guest_email', 'guest_phone',
         ]
         read_only_fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
-            'total_amount', 'created_at', 'updated_at', 'items'
+            'total_amount', 'created_at', 'updated_at', 'items',
+            'order_source', 'is_guest_order',
+            'guest_name', 'guest_email', 'guest_phone',
         ]
+
+    def get_is_guest_order(self, obj):
+        """True when the order has no authenticated customer FK.
+        WhatsApp orders are always guest orders; website orders may be
+        either authenticated (customer != null) or guest checkouts."""
+        try:
+            return bool(obj and getattr(obj, 'customer_id', None) is None)
+        except Exception:
+            return False
 
     def get_payment_method_display(self, obj):
         """Get human-readable payment method"""
