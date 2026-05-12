@@ -66,6 +66,8 @@ class Migration(migrations.Migration):
        `manage.py makemigrations` stays clean and the ORM knows about it.
     """
 
+    atomic = False
+
     dependencies = [
         ('users', '0038_merge_0037_migrations'),
     ]
