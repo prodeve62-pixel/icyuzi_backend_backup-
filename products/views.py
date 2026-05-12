@@ -411,11 +411,17 @@ class ShopViewSet(viewsets.ModelViewSet):
           active_vendors   — VendorProfile where vendor_tier=PREMIUM AND active subscription
           coming_soon_brands — TargetedPremiumBrand where is_active=True
 
-        Cached for 5 minutes to avoid hammering MySQL on every homepage load.
-        Shuffled in Python — ORDER BY RAND() was causing full-table-scan timeouts.
+        Cached for 60 s so newly-tracked brand visits surface on the
+        carousel pill within ~1 minute. Shuffled in Python — ORDER BY RAND()
+        was causing full-table-scan timeouts.
         """
         _CACHE_KEY = 'premium_brands_v1'
-        _CACHE_TTL = 300  # 5 minutes
+        # 60s window — short enough that a freshly-tracked brand visit
+        # shows up on the homepage carousel within ~1 minute, but long
+        # enough to absorb the typical 100–500 homepage requests per
+        # minute without hammering the aggregation queries in
+        # `VendorProfileSerializer._compute_visit_breakdown`.
+        _CACHE_TTL = 60
 
         cached = cache.get(_CACHE_KEY)
         if cached is not None:

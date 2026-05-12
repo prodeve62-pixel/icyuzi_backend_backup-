@@ -245,6 +245,22 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     completed_orders = serializers.SerializerMethodField()
     vendor_rating = serializers.SerializerMethodField()
     vendor_review_count = serializers.SerializerMethodField()
+    # ── Aggregate visit counter (premium-brand pill) ──────────────────────
+    # We OVERRIDE the model's `total_visits` column in the read serializer
+    # so the homepage carousel surfaces every kind of brand interaction —
+    # not just the events bumped by /track-brand-visit/ (which only counts
+    # from-now-forward and is why brand cards were showing "0").
+    #
+    # The returned number is the sum of:
+    #   - total_visits        (new direct events: CTAs, social, website, booking)
+    #   - shop view_count     (visits to the shop's storefront page)
+    #   - sum of products' view_count   (every product/service detail-page open)
+    #   - whatsapp_clicks + whatsapp_order_count (legacy WhatsApp engagement)
+    #
+    # `visit_breakdown` gives admins / future analytics access to the
+    # individual components for debugging or per-source charts.
+    total_visits     = serializers.SerializerMethodField()
+    visit_breakdown  = serializers.SerializerMethodField()
     # Multiple social-media presences. Read side is a nested list; write side
     # accepts a JSON-encoded string in `social_links_data` so the same payload
     # works for both multipart/form-data (vendor profile editor) and JSON
@@ -263,7 +279,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
             'is_approved', 'is_verified', 'subscription_expiry', 'vendor_tier',
-            'handle', 'view_count', 'product_count', 'total_views', 'total_visits',
+            'handle', 'view_count', 'product_count', 'total_views',
+            'total_visits', 'visit_breakdown',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
             'vendor_tier', 'top_products',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
@@ -285,7 +302,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
-            'subscription_expiry', 'view_count', 'total_visits',
+            'subscription_expiry', 'view_count', 'total_visits', 'visit_breakdown',
             'created_at', 'trial_expiry',
         ]
 
@@ -564,6 +581,95 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return Review.objects.filter(product__vendor_id=obj.user_id).count()
         except Exception:
             return 0
+
+    # ── Visit-counter aggregation ────────────────────────────────────────
+    def _compute_visit_breakdown(self, obj):
+        """Return a dict of every signal that feeds the brand visit total.
+
+        Every component falls back to 0 if the underlying column / model is
+        missing — so this is safe to call even before all migrations have
+        been applied (e.g. against a stale staging DB).
+
+        The breakdown is what the brand-card pill aggregates and what
+        `visit_breakdown` exposes for analytics / admin debugging.
+        """
+        if obj is None:
+            return {
+                'direct': 0, 'shop_views': 0, 'product_views': 0,
+                'whatsapp': 0, 'total': 0,
+            }
+
+        # 1. Direct events from track-brand-visit/ (CTAs, social, website,
+        #    booking) — the actual stored counter on the row.
+        direct = 0
+        try:
+            direct = int(getattr(obj, 'total_visits', 0) or 0)
+        except Exception:
+            direct = 0
+
+        # 2. Shop storefront page views — incremented when /shops/<pk>/ is
+        #    fetched. Counts as a "Visit Shop" interaction.
+        shop_views = 0
+        try:
+            shop_views = int(getattr(obj, 'view_count', 0) or 0)
+        except Exception:
+            shop_views = 0
+
+        # 3. Product + service detail-page views. We sum the per-product
+        #    `view_count` so every product OR service open registered against
+        #    the vendor's catalogue counts as a visit to the brand.
+        product_views = 0
+        try:
+            from django.db.models import Sum
+            from django.db.models.functions import Coalesce
+            from products.models import Product
+            product_views = int(
+                Product.objects
+                .filter(vendor_id=obj.user_id)
+                .aggregate(s=Coalesce(Sum('view_count'), 0))['s']
+                or 0
+            )
+        except Exception:
+            product_views = 0
+
+        # 4. WhatsApp tap counters — these existed long before the new
+        #    track-brand-visit endpoint. Roll them in so brands with strong
+        #    WhatsApp engagement aren't shown a misleading "0".
+        whatsapp = 0
+        try:
+            whatsapp = (
+                int(getattr(obj, 'whatsapp_clicks', 0) or 0)
+                + int(getattr(obj, 'whatsapp_order_count', 0) or 0)
+            )
+        except Exception:
+            whatsapp = 0
+
+        total = direct + shop_views + product_views + whatsapp
+        return {
+            'direct': direct,
+            'shop_views': shop_views,
+            'product_views': product_views,
+            'whatsapp': whatsapp,
+            'total': total,
+        }
+
+    def get_total_visits(self, obj):
+        """Aggregated brand visit count — the number shown on the premium
+        carousel pill. Defaults to 0 on any error so the pill never breaks
+        the carousel render."""
+        try:
+            return self._compute_visit_breakdown(obj)['total']
+        except Exception:
+            return 0
+
+    def get_visit_breakdown(self, obj):
+        """Per-source decomposition of `total_visits` for admin / debugging.
+        Frontend doesn't render this today, but the field is exposed so we
+        can graph the channel mix later without changing the API surface."""
+        try:
+            return self._compute_visit_breakdown(obj)
+        except Exception:
+            return {'direct': 0, 'shop_views': 0, 'product_views': 0, 'whatsapp': 0, 'total': 0}
 
     def validate_handle(self, value):
         import re
