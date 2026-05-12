@@ -442,6 +442,12 @@ class VendorSocialLink(models.Model):
         help_text='Drives the icon rendered on the public-facing card.',
     )
     url = models.URLField(max_length=500)
+    # social_url is a legacy alias for `url` that was present in an earlier
+    # version of this table. It is kept here as a nullable no-op field so
+    # MySQL does not raise "Field 'social_url' doesn't have a default value"
+    # (error 1364) when Django inserts new rows into a database that still
+    # carries the old NOT NULL column from a replaced migration.
+    social_url = models.CharField(max_length=500, null=True, blank=True)
     label = models.CharField(
         max_length=80, blank=True, default='',
         help_text='Optional display label (defaults to the platform name).',
