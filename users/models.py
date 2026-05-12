@@ -98,6 +98,14 @@ class VendorProfile(models.Model):
     whatsapp_number = models.CharField(max_length=15, blank=True, null=True)  # WhatsApp number for chat
     whatsapp_clicks = models.IntegerField(default=0)  # Total WhatsApp lead taps from product/order pages
     whatsapp_order_count = models.IntegerField(default=0)  # WhatsApp taps tracked at vendor-profile level
+    # ── Premium-brand visit counter ─────────────────────────────────────
+    # Atomic sum of every visitor interaction tied to this brand: clicks
+    # on the brand's product / service cards, the website button, the
+    # booking button, and the social-media icons. Surfaced on the homepage
+    # "Trusted Brands" carousel as a "👁 1,234 visits" pill so premium
+    # vendors can demonstrate engagement at a glance. Bumped via
+    # POST /api/vendors/<user_id>/track-brand-visit/  (body: {source: 'PRODUCT'|'SERVICE'|'WEBSITE'|'BOOKING'|'SOCIAL'})
+    total_visits = models.PositiveIntegerField(default=0)
     address = models.TextField()
     tin_number = models.CharField(max_length=20, blank=True, null=True)
     tin_file = models.FileField(upload_to='vendors/tin/', blank=True, null=True)
