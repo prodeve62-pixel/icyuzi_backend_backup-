@@ -13,6 +13,7 @@ from .serializers import (
     NearbyDriversSerializer, UpdateDriverLocationSerializer,
     UpdateDeliveryStatusSerializer, DeliveryRatingSerializer,
     DriverProfileSerializer, DriverOrderSerializer, AdminDriverSerializer,
+    AdminDriverCreateSerializer,
 )
 from .permissions import (
     IsVendor, IsVIPStandardOrHigher, IsVIPPremium, IsDeliveryDriver,
@@ -92,8 +93,15 @@ class ToggleStatusView(views.APIView):
 
 class AdminDriverListView(views.APIView):
     """
-    GET /api/admin/drivers/
-    Returns all DeliveryDriver profiles with user details and completed-order counts.
+    GET  /api/admin/drivers/   — list every DeliveryDriver profile + user
+                                  details + completed-order counts.
+    POST /api/admin/drivers/   — onboard a new driver in one step. Creates
+                                  a User with role=DRIVER and a linked
+                                  DeliveryDriver profile. If `password` is
+                                  omitted the response includes a generated
+                                  one so the admin can share it.
+
+    Both methods are admin-only.
     """
     permission_classes = [IsAuthenticated, IsAdminRole]
 
@@ -105,20 +113,66 @@ class AdminDriverListView(views.APIView):
         )
         return Response(AdminDriverSerializer(drivers, many=True).data)
 
+    def post(self, request):
+        serializer = AdminDriverCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        driver = serializer.save()
+        out = AdminDriverSerializer(driver).data
+        # If the password was generated server-side, surface it ONCE so the
+        # admin can hand it to the new driver. Subsequent retrievals never
+        # echo it back.
+        if getattr(driver, '_generated_password', None):
+            out['generated_password'] = driver._generated_password
+        return Response(out, status=status.HTTP_201_CREATED)
+
+
+class VendorDriverRosterView(views.APIView):
+    """
+    GET /api/delivery/vendor-roster/
+    Permissive list of every ACTIVE delivery driver visible to any logged-in
+    vendor. Unlike `available-drivers/` (online + available only) and
+    `find_nearby_drivers/` (radius + lat/lng required + Standard+ subscription),
+    this endpoint shows the full active-driver roster regardless of online
+    state or whether the driver has set their location.
+
+    Rationale: vendors on the BASIC tier could not see ANY drivers because
+    `find_nearby_drivers` is gated by both subscription AND coordinates. The
+    roster view lets every vendor see who's available so they can decide
+    whether the delivery system is useful before upgrading.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        drivers = (
+            DeliveryDriver.objects
+            .filter(is_active=True)
+            .select_related('user')
+            .order_by('-is_online', '-is_available', 'user__first_name')
+        )
+        return Response({
+            'count': drivers.count(),
+            'drivers': DriverProfileSerializer(drivers, many=True).data,
+        })
+
 
 class AdminDriverStatusView(views.APIView):
     """
-    PATCH /api/admin/drivers/<id>/status/
-    Allows an admin to manually suspend or reinstate a driver by toggling
-    is_available (and optionally is_active to fully deactivate them).
+    POST /api/admin/drivers/<id>/status/   ← admin frontend uses POST + {}
+    PATCH /api/admin/drivers/<id>/status/  ← machine-friendly form
 
-    Accepted fields:
-        is_available  (bool) — remove/restore from dispatch pool
-        is_active     (bool) — fully deactivate/reactivate the profile
+    Lets an admin suspend or reinstate a driver. When called with an empty
+    body, flips `is_active` to its opposite — matches the existing admin UI
+    where the "Suspend / Activate" button passes no payload. When `is_active`
+    or `is_available` are explicitly set in the body, those values win.
+
+    The response includes:
+        is_active       — new active flag
+        current_status  — derived OFFLINE/AVAILABLE for UI sync
+        message         — human-readable summary the toast can show
     """
     permission_classes = [IsAuthenticated, IsAdminRole]
 
-    def patch(self, request, pk):
+    def _apply(self, request, pk):
         driver = get_object_or_404(DeliveryDriver, pk=pk)
         update_fields = []
 
@@ -130,15 +184,41 @@ class AdminDriverStatusView(views.APIView):
             driver.is_active = bool(request.data['is_active'])
             update_fields.append('is_active')
 
+        # If neither flag was supplied, default to toggling is_active. This
+        # keeps the existing admin UI's "Suspend / Activate" button working
+        # without changes — it posts {} and expects the active flag to flip.
         if not update_fields:
-            return Response(
-                {'error': 'Provide is_available or is_active.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            driver.is_active = not driver.is_active
+            update_fields.append('is_active')
+
+        # Suspending a driver should also drop them out of the dispatch pool
+        # so they stop receiving assignments.
+        if not driver.is_active:
+            if driver.is_available:
+                driver.is_available = False
+                update_fields.append('is_available')
+            if driver.is_online:
+                driver.is_online = False
+                update_fields.append('is_online')
+            if driver.current_status != 'OFFLINE':
+                driver.current_status = 'OFFLINE'
+                update_fields.append('current_status')
 
         update_fields.append('updated_at')
         driver.save(update_fields=update_fields)
-        return Response(AdminDriverSerializer(driver).data)
+
+        return Response({
+            **AdminDriverSerializer(driver).data,
+            'message': (
+                'Driver reactivated.' if driver.is_active else 'Driver suspended.'
+            ),
+        })
+
+    def patch(self, request, pk):
+        return self._apply(request, pk)
+
+    def post(self, request, pk):
+        return self._apply(request, pk)
 
 
 class DeliveryDriverViewSet(viewsets.ModelViewSet):
