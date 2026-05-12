@@ -34,6 +34,42 @@ class CustomUserAdmin(UserAdmin):
         ('Important dates', {'fields': ('last_login', 'date_joined')}),
     )
 
+    # ── Add-user form (Add User → /admin/users/user/add/) ───────────────
+    # The default UserAdmin.add_fieldsets only collects username + password1
+    # + password2 — staff had to create an empty user then re-open it to set
+    # role / email / phone, which both wasted time AND triggered the
+    # IntegrityError that surfaced as "500 when adding a new user" (see
+    # `get_inline_instances` below). Adding the personal-info fields here
+    # means the add form is now self-sufficient.
+    add_fieldsets = (
+        (None, {
+            'classes': ('wide',),
+            'fields': ('username', 'password1', 'password2'),
+        }),
+        ('Personal info', {
+            'classes': ('wide',),
+            'fields': ('first_name', 'last_name', 'email', 'role', 'phone_number'),
+        }),
+    )
+
+    # ── Suppress the VendorProfile inline on the add-user form ──────────
+    # VendorProfile has NOT NULL columns (shop_name, payment_phone, address)
+    # with no defaults. When an admin clicked "Add User" the inline rendered
+    # with `extra=1`, and Django's formset validation tried to save the
+    # empty inline row → IntegrityError → 500. The canonical Django pattern
+    # is to hide the inline until the parent object actually exists; we
+    # also only show it for vendor-role users so the change page for
+    # admins / customers stays clean.
+    def get_inline_instances(self, request, obj=None):
+        if obj is None:
+            return []  # add form — no inline yet
+        # Only surface the VendorProfile inline on the change form for
+        # users who are (or could be) vendors. Customers / admins shouldn't
+        # see an empty vendor inline.
+        if getattr(obj, 'role', None) not in {'VENDOR', 'ADMIN'}:
+            return []
+        return super().get_inline_instances(request, obj)
+
 
 @admin.register(VendorSubscription)
 class VendorSubscriptionAdmin(admin.ModelAdmin):
