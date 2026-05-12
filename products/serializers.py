@@ -91,10 +91,15 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
             first = obj.images.first()
             if not first or not first.image:
                 return None
-            # See ProductImageSerializer.get_image: prefer the image's own
-            # upload timestamp so a freshly re-uploaded thumbnail on a
-            # legacy product resolves to R2 rather than Cloudinary.
-            created_at = getattr(first, 'created_at', None) or obj.created_at
+            # Prefer the image's own upload timestamp so a freshly re-uploaded
+            # thumbnail on a legacy product resolves to R2 rather than
+            # Cloudinary. The created_at column on ProductImage was added in
+            # migration 0013 — guard against schema mismatch (column missing
+            # in DB) by treating ANY exception as "no per-image timestamp".
+            try:
+                created_at = getattr(first, 'created_at', None) or obj.created_at
+            except Exception:
+                created_at = obj.created_at
             return safe_image_url(first.image, self.context.get('request'), created_at=created_at)
         except Exception as e:
             print(f"[ProductPreviewSerializer.get_thumbnail] {e}")
@@ -119,26 +124,41 @@ class CategorySerializer(serializers.ModelSerializer):
         return obj.name_en
 
     def get_homepage_products(self, obj):
-        today = tz.now().date()
-        grace_cutoff = tz.now() - timedelta(hours=24)
-        visible_q = (
-            Q(vendor__vendor_profile__is_approved=True,
-              vendor__vendor_profile__subscription_expiry__isnull=False,
-              vendor__vendor_profile__subscription_expiry__gte=today)
-            | Q(vendor__vendor_profile__is_approved=False,
-                vendor__vendor_profile__created_at__gte=grace_cutoff)
-        )
-        products = (
-            obj.products
-            .filter(is_active=True)
-            .filter(visible_q)
-            .select_related('vendor__vendor_profile', 'category')
-            .prefetch_related('images')
-            .order_by('?')[:6]
-        )
-        return ProductPreviewSerializer(
-            products, many=True, context=self.context
-        ).data
+        # Schema-mismatch guard: prefetch_related('images') hydrates the
+        # ProductImage rows, including any new columns added by recent
+        # migrations. If migration 0013_productimage_created_at hasn't been
+        # applied to the live DB the SELECT raises OperationalError and the
+        # whole categories endpoint 500s. Catch that here and return an
+        # empty list so the rest of the category payload (name, slug,
+        # product_count) still renders.
+        try:
+            today = tz.now().date()
+            grace_cutoff = tz.now() - timedelta(hours=24)
+            visible_q = (
+                Q(vendor__vendor_profile__is_approved=True,
+                  vendor__vendor_profile__subscription_expiry__isnull=False,
+                  vendor__vendor_profile__subscription_expiry__gte=today)
+                | Q(vendor__vendor_profile__is_approved=False,
+                    vendor__vendor_profile__created_at__gte=grace_cutoff)
+            )
+            products = (
+                obj.products
+                .filter(is_active=True)
+                .filter(visible_q)
+                .select_related('vendor__vendor_profile', 'category')
+                .prefetch_related('images')
+                .order_by('?')[:6]
+            )
+            return ProductPreviewSerializer(
+                products, many=True, context=self.context
+            ).data
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(
+                'CategorySerializer.get_homepage_products failed for category=%s: %s',
+                getattr(obj, 'id', '?'), e,
+            )
+            return []
 
 class ProductImageSerializer(serializers.ModelSerializer):
     image = serializers.SerializerMethodField()
@@ -155,8 +175,13 @@ class ProductImageSerializer(serializers.ModelSerializer):
             # legacy products resolve to R2 instead of being treated as
             # Cloudinary-era based on the parent product's age. Fall back
             # to the product's created_at for rows that predate the
-            # ProductImage.created_at column (NULL on legacy rows).
-            created_at = getattr(obj, 'created_at', None)
+            # ProductImage.created_at column (NULL on legacy rows). Wrap
+            # access in try/except so a missing DB column doesn't 500 the
+            # request — degrades to product-level created_at gracefully.
+            try:
+                created_at = getattr(obj, 'created_at', None)
+            except Exception:
+                created_at = None
             if created_at is None and obj.product_id:
                 created_at = getattr(obj.product, 'created_at', None)
             return safe_image_url(obj.image, self.context.get('request'), created_at=created_at)
