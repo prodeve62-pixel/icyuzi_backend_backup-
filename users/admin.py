@@ -5,7 +5,7 @@ from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBran
 
 class VendorSocialLinkInline(admin.TabularInline):
     model = VendorSocialLink
-    extra = 1
+    extra = 0
     fields = ('platform', 'url', 'label', 'order')
 
 class VendorProfileInline(admin.StackedInline):
@@ -13,6 +13,13 @@ class VendorProfileInline(admin.StackedInline):
     fk_name = 'user'   # VendorProfile now has two FKs to User (user + onboarded_by); be explicit
     can_delete = False
     verbose_name_plural = 'Vendor Profile'
+    extra = 1
+    show_change_link = True
+    fields = (
+        'shop_name', 'payment_phone', 'payment_name', 'address',
+        'category', 'province', 'district', 'sector',
+        'whatsapp_number', 'description_en', 'is_approved',
+    )
 
 class CustomUserAdmin(UserAdmin):
     inlines = (VendorProfileInline,)
