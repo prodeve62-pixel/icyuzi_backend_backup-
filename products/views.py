@@ -857,32 +857,56 @@ class ProductViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
             authentication_classes=[], url_path='popular')
     def popular(self, request):
-        """GET /api/products/popular/ — top 10 most-viewed active products."""
-        today = dj_timezone.now().date()
-        grace_cutoff = dj_timezone.now() - timedelta(hours=24)
-        visible_q = (
-            Q(vendor__vendor_profile__is_approved=True,
-              vendor__vendor_profile__subscription_expiry__isnull=False,
-              vendor__vendor_profile__subscription_expiry__gte=today)
-            | Q(vendor__vendor_profile__is_approved=False,
-                vendor__vendor_profile__created_at__gte=grace_cutoff)
-        )
-        top_ids = list(
-            Product.objects
-            .filter(is_active=True)
-            .filter(visible_q)
-            .order_by('-view_count')
-            .values_list('id', flat=True)[:50]
-        )
-        products = (
-            Product.objects
-            .filter(id__in=top_ids)
-            .select_related('vendor', 'vendor__vendor_profile', 'category')
-            .prefetch_related('images')
-            .order_by('?')[:10]
-        )
-        serializer = self.get_serializer(products, many=True)
-        return Response(serializer.data)
+        """GET /api/products/popular/ — top 10 most-viewed active products.
+
+        Same lesson as CategoryViewSet: joining Product → User →
+        VendorProfile with a duplicated visibility Q produced a 30 s+
+        query that gunicorn killed, surfacing as a 500. Switch to a
+        VendorProfile subquery so the SQL touches Product alone, cache
+        the result for 5 minutes, and fall back to an empty list on
+        any unexpected exception so the homepage never breaks.
+        """
+        _CACHE_KEY = 'products_popular_v1'
+        _CACHE_TTL = 300  # 5 minutes
+
+        cached = cache.get(_CACHE_KEY)
+        if cached is not None:
+            return Response(cached)
+
+        try:
+            visible_vendor_ids = VendorProfile.objects.filter(
+                _public_shop_q()
+            ).values('user_id')
+            top_ids = list(
+                Product.objects
+                .filter(is_active=True, vendor_id__in=visible_vendor_ids)
+                .order_by('-view_count')
+                .values_list('id', flat=True)[:50]
+            )
+            products = (
+                Product.objects
+                .filter(id__in=top_ids)
+                .select_related('vendor', 'vendor__vendor_profile', 'category')
+                .prefetch_related('images')
+            )
+            # Sort the 50 candidates in Python — no ORDER BY RAND() filesort.
+            products = list(products)
+            random.shuffle(products)
+            products = products[:10]
+            serializer = self.get_serializer(products, many=True)
+            payload = serializer.data
+            try:
+                cache.set(_CACHE_KEY, payload, _CACHE_TTL)
+            except Exception:
+                pass
+            return Response(payload)
+        except Exception:
+            import traceback
+            _counter_logger.warning(
+                'ProductViewSet.popular failed; returning empty list: %s',
+                traceback.format_exc(),
+            )
+            return Response([])
 
     @action(
         detail=False,
