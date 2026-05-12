@@ -84,6 +84,119 @@ class AdminDriverSerializer(serializers.ModelSerializer):
         return Order.objects.filter(driver=obj, status='DELIVERED').count()
 
 
+class AdminDriverCreateSerializer(serializers.Serializer):
+    """
+    Admin "Add Driver" form payload.
+
+    Creates a User with role=DRIVER and a linked DeliveryDriver profile in
+    a single atomic step. Designed for the admin dashboard's add-driver
+    modal, NOT for self-signup — drivers are onboarded manually by admins.
+
+    Required: name (or first/last), phone_number, vehicle_type
+    Optional: email, password (generated if missing), vehicle_plate / license_plate
+    """
+    first_name    = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    last_name     = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    name          = serializers.CharField(required=False, allow_blank=True, max_length=255,
+                                          help_text='Full name — split into first/last server-side.')
+    email         = serializers.EmailField(required=False, allow_blank=True)
+    phone_number  = serializers.CharField(required=True, max_length=20)
+    password      = serializers.CharField(required=False, allow_blank=True, max_length=128,
+                                          write_only=True)
+    vehicle_type  = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    vehicle_plate = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    # Frontend uses either `license_plate` or `vehicle_plate` — accept both.
+    license_plate = serializers.CharField(required=False, allow_blank=True, max_length=20)
+
+    def validate(self, attrs):
+        # Resolve a usable name from whichever fields the admin filled in.
+        first = (attrs.get('first_name') or '').strip()
+        last  = (attrs.get('last_name')  or '').strip()
+        full  = (attrs.get('name')       or '').strip()
+        if not first and not last and not full:
+            raise serializers.ValidationError(
+                {'name': 'Provide either name or first_name/last_name.'}
+            )
+        if full and not first and not last:
+            parts = full.split(None, 1)
+            attrs['first_name'] = parts[0]
+            attrs['last_name'] = parts[1] if len(parts) > 1 else ''
+        else:
+            attrs['first_name'] = first
+            attrs['last_name']  = last
+
+        if not (attrs.get('phone_number') or '').strip():
+            raise serializers.ValidationError({'phone_number': 'Phone number is required.'})
+
+        # Either vehicle_plate or license_plate is fine — collapse to vehicle_plate.
+        plate = (attrs.pop('vehicle_plate', '') or attrs.pop('license_plate', '') or '').strip()
+        attrs['vehicle_plate'] = plate
+
+        if not (attrs.get('vehicle_type') or '').strip():
+            attrs['vehicle_type'] = 'Motorcycle'
+        return attrs
+
+    def create(self, validated_data):
+        from django.contrib.auth import get_user_model
+        from django.db import transaction
+        from django.utils.text import slugify
+        import secrets
+
+        User = get_user_model()
+
+        first_name = validated_data['first_name']
+        last_name  = validated_data['last_name']
+        email      = (validated_data.get('email') or '').strip().lower()
+        phone      = validated_data['phone_number'].strip()
+        password   = (validated_data.get('password') or '').strip() or secrets.token_urlsafe(10)
+
+        # Slugified URL-safe username, with a numeric suffix when needed.
+        full_name = f'{first_name} {last_name}'.strip()
+        base_slug = slugify(full_name) or f'driver-{phone[-4:] or "x"}'
+        username  = base_slug
+        while User.objects.filter(username=username).exists():
+            username = f'{base_slug}-{secrets.token_hex(2)}'
+
+        if email and User.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError(
+                {'email': 'A user with this email already exists.'}
+            )
+
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=username,
+                email=email or '',
+                password=password,
+                first_name=first_name,
+                last_name=last_name,
+                phone_number=phone,
+                role='DRIVER',
+            )
+            # Email is admin-set; treat it as already verified so the new
+            # driver can log into the driver app without the verification dance.
+            try:
+                user.email_verified = True
+                user.is_verified = True
+                user.save(update_fields=['email_verified', 'is_verified'])
+            except Exception:
+                pass
+
+            driver = DeliveryDriver.objects.create(
+                user=user,
+                phone_number=phone,
+                vehicle_type=validated_data['vehicle_type'],
+                vehicle_plate=validated_data.get('vehicle_plate', ''),
+                current_status='OFFLINE',
+                is_online=False,
+                is_available=False,
+                is_active=True,
+            )
+        # Expose the auto-generated password back to the admin so they can
+        # share it with the new driver out-of-band.
+        driver._generated_password = password if not (validated_data.get('password') or '').strip() else None
+        return driver
+
+
 class DriverLocationSerializer(serializers.ModelSerializer):
     class Meta:
         model = DriverLocation
