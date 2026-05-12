@@ -73,20 +73,39 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        # Step 1: fix the live database column (handles all three states).
+        # Step 1: fix the live database column (handles all three states:
+        # column missing → ADD; column NOT NULL → MODIFY to NULL; already
+        # nullable → no-op).
         migrations.RunPython(
             make_social_url_nullable,
             reverse_code=reverse_social_url_nullable,
         ),
-        # Step 2: register the field in Django's migration state.
-        migrations.AddField(
-            model_name='vendorsociallink',
-            name='social_url',
-            field=models.CharField(
-                blank=True,
-                null=True,
-                max_length=500,
-            ),
-            preserve_default=True,
+        # Step 2: register the field in Django's migration state ONLY.
+        #
+        # Why SeparateDatabaseAndState with empty database_operations:
+        # RunPython above has already ensured the column exists on the live
+        # DB. A plain `migrations.AddField` would *also* emit an
+        # `ALTER TABLE ... ADD COLUMN social_url` SQL statement — which
+        # blows up with "(1060, Duplicate column name 'social_url')" on
+        # databases where Step 1 just created it (the brand-new staging
+        # MySQL volume hit exactly this).
+        #
+        # SeparateDatabaseAndState lets us update Django's migration state
+        # graph (so the ORM knows about the field) without re-issuing the
+        # DDL that already ran.
+        migrations.SeparateDatabaseAndState(
+            database_operations=[],
+            state_operations=[
+                migrations.AddField(
+                    model_name='vendorsociallink',
+                    name='social_url',
+                    field=models.CharField(
+                        blank=True,
+                        null=True,
+                        max_length=500,
+                    ),
+                    preserve_default=True,
+                ),
+            ],
         ),
     ]
