@@ -28,7 +28,6 @@ import logging
 import os
 import re
 
-import google.generativeai as genai
 from rest_framework import status as http_status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -64,6 +63,7 @@ _DEFAULT_INTENT = {
 
 def _configured_model():
     """Return a configured GenerativeModel, or None if no API key is set."""
+    import google.generativeai as genai
     api_key = os.environ.get('GEMINI_API_KEY')
     if not api_key:
         logger.warning(
