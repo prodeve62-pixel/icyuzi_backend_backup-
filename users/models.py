@@ -69,6 +69,25 @@ class VendorProfile(models.Model):
         ('PREMIUM', 'Business Premium'),
     )
 
+    # ── Business type ────────────────────────────────────────────────────
+    # Drives the action buttons rendered on the homepage's "Trusted Brands"
+    # showcase. HOTEL gets two CTAs (Website + Catalogue); RESTAURANT gets a
+    # Reserve flow; everyone else gets a single Visit-Shop / Catalogue CTA.
+    BUSINESS_TYPE_HOTEL       = 'HOTEL'
+    BUSINESS_TYPE_RESTAURANT  = 'RESTAURANT'
+    BUSINESS_TYPE_SUPERMARKET = 'SUPERMARKET'
+    BUSINESS_TYPE_RETAIL      = 'RETAIL'
+    BUSINESS_TYPE_SERVICE     = 'SERVICE'
+    BUSINESS_TYPE_OTHER       = 'OTHER'
+    BUSINESS_TYPE_CHOICES = (
+        (BUSINESS_TYPE_HOTEL,       'Hotel / Hospitality'),
+        (BUSINESS_TYPE_RESTAURANT,  'Restaurant / Café'),
+        (BUSINESS_TYPE_SUPERMARKET, 'Supermarket / Grocery'),
+        (BUSINESS_TYPE_RETAIL,      'Retail Shop'),
+        (BUSINESS_TYPE_SERVICE,     'Service Provider'),
+        (BUSINESS_TYPE_OTHER,       'Other'),
+    )
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='vendor_profile')
     shop_name = models.CharField(max_length=100)  # English only per requirements
     profile_image = models.ImageField(upload_to='vendors/profiles/', blank=True, null=True)
@@ -103,6 +122,34 @@ class VendorProfile(models.Model):
     # frontend hides them when null/zero.
     experience_years = models.PositiveIntegerField(null=True, blank=True)
     response_time_minutes = models.PositiveIntegerField(null=True, blank=True)
+
+    # ── Business type + external links (premium-brand showcase) ─────────
+    # Drives the homepage premium-brands carousel:
+    #   HOTEL       → "Visit Website" + "View Catalogue" twin CTAs
+    #   RESTAURANT  → "Reserve" (booking_url) + "View Menu" (catalogue)
+    #   others      → single "Visit Shop" (catalogue) + optional website icon
+    business_type = models.CharField(
+        max_length=15,
+        choices=BUSINESS_TYPE_CHOICES,
+        default=BUSINESS_TYPE_OTHER,
+        help_text='Drives the action buttons on the premium-brands showcase.',
+    )
+    # Three external URLs, all optional. Frontend reads them based on
+    # business_type — booking_url is hotel/restaurant-specific, social_url
+    # is for the vendor's Instagram/Facebook page when set.
+    website_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text='Official website. Shown as "Visit Website" on premium-brand cards.',
+    )
+    booking_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text='Direct booking / reservation URL. Used for hotels and restaurants.',
+    )
+    social_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text='Instagram / Facebook / LinkedIn page URL.',
+    )
+
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 

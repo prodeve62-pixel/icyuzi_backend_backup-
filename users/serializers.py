@@ -258,6 +258,10 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'top_products', 'has_full_access', 'billing_status',
             'experience_years', 'response_time_minutes',
             'completed_orders', 'vendor_rating', 'vendor_review_count',
+            # Business type + external links — drive the homepage's
+            # premium-brands showcase CTAs (Hotel → Website + Catalogue,
+            # Restaurant → Reserve + Catalogue, others → Visit Shop).
+            'business_type', 'website_url', 'booking_url', 'social_url',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',

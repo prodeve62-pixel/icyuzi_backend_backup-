@@ -69,11 +69,41 @@ class VendorSubscriptionAdmin(admin.ModelAdmin):
 
 @admin.register(VendorProfile)
 class VendorProfileAdmin(admin.ModelAdmin):
-    list_display = ('shop_name', 'user', 'is_approved', 'phone_number', 'address')
-    list_filter = ('is_approved',)
+    list_display = ('shop_name', 'user', 'business_type', 'vendor_tier', 'is_approved', 'phone_number')
+    list_filter = ('is_approved', 'vendor_tier', 'business_type')
     list_editable = ('is_approved',)
-    search_fields = ('shop_name', 'user__username', 'user__email')
+    search_fields = ('shop_name', 'user__username', 'user__email', 'website_url')
     actions = ['approve_shops', 'unapprove_shops']
+    fieldsets = (
+        ('Shop identity', {
+            'fields': ('user', 'shop_name', 'handle', 'profile_image', 'cover_image',
+                       'description_en', 'description_rw'),
+        }),
+        ('Contact & payment', {
+            'fields': ('phone_number', 'whatsapp_number', 'payment_phone', 'payment_name',
+                       'address', 'tin_number', 'tin_file'),
+        }),
+        ('Category & location', {
+            'fields': ('category', 'province', 'district', 'sector'),
+        }),
+        ('Subscription & approval', {
+            'fields': ('is_approved', 'vendor_tier', 'subscription_expiry'),
+        }),
+        ('Premium-brand showcase', {
+            'description': 'These fields drive the homepage Trusted Brands carousel for '
+                           'PREMIUM-tier vendors. Hotels get Visit-Website + View-Catalogue '
+                           'CTAs; restaurants get Reserve via booking_url; everyone else '
+                           'gets a single Visit-Shop button.',
+            'fields': ('business_type', 'website_url', 'booking_url', 'social_url'),
+        }),
+        ('Storefront stats', {
+            'fields': ('experience_years', 'response_time_minutes', 'view_count'),
+        }),
+        ('Internal', {
+            'classes': ('collapse',),
+            'fields': ('onboarded_by', 'has_accepted_terms', 'has_accepted_kinyarwanda_terms'),
+        }),
+    )
 
     def approve_shops(self, request, queryset):
         updated = queryset.update(is_approved=True)
