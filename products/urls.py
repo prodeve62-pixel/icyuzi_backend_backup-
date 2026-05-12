@@ -25,6 +25,11 @@ urlpatterns = [
     path('vendors/<int:pk>/track-whatsapp-click/', ShopViewSet.as_view({'post': 'track_whatsapp_click'}), name='vendor-track-whatsapp'),
     # /api/vendors/<pk>/track_whatsapp_click/ — underscore form (matches frontend call)
     path('vendors/<int:pk>/track_whatsapp_click/', ShopViewSet.as_view({'post': 'track_whatsapp_click'}), name='vendor-track-whatsapp-us'),
+    # /api/vendors/<pk>/track-brand-visit/ — premium-brand interaction counter
+    # (homepage Trusted Brands CTA / website / booking / social-icon clicks).
+    path('vendors/<int:pk>/track-brand-visit/', ShopViewSet.as_view({'post': 'track_brand_visit'}), name='vendor-track-brand-visit'),
+    # Underscore alias so the frontend can use either form.
+    path('vendors/<int:pk>/track_brand_visit/', ShopViewSet.as_view({'post': 'track_brand_visit'}), name='vendor-track-brand-visit-us'),
     # /api/vendors/<username>/ — case-insensitive lookup by User.username (e.g. /@4bsolution → 4bsolution)
     path('vendors/<str:username>/', ShopViewSet.as_view({'get': 'by_username'}), name='vendor-by-username'),
     path('', include(router.urls)),

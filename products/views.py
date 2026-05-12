@@ -561,6 +561,37 @@ class ShopViewSet(viewsets.ModelViewSet):
         _safe_counter_bump(VendorProfile, 'whatsapp_order_count', user_id=pk)
         return Response({'status': 'success', 'message': '+1 WhatsApp order counted'})
 
+    @action(detail=True, methods=['post'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='track-brand-visit')
+    def track_brand_visit(self, request, pk=None):
+        """POST /api/shops/<pk>/track-brand-visit/  → +1 to VendorProfile.total_visits.
+
+        This is the single atomic counter for everything a homepage premium-brand
+        card or shop-detail external-links row can fire:
+
+          - Product / service card click   (source=PRODUCT or SERVICE)
+          - Website button click           (source=WEBSITE)
+          - Booking button click           (source=BOOKING)
+          - Social-media icon click        (source=SOCIAL)
+          - Generic "Visit Shop" CTA       (source=CATALOGUE)
+
+        `pk` is the vendor's User.id (same convention as track-whatsapp-click,
+        so the frontend can use `product.vendor_id` / `shop.user_id` directly).
+
+        Body is optional. `source` is logged for analytics but does NOT affect
+        the counter — every successful call increments by 1. We accept it so a
+        future per-source breakdown can be added without changing the API shape.
+
+        Fire-and-forget: the UPDATE runs on a daemon thread, the response is
+        immediate. Returning a 200 even when the bump silently fails matches
+        the resilience guarantee from the WhatsApp counter and means a
+        flaky DB never blocks visitor navigation.
+        """
+        source = (request.data.get('source') if hasattr(request, 'data') else None) or ''
+        source = str(source).upper().strip()[:20]
+        _safe_counter_bump(VendorProfile, 'total_visits', user_id=pk)
+        return Response({'status': 'success', 'message': '+1 brand visit counted', 'source': source})
+
 
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
