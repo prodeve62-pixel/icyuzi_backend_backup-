@@ -1164,7 +1164,11 @@ from users.permissions import IsAdminRole
 # Keep this in sync with the frontend's column-hint UI and the downloadable
 # template — both should match exactly so admins never see a column they
 # can't actually use.
-_REQUIRED_HEADERS = {'name_en', 'name_rw', 'category_id', 'price'}
+# Only `name_en` and `price` are strictly required to import a row. The
+# other "required-looking" columns (`name_rw`, `category_id`) are accepted
+# in either of their canonical or convenience forms — see the per-row
+# validation below for the actual policy.
+_REQUIRED_HEADERS = {'name_en', 'price'}
 
 _SCALAR_TEXT_FIELDS = (
     'name_en', 'name_rw',
@@ -1193,24 +1197,58 @@ def _parse_bool(val, default=True):
     return default
 
 
-def _parse_int_or_none(val):
-    """Return int(val) if it parses to a non-negative int, else None."""
+def _clean_numeric_str(val):
+    """Normalise a CSV numeric cell so Excel exports don't break parsing.
+
+    Strips thousands separators (`,` or non-breaking space), currency
+    markers (`RWF`, `RWF.`, leading/trailing spaces), and the BOM-y
+    quoted-string artefacts you get from copy-paste. Returns the cleaned
+    string for the caller's normal int/float parse. Empty / None → ''.
+    """
     if val is None:
-        return None
-    s = str(val).strip()
+        return ''
+    s = str(val).strip().strip('"').strip("'")
+    if not s:
+        return ''
+    # Drop thousands separators and stray whitespace inside the number.
+    # "15,000" / "15 000" / "15 000" all collapse to "15000".
+    s = s.replace(',', '').replace(' ', '').replace(' ', '')
+    # Some sellers paste "15000 RWF" / "RWF 15000" — strip the unit
+    # so the rest of the parse succeeds. Case-insensitive.
+    for unit in ('RWF', 'rwf', 'FRW', 'frw'):
+        if s.endswith(unit):
+            s = s[: -len(unit)].strip()
+        if s.startswith(unit):
+            s = s[len(unit):].strip()
+    return s
+
+
+def _parse_int_or_none(val):
+    """Return int(val) if it parses to a non-negative int, else None.
+    Tolerates thousands-separator commas and currency-unit suffixes that
+    Excel/Google-Sheets exports commonly inject."""
+    s = _clean_numeric_str(val)
     if s == '':
         return None
     try:
-        n = int(s)
+        # int() can't parse "15000.0" — fall back through float when the
+        # value looks like a clean decimal whose fractional part is 0.
+        if '.' in s:
+            f = float(s)
+            if f != int(f):
+                return None
+            n = int(f)
+        else:
+            n = int(s)
         return n if n >= 0 else None
     except ValueError:
         return None
 
 
 def _parse_decimal_or_none(val):
-    if val is None:
-        return None
-    s = str(val).strip()
+    """Return float(val) if it parses to a non-negative number, else None.
+    Same comma/whitespace/currency-unit tolerance as the int parser."""
+    s = _clean_numeric_str(val)
     if s == '':
         return None
     try:
@@ -1437,37 +1475,98 @@ def bulk_upload_products(request):
         )
 
     created = 0
+    skipped_blank = 0
     errors = []
 
+    # Default category cache — looked up once when a row supplies a name
+    # we haven't resolved yet. Saves a round-trip per row in big CSVs.
+    _category_name_cache = {}
+
+    def _resolve_category(row):
+        """Resolve a CSV row's category from several possible columns.
+
+        Looks (in order) at: `category_id`, `category`, `category_name`,
+        `category_name_en`, `category_name_rw`. Numeric → PK lookup;
+        anything else → case-insensitive name lookup against name_en /
+        name_rw / name / slug. Returns (Category, None) on hit or
+        (None, error_message) on miss / empty.
+        """
+        raw_id = (row.get('category_id') or '').strip()
+        if raw_id:
+            try:
+                return Category.objects.get(pk=int(raw_id)), None
+            except (ValueError, Category.DoesNotExist):
+                pass  # fall through to name lookup using the same string
+
+        # Try several "name" column aliases.
+        for key in ('category', 'category_name', 'category_name_en', 'category_name_rw'):
+            raw = (row.get(key) or '').strip()
+            if not raw:
+                continue
+            cached = _category_name_cache.get(raw.lower())
+            if cached:
+                return cached, None
+            # First the explicit name fields, then the slug, all
+            # case-insensitive.  Order keeps the most-specific match first.
+            for field in ('name_en__iexact', 'name_rw__iexact', 'name__iexact', 'slug__iexact'):
+                cat = Category.objects.filter(**{field: raw}).first()
+                if cat:
+                    _category_name_cache[raw.lower()] = cat
+                    return cat, None
+
+        # If `category_id` was non-empty but didn't resolve, surface that
+        # specifically — it's the most common Excel paste mistake.
+        if raw_id:
+            return None, f"category {raw_id!r} not found (use a numeric id, name_en, name_rw, or slug)"
+        return None, "category is required (set category_id, category_name, or category)"
+
+    def _row_is_blank(row):
+        """True when every cell in the row is empty/whitespace."""
+        if not row:
+            return True
+        for v in row.values():
+            if v is not None and str(v).strip():
+                return False
+        return True
+
     for row_num, row in enumerate(reader, start=2):
+        # ── Skip fully-empty rows (trailing blank lines from Excel etc.)
+        # without counting them as errors so the admin's count matches
+        # the rows they actually intended to upload.
+        if _row_is_blank(row):
+            skipped_blank += 1
+            continue
+
         row_errors = []
 
-        # Required text fields
+        # name_en is required. name_rw falls back to name_en — most vendors
+        # type the same name twice, and forcing them to maintain a separate
+        # Kinyarwanda column was the #1 reason rows were skipped silently.
         name_en = (row.get('name_en') or '').strip()
         name_rw = (row.get('name_rw') or '').strip()
+        if not name_en and not name_rw:
+            row_errors.append('name_en (or name_rw) is required')
         if not name_en:
-            row_errors.append('name_en is required')
+            name_en = name_rw
         if not name_rw:
-            row_errors.append('name_rw is required')
+            name_rw = name_en
 
-        # Category FK
-        category_id_raw = (row.get('category_id') or '').strip()
-        category = None
-        if not category_id_raw:
-            row_errors.append('category_id is required')
-        else:
-            try:
-                category = Category.objects.get(pk=int(category_id_raw))
-            except (ValueError, Category.DoesNotExist):
-                row_errors.append(f'category_id {category_id_raw!r} does not exist')
+        # Category — accept id OR name (en/rw/slug). Tries hardest before
+        # rejecting the row.
+        category, cat_err = _resolve_category(row)
+        if cat_err and not category:
+            row_errors.append(cat_err)
 
-        # Price (required, > 0)
+        # Price — required, > 0 (parser strips commas / spaces / unit).
         price = _parse_decimal_or_none(row.get('price'))
         if price is None or price <= 0:
-            row_errors.append('price must be a positive number')
+            raw = (row.get('price') or '').strip()
+            row_errors.append(
+                f'price must be a positive number (got {raw!r})' if raw else 'price is required'
+            )
 
-        # kind discriminator
-        kind_raw = (row.get('kind') or 'PHYSICAL').strip().upper()
+        # kind discriminator — default PHYSICAL when missing.
+        kind_raw = (row.get('kind') or 'PHYSICAL').strip().upper() or 'PHYSICAL'
         if kind_raw not in (Product.KIND_PHYSICAL, Product.KIND_SERVICE):
             row_errors.append(f'kind must be PHYSICAL or SERVICE, got {kind_raw!r}')
 
@@ -1492,6 +1591,10 @@ def bulk_upload_products(request):
         # Text fields — empty string is the sane default for blank=True/default=''
         for f in _SCALAR_TEXT_FIELDS:
             product_kwargs[f] = (row.get(f) or '').strip()
+        # Override name_* with the synthesised values from the en/rw
+        # fallback dance above — important when the CSV only supplied one.
+        product_kwargs['name_en'] = name_en
+        product_kwargs['name_rw'] = name_rw
         # Service numeric fields — nullable, only populate for services
         if kind_raw == Product.KIND_SERVICE:
             product_kwargs['service_delivery_days'] = _parse_int_or_none(row.get('service_delivery_days'))
@@ -1515,6 +1618,21 @@ def bulk_upload_products(request):
 
     return Response({
         'created': created,
+        # Failed rows — each entry has {row, error} so the UI can surface
+        # exactly which spreadsheet line and why.
         'skipped': len(errors),
+        # Empty rows the parser skipped silently (trailing blank lines from
+        # Excel are normal). Reported separately so the admin can sanity-
+        # check the count without seeing 30 "(blank)" error entries.
+        'skipped_blank': skipped_blank,
+        # Total non-empty data rows seen — equals created + skipped.
+        'total_rows': created + len(errors),
         'errors': errors,
-    }, status=201 if created > 0 else 200)
+        # Hint string the frontend can echo straight into a toast. Built
+        # server-side so a single source of truth describes the outcome.
+        'summary': (
+            f'Imported {created} of {created + len(errors)} rows'
+            + (f' ({len(errors)} skipped due to errors)' if errors else '')
+            + (f' — {skipped_blank} blank rows ignored' if skipped_blank else '')
+        ),
+    }, status=201 if created > 0 else (200 if not errors else 400))
