@@ -400,7 +400,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             request = self.context.get('request')
             qs = (
                 Product.objects
-                .filter(vendor=obj.user, is_active=True)
+                .filter(vendor=obj.user, is_active=True, images__isnull=False)
+                .distinct()
                 .prefetch_related('images')
                 .order_by('-view_count')[:3]
             )
@@ -713,7 +714,12 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         try:
             from products.models import Product
             request = self.context.get('request')
-            qs = Product.objects.filter(vendor=obj.user, is_active=True).order_by('-view_count')[:3]
+            qs = (
+                Product.objects
+                .filter(vendor=obj.user, is_active=True, images__isnull=False)
+                .distinct()
+                .order_by('-view_count')[:3]
+            )
             results = []
             for p in qs:
                 image_url = None

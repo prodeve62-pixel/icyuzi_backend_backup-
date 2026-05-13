@@ -757,8 +757,8 @@ class ProductViewSet(viewsets.ModelViewSet):
                 visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
                 queryset = queryset.filter(
                     models.Q(vendor=user)
-                    | models.Q(is_active=True, vendor_id__in=visible_vendor_ids)
-                )
+                    | models.Q(is_active=True, vendor_id__in=visible_vendor_ids, images__isnull=False)
+                ).distinct()
                 return self._apply_random_ordering(queryset)
 
             # Everyone else sees only active products from vendors with visible shops
@@ -768,6 +768,15 @@ class ProductViewSet(viewsets.ModelViewSet):
             # Uses a SQL subquery (not a Python list) to avoid a second round-trip.
             visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
             queryset = queryset.filter(vendor_id__in=visible_vendor_ids)
+
+            # Hide imageless products from public listings — empty product
+            # cards look broken and erode the storefront's credibility. Only
+            # applied to the list action so direct deep links to a product
+            # still resolve (vendors might briefly have a product with no
+            # image while uploading). distinct() collapses the JOIN duplicates
+            # introduced by the images relation.
+            if self.action == 'list':
+                queryset = queryset.filter(images__isnull=False).distinct()
 
             return self._apply_random_ordering(queryset)
         except Exception:
@@ -915,7 +924,8 @@ class ProductViewSet(viewsets.ModelViewSet):
             ).values('user_id')
             top_ids = list(
                 Product.objects
-                .filter(is_active=True, vendor_id__in=visible_vendor_ids)
+                .filter(is_active=True, vendor_id__in=visible_vendor_ids, images__isnull=False)
+                .distinct()
                 .order_by('-view_count')
                 .values_list('id', flat=True)[:50]
             )
@@ -974,7 +984,8 @@ class ProductViewSet(viewsets.ModelViewSet):
             ).values('user_id')
             ids = list(
                 Product.objects
-                .filter(is_active=True, vendor_id__in=visible_vendor_ids)
+                .filter(is_active=True, vendor_id__in=visible_vendor_ids, images__isnull=False)
+                .distinct()
                 .values_list('id', flat=True)
             )
             random.Random(int(today.strftime('%Y%m%d'))).shuffle(ids)
