@@ -499,14 +499,38 @@ LOGGING = {
 }
 
 
-# Cache Configuration (for password reset tokens)
+# ── Cache configuration ────────────────────────────────────────────────
+# Used by:
+#   - Password-reset verification codes  (users.views.request_password_reset)
+#   - Email verification codes           (users.views.send_verification_email)
+#   - Homepage premium-brands carousel   (products.views.premium_brands)
+#   - Misc DRF + downstream caching
+#
+# Why DatabaseCache (not LocMemCache):
+#   The Procfile / railway.toml runs gunicorn with --workers 3. LocMemCache
+#   is per-process — each worker holds its own isolated dict — so a code
+#   issued by worker A was invisible to worker B and C. About 2/3 of
+#   password-reset and email-verification attempts returned
+#   "Invalid or expired code" purely because of the worker mismatch.
+#
+#   DatabaseCache is backed by a single MySQL table that ALL workers share,
+#   so an issued code is visible to every worker for the full 15-minute
+#   TTL. The latency overhead (a few ms per get/set vs. ~0 for in-memory)
+#   is negligible compared to the bug it fixes.
+#
+#   The table itself is created idempotently at startup via
+#       python manage.py createcachetable
+#   in the Procfile / railway.toml startCommand — see those files.
+#
+#   Redis would be a notch faster but adds another service to operate;
+#   we already have MySQL, so DatabaseCache is the lowest-friction fix.
 CACHES = {
     'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'unique-snowflake',
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'icyuzi_cache',  # MySQL table name
         'TIMEOUT': 900,  # 15 minutes default
         'OPTIONS': {
-            'MAX_ENTRIES': 1000
-        }
+            'MAX_ENTRIES': 5000,
+        },
     }
 }

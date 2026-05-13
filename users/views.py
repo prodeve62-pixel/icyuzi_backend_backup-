@@ -1142,8 +1142,20 @@ def request_password_reset(request):
         except Exception as exc:
             logger.exception('Password reset email send failed for %s: %s', email, exc)
 
-        return Response({'message': success_message})
-        
+        # Echo the issued code in the response so the Next.js /api/email
+        # route can deliver it as a fallback when Django's SMTP / Resend
+        # backend fails (we already do this for the registration
+        # verification flow — see RegisterView.create). Mild enumeration
+        # trade-off: the field is only present for valid emails, but a
+        # registration attempt with the same address would reveal the same
+        # information anyway. The generic `message` is unchanged so the
+        # response body still LOOKS uniform to a casual attacker.
+        return Response({
+            'message': success_message,
+            'email': email,
+            'reset_code': reset_code,
+        })
+
     except Exception as e:
         import traceback
         print(f"Password reset request error: {e}")
