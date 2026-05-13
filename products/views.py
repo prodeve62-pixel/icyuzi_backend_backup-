@@ -757,14 +757,21 @@ class ProductViewSet(viewsets.ModelViewSet):
                 return self._apply_random_ordering(queryset)
 
             # Vendors see all their own products + active products from visible shops.
-            # The public portion still enforces shop visibility so expired-shop products
-            # don't bleed through to authenticated vendor sessions.
+            # The public portion still enforces shop visibility so expired-shop
+            # products don't bleed through to authenticated vendor sessions.
+            #
+            # NOTE: we deliberately do NOT join `images__isnull=False` here even
+            # for the public-other-vendors clause. The image hiding is now an
+            # EXPLICIT opt-in via `?require_images=true` (see below) so a
+            # cookie-auth glitch can never accidentally hide a vendor's own
+            # imageless products from their dashboard.
             if user and user.is_authenticated and user.role == 'VENDOR':
                 visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
                 queryset = queryset.filter(
                     models.Q(vendor=user)
-                    | models.Q(is_active=True, vendor_id__in=visible_vendor_ids, images__isnull=False)
+                    | models.Q(is_active=True, vendor_id__in=visible_vendor_ids)
                 ).distinct()
+                queryset = self._maybe_filter_imageless(queryset)
                 return self._apply_random_ordering(queryset)
 
             # Everyone else sees only active products from vendors with visible shops
@@ -775,14 +782,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
             queryset = queryset.filter(vendor_id__in=visible_vendor_ids)
 
-            # Hide imageless products from public listings — empty product
-            # cards look broken and erode the storefront's credibility. Only
-            # applied to the list action so direct deep links to a product
-            # still resolve (vendors might briefly have a product with no
-            # image while uploading). distinct() collapses the JOIN duplicates
-            # introduced by the images relation.
-            if self.action == 'list':
-                queryset = queryset.filter(images__isnull=False).distinct()
+            queryset = self._maybe_filter_imageless(queryset)
 
             return self._apply_random_ordering(queryset)
         except Exception:
@@ -802,6 +802,36 @@ class ProductViewSet(viewsets.ModelViewSet):
         'category', 'vendor', 'search', 'min_price', 'max_price',
         'province', 'district', 'sector',
     })
+
+    def _maybe_filter_imageless(self, queryset):
+        """
+        Drop products without any images IF AND ONLY IF the caller passed
+        `?require_images=true`.
+
+        Why explicit instead of role-inferred:
+            The previous version filtered imageless products for any caller
+            the backend couldn't identify as ADMIN / CATALOG_MANAGER /
+            VENDOR. That meant a vendor whose cookie-auth happened to fail
+            (cleared cookies, SameSite drift, mismatched session) saw their
+            own imageless products vanish from the dashboard — and the
+            admin dashboard would have done the same if its Authorization
+            header had been stripped for any reason.
+
+            With an explicit opt-in, the customer-facing storefront pages
+            (/products, /shop/<id>, /@<handle>) pass require_images=true and
+            get the clean view. Every dashboard fetch — vendor, admin,
+            catalog-manager — simply omits the param and sees every product
+            regardless of authentication state.
+
+        Only applied to the list action so direct deep links to a product
+        (`/products/<id>`) keep working while a vendor is mid-upload.
+        """
+        if self.action != 'list':
+            return queryset
+        flag = (self.request.query_params.get('require_images') or '').strip().lower()
+        if flag in ('1', 'true', 'yes'):
+            return queryset.filter(images__isnull=False).distinct()
+        return queryset
 
     def _apply_random_ordering(self, queryset):
         """
