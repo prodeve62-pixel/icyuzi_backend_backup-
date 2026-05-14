@@ -46,9 +46,9 @@ class StandardResultsSetPagination(_TotalPagesMixin, PageNumberPagination):
 
 class InfiniteScrollPagination(_TotalPagesMixin, PageNumberPagination):
     """
-    Infinite scroll feed pagination. Hard cap of 20 items regardless of ?page_size=
+    Infinite scroll feed pagination. Hard cap of 24 items regardless of ?page_size=
     to prevent large memory allocations from malicious callers.
     """
-    page_size = 12
+    page_size = 24
     page_size_query_param = 'page_size'
-    max_page_size = 20
+    max_page_size = 24
