@@ -127,11 +127,17 @@ class RegisterView(generics.CreateAPIView):
         # via the code sent in RegisterSerializer.create() before they can log
         # in. The frontend reads `requires_verification` and `email` to route
         # the user to the /verify-email page.
-        # `verification_code` is exposed in the response so the Next.js
-        # /api/email mailer can deliver it. Drop this field once SMTP is
-        # confirmed reliable end-to-end.
+        #
+        # `verification_code` is conditionally exposed: present ONLY when the
+        # primary Django send_mail call FAILED (cache flag
+        # `primary_sent: False`). When the primary succeeded, omitting the
+        # field prevents the frontend's /api/email fallback from firing and
+        # sending the user a second, identical email. Earlier revision echoed
+        # the code unconditionally → users reported duplicate emails.
         cached = cache.get(_get_verification_cache_key(user.email))
-        verification_code = cached.get('code') if isinstance(cached, dict) else None
+        verification_code = None
+        if isinstance(cached, dict) and not cached.get('primary_sent', False):
+            verification_code = cached.get('code')
         return Response(
             {
                 'message': 'Account created. Please check your email for a verification code.',
@@ -1127,6 +1133,7 @@ def request_password_reset(request):
         # Send the code via email. Failures are logged but never surfaced —
         # we always return the same generic message to avoid leaking whether
         # the email exists in our database.
+        primary_send_succeeded = False
         try:
             send_mail(
                 subject='Icyuzi password reset code',
@@ -1139,22 +1146,23 @@ def request_password_reset(request):
                 recipient_list=[email],
                 fail_silently=False,
             )
+            primary_send_succeeded = True
         except Exception as exc:
             logger.exception('Password reset email send failed for %s: %s', email, exc)
 
-        # Echo the issued code in the response so the Next.js /api/email
-        # route can deliver it as a fallback when Django's SMTP / Resend
-        # backend fails (we already do this for the registration
-        # verification flow — see RegisterView.create). Mild enumeration
-        # trade-off: the field is only present for valid emails, but a
-        # registration attempt with the same address would reveal the same
-        # information anyway. The generic `message` is unchanged so the
-        # response body still LOOKS uniform to a casual attacker.
-        return Response({
+        # Conditional fallback: echo the issued code IF AND ONLY IF the
+        # primary send_mail call raised. When it succeeded, the user has
+        # already got the email — echoing the code here would make the
+        # frontend's /api/email mailer fire and the user receive a
+        # duplicate. Earlier revision unconditionally echoed the code →
+        # users reported "email arrives twice".
+        response_body = {
             'message': success_message,
             'email': email,
-            'reset_code': reset_code,
-        })
+        }
+        if not primary_send_succeeded:
+            response_body['reset_code'] = reset_code
+        return Response(response_body)
 
     except Exception as e:
         import traceback
@@ -1346,9 +1354,17 @@ def send_verification_email(user):
     Called from RegisterSerializer.create() and from the resend endpoint.
     Safe to call multiple times — each call replaces any prior code.
 
-    Returns the issued 6-digit code on success (so the caller can include
-    it in the API response for the frontend mailer to deliver), or None
-    on failure to derive a cache key.
+    Cache entry shape: {user_id, email, code, primary_sent}
+        primary_sent = True  → Django's send_mail succeeded; downstream
+                                callers SHOULD NOT echo the code to the
+                                frontend (would cause a duplicate email).
+        primary_sent = False → Primary delivery failed; downstream callers
+                                SHOULD echo the code so the Next.js
+                                /api/email mailer can take over.
+
+    Returns: the issued 6-digit code (regardless of delivery outcome) so the
+    caller has it for logging / debugging. Whether to surface it to the
+    frontend is decided by reading `primary_sent` from the cache.
     """
     email = (user.email or '').lower().strip()
     if not email:
@@ -1356,9 +1372,12 @@ def send_verification_email(user):
 
     code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
     cache_key = _get_verification_cache_key(email)
-    cache.set(cache_key, {'user_id': user.id, 'email': email, 'code': code}, timeout=900)  # 15 min
 
+    primary_sent = False
     try:
+        # fail_silently=False so the except clause actually runs when
+        # SMTP / Resend rejects the message — that's how we know whether
+        # to enable the frontend fallback.
         send_mail(
             subject='Verify your Icyuzi email address',
             message=(
@@ -1369,10 +1388,17 @@ def send_verification_email(user):
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
-            fail_silently=True,
+            fail_silently=False,
         )
+        primary_sent = True
     except Exception as exc:
         print(f'Verification email send failed for {email}: {exc}')
+
+    cache.set(
+        cache_key,
+        {'user_id': user.id, 'email': email, 'code': code, 'primary_sent': primary_sent},
+        timeout=900,  # 15 min
+    )
     return code
 
 
@@ -1473,14 +1499,21 @@ def resend_verification_email(request):
     # new one (i.e. even when the email belongs to no/already-verified user).
     cache.delete(_get_verification_cache_key(email))
 
-    code = None
     user = User.objects.filter(email__iexact=email).first()
     if user and not user.email_verified:
-        code = send_verification_email(user)
+        send_verification_email(user)
 
-    # `verification_code` is returned (when issued) so the frontend mailer
-    # can deliver it. `None` is sent for unknown / already-verified emails
-    # so the response shape is uniform but no enumeration is possible.
+    # Conditional fallback: only echo `verification_code` when the
+    # primary Django send_mail attempt failed. Reading the
+    # `primary_sent` flag from cache mirrors the registration flow in
+    # RegisterView.create() — when send succeeded, omitting the field
+    # prevents the frontend's /api/email mailer from firing a second
+    # identical email.
+    cached = cache.get(_get_verification_cache_key(email))
+    code = None
+    if isinstance(cached, dict) and not cached.get('primary_sent', False):
+        code = cached.get('code')
+
     return Response({'message': success_message, 'verification_code': code})
 
 
