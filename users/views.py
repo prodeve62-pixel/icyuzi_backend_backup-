@@ -1645,8 +1645,16 @@ def my_shop(request):
 # ============= STAFF MANAGEMENT VIEWS =============
 
 ASSIGNABLE_STAFF_ROLES = {
-    'customer', 'vendor', 'admin', 'moderator', 'support', 'finance', 'catalog_manager', 'agent'
+    'customer', 'vendor', 'admin', 'moderator', 'support', 'finance',
+    'catalog_manager', 'agent', 'driver',
 }
+
+# Every non-customer/non-vendor role is considered "staff" for the admin
+# Staff Management page, so agents, catalog managers and drivers all appear.
+STAFF_LIST_ROLES = [
+    'ADMIN', 'MODERATOR', 'SUPPORT', 'FINANCE',
+    'CATALOG_MANAGER', 'AGENT', 'DRIVER',
+]
 
 
 @api_view(['GET'])
@@ -1654,10 +1662,11 @@ ASSIGNABLE_STAFF_ROLES = {
 def get_staff_list(request):
     """
     GET /api/users/admin/staff/
-    Admin only: list every user with a staff role (ADMIN, MODERATOR, SUPPORT, FINANCE).
+    Admin only: list every user with a staff role (ADMIN, MODERATOR,
+    SUPPORT, FINANCE, CATALOG_MANAGER, AGENT, DRIVER).
     """
     staff_users = User.objects.filter(
-        role__in=['ADMIN', 'MODERATOR', 'SUPPORT', 'FINANCE']
+        role__in=STAFF_LIST_ROLES
     ).order_by('role', 'date_joined')
 
     data = [
@@ -1668,8 +1677,10 @@ def get_staff_list(request):
             'first_name': u.first_name,
             'last_name': u.last_name,
             'role': u.role,
+            'phone_number': getattr(u, 'phone_number', '') or '',
             'is_superuser': u.is_superuser,
             'is_active': u.is_active,
+            'is_2fa_enabled': getattr(u, 'is_2fa_enabled', False),
             'date_joined': u.date_joined.isoformat() if u.date_joined else None,
         }
         for u in staff_users
