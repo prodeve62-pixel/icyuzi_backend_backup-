@@ -22,7 +22,7 @@ from django.http import JsonResponse
 from django.views.static import serve
 from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet, remind_vendor_renewal
-from analytics.views import AnalyticsDashboardView
+from analytics.views import AnalyticsDashboardView, SidebarCountsView
 from analytics.admin_dashboard import (
     dashboard_overview,
     dashboard_timeseries,
@@ -76,6 +76,7 @@ urlpatterns = [
     # Service bookings — distinct from orders (orders=physical goods, bookings=services)
     path('api/', include('bookings.urls')),
     path('api/admin/analytics/', AnalyticsDashboardView.as_view(), name='admin_analytics'),
+    path('api/admin/sidebar-counts/', SidebarCountsView.as_view(), name='admin_sidebar_counts'),
     # New per-widget admin dashboard endpoints (BACKEND_ADMIN_DASHBOARD_SPEC.md)
     path('api/admin/dashboard/overview/',        dashboard_overview,        name='admin_dash_overview'),
     path('api/admin/dashboard/timeseries/',      dashboard_timeseries,      name='admin_dash_timeseries'),
