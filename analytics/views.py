@@ -272,67 +272,75 @@ class SidebarCountsView(APIView):
     """
     GET /api/admin/sidebar-counts/
 
-    Live badge counts for the admin sidebar. Two flavours of count:
+    Live "today (and after)" badge counts for the admin sidebar. Every
+    badge counts items that arrived since the start of the current day in
+    Rwanda (Africa/Kigali), clamped forward to the moment the admin last
+    opened that section — so opening a section clears its badge, and it
+    then only counts items arriving afterwards. Counts reset each new day.
 
-      * "New since seen" — users, products, drivers. The frontend passes
-        the timestamp it last opened each section (ISO-8601) via the
-        <key>_since query params; the badge then reflects rows created
-        after that moment and clears once the admin opens the section.
-        When a param is omitted the count is 0 (baseline), so badges only
-        start counting from the first poll rather than showing the entire
-        historical total.
+    Badges:
+        users         — new user signups
+        products       — new products that have at least one image
+        vendors        — new stores still pending approval (is_approved=False)
+        orders         — new orders
+        finance        — new still-unapproved (PENDING) subscriptions
+        drivers        — new drivers
 
-      * "Work queue" — vendors / subscriptions / orders. These reflect the
-        outstanding backlog awaiting admin action (pending approvals /
-        pending orders) regardless of when the section was last opened.
-
-    Optional query params (ISO-8601):
-        users_since, products_since, drivers_since
+    Optional query params (ISO-8601) — the timestamp the section was last
+    opened: users_since, products_since, vendors_since, orders_since,
+    finance_since, drivers_since.
     """
     permission_classes = [IsAuthenticated, IsAdminRole]
 
     def get(self, request):
+        from zoneinfo import ZoneInfo
         from django.contrib.auth import get_user_model
         from products.models import Product
         from users.models import VendorSubscription
         User = get_user_model()
 
-        def parse_since(key):
+        # Start of "today" in Rwanda, regardless of the server's UTC clock.
+        kigali = ZoneInfo('Africa/Kigali')
+        start_of_today = timezone.now().astimezone(kigali).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+
+        def since(key):
+            """Effective lower bound = max(start of today, last-opened)."""
             raw = request.query_params.get(key)
-            if not raw:
-                return None
-            dt = parse_datetime(raw)
+            dt = parse_datetime(raw) if raw else None
             if dt and timezone.is_naive(dt):
-                dt = timezone.make_aware(dt, timezone.get_current_timezone())
-            return dt
+                dt = timezone.make_aware(dt, ZoneInfo('UTC'))
+            return dt if (dt and dt > start_of_today) else start_of_today
 
-        users_since = parse_since('users_since')
-        products_since = parse_since('products_since')
-        drivers_since = parse_since('drivers_since')
-
-        new_users = (
-            User.objects.filter(date_joined__gt=users_since).count()
-            if users_since else 0
-        )
-        new_products = (
-            Product.objects.filter(created_at__gt=products_since).count()
-            if products_since else 0
-        )
-        new_drivers = (
-            DeliveryDriver.objects.filter(created_at__gt=drivers_since).count()
-            if drivers_since else 0
-        )
-
-        pending_vendors = VendorProfile.objects.filter(is_approved=False).count()
-        pending_subscriptions = VendorSubscription.objects.filter(status='PENDING').count()
-        pending_orders = Order.objects.filter(status='PENDING').count()
+        new_users = User.objects.filter(
+            date_joined__gt=since('users_since')
+        ).count()
+        new_products = Product.objects.filter(
+            created_at__gt=since('products_since'),
+            images__isnull=False,
+        ).distinct().count()
+        new_vendors = VendorProfile.objects.filter(
+            is_approved=False,
+            created_at__gt=since('vendors_since'),
+        ).count()
+        new_orders = Order.objects.filter(
+            created_at__gt=since('orders_since')
+        ).count()
+        new_subscriptions = VendorSubscription.objects.filter(
+            status='PENDING',
+            created_at__gt=since('finance_since'),
+        ).count()
+        new_drivers = DeliveryDriver.objects.filter(
+            created_at__gt=since('drivers_since')
+        ).count()
 
         return Response({
             'users': new_users,
             'products': new_products,
+            'vendors': new_vendors,
+            'orders': new_orders,
+            'finance': new_subscriptions,
             'drivers': new_drivers,
-            'vendors': pending_vendors,
-            'subscriptions': pending_subscriptions,
-            'orders': pending_orders,
             'server_time': timezone.now().isoformat(),
         })
