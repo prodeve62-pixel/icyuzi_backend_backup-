@@ -12,6 +12,8 @@ class OrderItemSerializer(serializers.ModelSerializer):
     vendor_shop_name = serializers.SerializerMethodField()
     vendor_payment_phone = serializers.SerializerMethodField()
     vendor_payment_name = serializers.SerializerMethodField()
+    vendor_whatsapp_number = serializers.SerializerMethodField()
+    vendor_phone_number = serializers.SerializerMethodField()
     product_id = serializers.IntegerField(write_only=True)
     product = serializers.PrimaryKeyRelatedField(read_only=True)
     unit_price = serializers.DecimalField(source='price', max_digits=10, decimal_places=2, read_only=True)
@@ -21,11 +23,13 @@ class OrderItemSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'product', 'product_id', 'product_name', 'product_name_en', 'product_name_rw',
             'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name',
+            'vendor_whatsapp_number', 'vendor_phone_number',
             'quantity', 'price', 'unit_price'
         ]
         read_only_fields = [
             'price', 'unit_price', 'product', 'product_name', 'product_name_en', 'product_name_rw',
-            'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name'
+            'product_image', 'vendor_shop_name', 'vendor_payment_phone', 'vendor_payment_name',
+            'vendor_whatsapp_number', 'vendor_phone_number'
         ]
 
     def get_product_name(self, obj):
@@ -133,6 +137,33 @@ class OrderItemSerializer(serializers.ModelSerializer):
             return ''
         except Exception as e:
             print(f"Error getting vendor payment name: {e}")
+            return ''
+
+    def get_vendor_whatsapp_number(self, obj):
+        """Vendor WhatsApp number so the customer can contact the shop after ordering."""
+        try:
+            vendor = getattr(getattr(obj, 'product', None), 'vendor', None)
+            vendor_profile = getattr(vendor, 'vendor_profile', None)
+            if vendor_profile:
+                return (getattr(vendor_profile, 'whatsapp_number', None)
+                        or getattr(vendor_profile, 'phone_number', None)
+                        or getattr(vendor, 'phone_number', None) or '')
+            return getattr(vendor, 'phone_number', None) or ''
+        except Exception as e:
+            print(f"Error getting vendor whatsapp number: {e}")
+            return ''
+
+    def get_vendor_phone_number(self, obj):
+        """Vendor contact phone (fallback for WhatsApp)."""
+        try:
+            vendor = getattr(getattr(obj, 'product', None), 'vendor', None)
+            vendor_profile = getattr(vendor, 'vendor_profile', None)
+            if vendor_profile:
+                return (getattr(vendor_profile, 'phone_number', None)
+                        or getattr(vendor, 'phone_number', None) or '')
+            return getattr(vendor, 'phone_number', None) or ''
+        except Exception as e:
+            print(f"Error getting vendor phone number: {e}")
             return ''
 
 class GuestCustomerSerializer(serializers.Serializer):
@@ -318,6 +349,21 @@ class OrderSerializer(serializers.ModelSerializer):
             items_data = validated_data.pop('items_write', [])
             guest_data = validated_data.pop('guest_customer', None)
             request = self.context.get('request')
+
+            # Single-vendor rule: an Icyuzi order is fulfilled by ONE shop over
+            # WhatsApp. Reject carts mixing products from multiple vendors so a
+            # vendor never receives another shop's items in their notification.
+            product_ids = [it.get('product_id') for it in items_data if it.get('product_id')]
+            vendor_ids = set(
+                Product.objects.filter(id__in=product_ids)
+                .values_list('vendor_id', flat=True)
+            )
+            vendor_ids.discard(None)
+            if len(vendor_ids) > 1:
+                raise serializers.ValidationError({
+                    'items_write': 'An order can only contain items from one shop. '
+                                   'Please place a separate order for each shop.'
+                })
 
             # Determine if this is a guest or authenticated order
             user = None
