@@ -116,6 +116,11 @@ class AdminOrderListView(ListAPIView):
         if status_filter:
             qs = qs.filter(status=status_filter)
 
+        # Optional vendor filter — `vendor` is the vendor's User id.
+        vendor_id = (self.request.query_params.get('vendor') or '').strip()
+        if vendor_id:
+            qs = qs.filter(order_items__product__vendor_id=vendor_id).distinct()
+
         date_str = (self.request.query_params.get('date') or '').strip()
         if date_str:
             try:

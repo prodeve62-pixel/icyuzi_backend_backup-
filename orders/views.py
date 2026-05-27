@@ -197,6 +197,12 @@ class OrderViewSet(viewsets.ModelViewSet):
         if status_filter:
             qs = qs.filter(status=status_filter.upper())
 
+        # Optional vendor filter — admin can scope the list to a single
+        # vendor's orders. `vendor` is the vendor's User id.
+        vendor_id = self.request.query_params.get('vendor')
+        if vendor_id:
+            qs = qs.filter(order_items__product__vendor_id=vendor_id).distinct()
+
         # Optional source filter — separates system (website) orders from
         # WhatsApp / manual orders on the admin orders page. Frontend tabs
         # pass ?order_source=WEBSITE or =WHATSAPP; absent param means "all".
