@@ -1000,8 +1000,13 @@ class ProductViewSet(viewsets.ModelViewSet):
         Each category row contains up to 8 randomly selected products.
         Every category with at least 5 eligible products is returned, ordered
         by pool size (largest first). Cached for 5 minutes.
+
+        Implementation mirrors the `popular` action's proven two-step pattern
+        (lightweight ID/aggregate queries first, then a single bounded
+        select_related fetch) to avoid the heavy DISTINCT + multi-join +
+        ORDER BY query that times out under gunicorn on the production DB.
         """
-        _CACHE_KEY = 'products_home_categories_v3'
+        _CACHE_KEY = 'products_home_categories_v4'
         _CACHE_TTL = 300
         _MIN_PRODUCTS = 5   # a category needs at least this many items to appear
         _ROW_SIZE = 8       # products shown per category row
@@ -1013,13 +1018,16 @@ class ProductViewSet(viewsets.ModelViewSet):
         try:
             from django.db.models import Count
 
-            visible_vendor_ids = list(
-                VendorProfile.objects.filter(_public_shop_q()).values_list('user_id', flat=True)
-            )
+            # VendorProfile subquery (not a Python list) so the heavy work
+            # touches Product alone — same lesson as the `popular` action.
+            visible_vendor_ids = VendorProfile.objects.filter(
+                _public_shop_q()
+            ).values('user_id')
 
-            # Base pool: active products from visible (non-expired) shops that
-            # have at least one image and belong to a category.
-            base_qs = (
+            # ── Step 1: find eligible categories (lightweight GROUP BY) ──────
+            # COUNT(distinct id) defuses the images-join fan-out. No
+            # select_related joins here, so this stays a single fast query.
+            eligible = (
                 Product.objects
                 .filter(
                     is_active=True,
@@ -1027,58 +1035,83 @@ class ProductViewSet(viewsets.ModelViewSet):
                     images__isnull=False,
                     category__isnull=False,
                 )
-                .distinct()
-            )
-
-            # Find every category that has >= _MIN_PRODUCTS eligible products.
-            # Counting in SQL (distinct on id to defuse the images join fan-out)
-            # means niche categories are detected correctly — not just the
-            # globally most-viewed ones.
-            eligible_cat_ids = list(
-                base_qs
                 .values('category')
                 .annotate(n=Count('id', distinct=True))
                 .filter(n__gte=_MIN_PRODUCTS)
-                .values_list('category', flat=True)
+                .order_by('-n')
             )
+            cat_counts = [(row['category'], row['n']) for row in eligible]
 
-            if not eligible_cat_ids:
+            if not cat_counts:
                 cache.set(_CACHE_KEY, [], _CACHE_TTL)
                 return Response([])
 
-            # Fetch the products for those categories in one query.
-            products = list(
-                base_qs
-                .filter(category_id__in=eligible_cat_ids)
+            eligible_cat_ids = [cid for cid, _ in cat_counts]
+
+            # ── Step 2: lightweight (id, category_id) rows, view-sorted ──────
+            # .values() keeps this off the multi-table join path; DISTINCT
+            # collapses the per-image duplicates. view_count is selected so
+            # MySQL accepts the ORDER BY under DISTINCT.
+            id_rows = list(
+                Product.objects
+                .filter(
+                    is_active=True,
+                    vendor_id__in=visible_vendor_ids,
+                    images__isnull=False,
+                    category_id__in=eligible_cat_ids,
+                )
+                .order_by('-view_count')
+                .values('id', 'category_id', 'view_count')
+                .distinct()
+            )
+
+            # Group product IDs per category, then randomly sample a row's worth.
+            from collections import defaultdict
+            ids_by_cat = defaultdict(list)
+            for row in id_rows:
+                ids_by_cat[row['category_id']].append(row['id'])
+
+            sampled_ids = []
+            sample_by_cat = {}
+            for cid in eligible_cat_ids:
+                pool = ids_by_cat.get(cid, [])
+                if len(pool) < _MIN_PRODUCTS:
+                    continue
+                picks = random.sample(pool, min(_ROW_SIZE, len(pool)))
+                sample_by_cat[cid] = picks
+                sampled_ids.extend(picks)
+
+            if not sampled_ids:
+                cache.set(_CACHE_KEY, [], _CACHE_TTL)
+                return Response([])
+
+            # ── Step 3: load the bounded set of full objects (like `popular`) ─
+            products = (
+                Product.objects
+                .filter(id__in=sampled_ids)
                 .select_related('vendor', 'vendor__vendor_profile', 'category')
                 .prefetch_related('images')
-                .order_by('-view_count')
             )
+            id_to_product = {p.id: p for p in products}
 
-            # Group by category in Python — no extra round-trips.
-            from collections import defaultdict
-            by_category = defaultdict(list)
-            for p in products:
-                by_category[p.category].append(p)
-
-            # All eligible categories, largest pool first.
-            ordered = sorted(
-                by_category.items(),
-                key=lambda x: len(x[1]),
-                reverse=True,
-            )
+            count_by_cat = dict(cat_counts)
+            cat_objs = {c.id: c for c in Category.objects.filter(id__in=eligible_cat_ids)}
 
             result = []
-            for cat, prods in ordered:
-                if len(prods) < _MIN_PRODUCTS:
+            for cid in eligible_cat_ids:
+                picks = sample_by_cat.get(cid)
+                cat = cat_objs.get(cid)
+                if not picks or cat is None:
                     continue
-                sample = random.sample(prods, min(_ROW_SIZE, len(prods)))
+                sample = [id_to_product[i] for i in picks if i in id_to_product]
+                if not sample:
+                    continue
                 result.append({
                     'category_id': cat.id,
                     'category_name_en': cat.name_en or '',
                     'category_name_rw': cat.name_rw or '',
                     'category_slug': cat.slug or '',
-                    'product_count': len(prods),
+                    'product_count': count_by_cat.get(cid, len(sample)),
                     'products': self.get_serializer(sample, many=True).data,
                 })
 
