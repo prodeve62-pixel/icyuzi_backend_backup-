@@ -998,25 +998,28 @@ class ProductViewSet(viewsets.ModelViewSet):
         Returns per-category product rows for the home page.
         Only products from currently active (non-expired) shops are included.
         Each category row contains up to 8 randomly selected products.
-        Only categories with at least 3 eligible products are returned (max 8 categories).
-        Cached for 5 minutes.
+        Every category with at least 5 eligible products is returned, ordered
+        by pool size (largest first). Cached for 5 minutes.
         """
-        _CACHE_KEY = 'products_home_categories_v2'
+        _CACHE_KEY = 'products_home_categories_v3'
         _CACHE_TTL = 300
+        _MIN_PRODUCTS = 5   # a category needs at least this many items to appear
+        _ROW_SIZE = 8       # products shown per category row
 
         cached = cache.get(_CACHE_KEY)
         if cached is not None:
             return Response(cached)
 
         try:
+            from django.db.models import Count
+
             visible_vendor_ids = list(
                 VendorProfile.objects.filter(_public_shop_q()).values_list('user_id', flat=True)
             )
 
-            # Single query: top 400 view-sorted products from active shops with images.
-            # Keeping this as a bounded pool avoids full-table scans while still
-            # giving every popular category a fair chance.
-            products = list(
+            # Base pool: active products from visible (non-expired) shops that
+            # have at least one image and belong to a category.
+            base_qs = (
                 Product.objects
                 .filter(
                     is_active=True,
@@ -1025,9 +1028,31 @@ class ProductViewSet(viewsets.ModelViewSet):
                     category__isnull=False,
                 )
                 .distinct()
+            )
+
+            # Find every category that has >= _MIN_PRODUCTS eligible products.
+            # Counting in SQL (distinct on id to defuse the images join fan-out)
+            # means niche categories are detected correctly — not just the
+            # globally most-viewed ones.
+            eligible_cat_ids = list(
+                base_qs
+                .values('category')
+                .annotate(n=Count('id', distinct=True))
+                .filter(n__gte=_MIN_PRODUCTS)
+                .values_list('category', flat=True)
+            )
+
+            if not eligible_cat_ids:
+                cache.set(_CACHE_KEY, [], _CACHE_TTL)
+                return Response([])
+
+            # Fetch the products for those categories in one query.
+            products = list(
+                base_qs
+                .filter(category_id__in=eligible_cat_ids)
                 .select_related('vendor', 'vendor__vendor_profile', 'category')
                 .prefetch_related('images')
-                .order_by('-view_count')[:400]
+                .order_by('-view_count')
             )
 
             # Group by category in Python — no extra round-trips.
@@ -1036,16 +1061,18 @@ class ProductViewSet(viewsets.ModelViewSet):
             for p in products:
                 by_category[p.category].append(p)
 
-            # Keep categories with at least 3 products; sort by pool size desc.
-            eligible = sorted(
-                [(cat, prods) for cat, prods in by_category.items() if len(prods) >= 3],
+            # All eligible categories, largest pool first.
+            ordered = sorted(
+                by_category.items(),
                 key=lambda x: len(x[1]),
                 reverse=True,
-            )[:8]
+            )
 
             result = []
-            for cat, prods in eligible:
-                sample = random.sample(prods, min(8, len(prods)))
+            for cat, prods in ordered:
+                if len(prods) < _MIN_PRODUCTS:
+                    continue
+                sample = random.sample(prods, min(_ROW_SIZE, len(prods)))
                 result.append({
                     'category_id': cat.id,
                     'category_name_en': cat.name_en or '',
@@ -1112,9 +1139,16 @@ class ProductViewSet(viewsets.ModelViewSet):
             *[When(pk=pk, then=pos) for pos, pk in enumerate(page_ids)],
             output_field=IntegerField(),
         )
+        # Re-enforce shop visibility at materialization time. The ID list is
+        # cached for 24h, so a shop that expires mid-day would otherwise keep
+        # bleeding its products into the feed until the cache rolls over at
+        # midnight. This guard guarantees expired-shop products never render.
+        live_visible_vendor_ids = VendorProfile.objects.filter(
+            _public_shop_q()
+        ).values('user_id')
         products = (
             Product.objects
-            .filter(id__in=page_ids)
+            .filter(id__in=page_ids, is_active=True, vendor_id__in=live_visible_vendor_ids)
             .select_related('vendor', 'vendor__vendor_profile', 'category')
             .prefetch_related('images')
             .order_by(preserved_order)
