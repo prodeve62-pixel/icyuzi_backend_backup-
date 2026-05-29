@@ -990,6 +990,84 @@ class ProductViewSet(viewsets.ModelViewSet):
             )
             return Response([])
 
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='home-categories')
+    def home_categories(self, request):
+        """GET /api/products/home-categories/
+
+        Returns per-category product rows for the home page.
+        Only products from currently active (non-expired) shops are included.
+        Each category row contains up to 8 randomly selected products.
+        Only categories with at least 3 eligible products are returned (max 8 categories).
+        Cached for 5 minutes.
+        """
+        _CACHE_KEY = 'products_home_categories_v2'
+        _CACHE_TTL = 300
+
+        cached = cache.get(_CACHE_KEY)
+        if cached is not None:
+            return Response(cached)
+
+        try:
+            visible_vendor_ids = list(
+                VendorProfile.objects.filter(_public_shop_q()).values_list('user_id', flat=True)
+            )
+
+            # Single query: top 400 view-sorted products from active shops with images.
+            # Keeping this as a bounded pool avoids full-table scans while still
+            # giving every popular category a fair chance.
+            products = list(
+                Product.objects
+                .filter(
+                    is_active=True,
+                    vendor_id__in=visible_vendor_ids,
+                    images__isnull=False,
+                    category__isnull=False,
+                )
+                .distinct()
+                .select_related('vendor', 'vendor__vendor_profile', 'category')
+                .prefetch_related('images')
+                .order_by('-view_count')[:400]
+            )
+
+            # Group by category in Python — no extra round-trips.
+            from collections import defaultdict
+            by_category = defaultdict(list)
+            for p in products:
+                by_category[p.category].append(p)
+
+            # Keep categories with at least 3 products; sort by pool size desc.
+            eligible = sorted(
+                [(cat, prods) for cat, prods in by_category.items() if len(prods) >= 3],
+                key=lambda x: len(x[1]),
+                reverse=True,
+            )[:8]
+
+            result = []
+            for cat, prods in eligible:
+                sample = random.sample(prods, min(8, len(prods)))
+                result.append({
+                    'category_id': cat.id,
+                    'category_name_en': cat.name_en or '',
+                    'category_name_rw': cat.name_rw or '',
+                    'category_slug': cat.slug or '',
+                    'product_count': len(prods),
+                    'products': self.get_serializer(sample, many=True).data,
+                })
+
+            try:
+                cache.set(_CACHE_KEY, result, _CACHE_TTL)
+            except Exception:
+                pass
+            return Response(result)
+        except Exception:
+            import traceback
+            _counter_logger.warning(
+                'ProductViewSet.home_categories failed: %s',
+                traceback.format_exc(),
+            )
+            return Response([])
+
     @action(
         detail=False,
         methods=['get'],
