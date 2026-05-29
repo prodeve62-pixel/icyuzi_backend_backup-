@@ -29,16 +29,16 @@ class Command(BaseCommand):
             return
 
         try:
-            import google.generativeai as genai
+            from google import genai
         except ImportError:
             self.stderr.write(self.style.ERROR(
-                'google-generativeai is not installed.'
+                'google-genai is not installed.'
             ))
             return
 
-        genai.configure(api_key=api_key)
+        client = genai.Client(api_key=api_key)
         try:
-            models = list(genai.list_models())
+            models = list(client.models.list())
         except Exception as exc:
             self.stderr.write(self.style.ERROR(f'list_models failed: {exc}'))
             return
@@ -46,7 +46,7 @@ class Command(BaseCommand):
         chat_models = []
         embed_models = []
         for m in models:
-            methods = set(getattr(m, 'supported_generation_methods', []) or [])
+            methods = set(getattr(m, 'supported_actions', []) or [])
             if 'generateContent' in methods:
                 chat_models.append(m.name)
             if 'embedContent' in methods:

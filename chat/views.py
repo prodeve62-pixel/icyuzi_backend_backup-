@@ -61,9 +61,10 @@ _DEFAULT_INTENT = {
 
 # ─── Gemini helpers ─────────────────────────────────────────────────────── #
 
-def _configured_model():
-    """Return a configured GenerativeModel, or None if no API key is set."""
-    import google.generativeai as genai
+def _get_client():
+    """Return a configured google-genai Client, or None if no API key is set."""
+    from google import genai
+    from google.genai import types as gtypes
     api_key = os.environ.get('GEMINI_API_KEY')
     if not api_key:
         logger.warning(
@@ -71,8 +72,10 @@ def _configured_model():
             'fallback. Add the env var in Railway and redeploy.'
         )
         return None
-    genai.configure(api_key=api_key)
-    return genai.GenerativeModel(_MODEL_NAME)
+    return genai.Client(
+        api_key=api_key,
+        http_options=gtypes.HttpOptions(timeout=_GEMINI_TIMEOUT),
+    )
 
 
 _FENCE_RE = re.compile(r'```(?:json)?\s*(.*?)\s*```', re.DOTALL)
@@ -135,8 +138,9 @@ _CLASSIFIER_PROMPT = (
 
 def classify_intent(message, history_messages=None):
     """Return a sanitised intent dict (with `product_ids` list)."""
-    model = _configured_model()
-    if model is None:
+    from google.genai import types as gtypes
+    client = _get_client()
+    if client is None:
         return _heuristic_intent(message)
 
     prompt_parts = [_CLASSIFIER_PROMPT]
@@ -146,10 +150,13 @@ def classify_intent(message, history_messages=None):
     full_prompt = '\n\n'.join(prompt_parts)
 
     try:
-        resp = model.generate_content(
-            full_prompt,
-            generation_config={'response_mime_type': 'application/json'},
-            request_options={'timeout': _GEMINI_TIMEOUT},
+        resp = client.models.generate_content(
+            model=_MODEL_NAME,
+            contents=full_prompt,
+            config=gtypes.GenerateContentConfig(
+                response_mime_type='application/json',
+                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
+            ),
         )
         raw = (resp.text or '').strip()
         parsed = json.loads(_extract_json(raw))
@@ -263,8 +270,9 @@ def general_chat(message, language, history_messages):
         info = tools.get_platform_info(message)
         return info.get('text') or _OFFLINE_FALLBACK[language]
 
-    model = _configured_model()
-    if model is None:
+    from google.genai import types as gtypes
+    client = _get_client()
+    if client is None:
         return _OFFLINE_FALLBACK[language]
 
     lang_label = 'Kinyarwanda' if language == 'rw' else 'English'
@@ -274,9 +282,12 @@ def general_chat(message, language, history_messages):
         message=message,
     )
     try:
-        resp = model.generate_content(
-            prompt,
-            request_options={'timeout': _GEMINI_TIMEOUT},
+        resp = client.models.generate_content(
+            model=_MODEL_NAME,
+            contents=prompt,
+            config=gtypes.GenerateContentConfig(
+                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
+            ),
         )
         text = (resp.text or '').strip()
         return text or _OFFLINE_FALLBACK[language]
@@ -640,8 +651,9 @@ def generate_description(request):
     category = (request.data.get('category') or '').strip() or 'General'
     keywords = (request.data.get('keywords') or '').strip() or 'none'
 
-    model = _configured_model()
-    if model is None:
+    from google.genai import types as gtypes
+    client = _get_client()
+    if client is None:
         return Response(
             {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
             status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -654,10 +666,13 @@ def generate_description(request):
     )
 
     try:
-        resp = model.generate_content(
-            prompt,
-            generation_config={'response_mime_type': 'application/json'},
-            request_options={'timeout': _GEMINI_TIMEOUT},
+        resp = client.models.generate_content(
+            model=_MODEL_NAME,
+            contents=prompt,
+            config=gtypes.GenerateContentConfig(
+                response_mime_type='application/json',
+                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
+            ),
         )
         raw = (resp.text or '').strip()
         parsed = json.loads(_extract_json(raw))
@@ -744,8 +759,9 @@ def generate_specifications(request):
     category = (request.data.get('category') or '').strip() or 'General'
     keywords = (request.data.get('keywords') or '').strip() or 'none'
 
-    model = _configured_model()
-    if model is None:
+    from google.genai import types as gtypes
+    client = _get_client()
+    if client is None:
         return Response(
             {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
             status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -756,10 +772,13 @@ def generate_specifications(request):
     )
 
     try:
-        resp = model.generate_content(
-            prompt,
-            generation_config={'response_mime_type': 'application/json'},
-            request_options={'timeout': _GEMINI_TIMEOUT},
+        resp = client.models.generate_content(
+            model=_MODEL_NAME,
+            contents=prompt,
+            config=gtypes.GenerateContentConfig(
+                response_mime_type='application/json',
+                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
+            ),
         )
         parsed = json.loads(_extract_json((resp.text or '').strip()))
     except Exception as exc:
@@ -876,8 +895,9 @@ def generate_service_listing(request):
     category = (request.data.get('category') or '').strip() or 'Services'
     keywords = (request.data.get('keywords') or '').strip() or 'none'
 
-    model = _configured_model()
-    if model is None:
+    from google.genai import types as gtypes
+    client = _get_client()
+    if client is None:
         return Response(
             {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
             status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -888,10 +908,13 @@ def generate_service_listing(request):
     )
 
     try:
-        resp = model.generate_content(
-            prompt,
-            generation_config={'response_mime_type': 'application/json'},
-            request_options={'timeout': _GEMINI_TIMEOUT},
+        resp = client.models.generate_content(
+            model=_MODEL_NAME,
+            contents=prompt,
+            config=gtypes.GenerateContentConfig(
+                response_mime_type='application/json',
+                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
+            ),
         )
         parsed = json.loads(_extract_json((resp.text or '').strip()))
     except Exception as exc:
