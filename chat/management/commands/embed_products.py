@@ -62,23 +62,20 @@ class Command(BaseCommand):
 
     def _gemini_embed_one(self, text):
         try:
-            import google.generativeai as genai
+            from google import genai
+            from google.genai import types as gtypes
             api_key = os.environ.get('GEMINI_API_KEY')
             if not api_key:
                 return None
-            # Same env-override as chat.search — override via GEMINI_EMBED_MODEL
-            # when Google retires the default. Default is the current GA
-            # embedding model on v1beta.
             model_name = os.environ.get('GEMINI_EMBED_MODEL', 'models/gemini-embedding-001')
-            genai.configure(api_key=api_key)
-            resp = genai.embed_content(
+            client = genai.Client(api_key=api_key)
+            resp = client.models.embed_content(
                 model=model_name,
-                content=(text or '')[:2000],
-                task_type='retrieval_document',
+                contents=(text or '')[:2000],
+                config=gtypes.EmbedContentConfig(task_type='RETRIEVAL_DOCUMENT'),
             )
-            emb = resp.get('embedding') if isinstance(resp, dict) else None
-            if emb and isinstance(emb, list):
-                return [float(x) for x in emb]
+            if resp.embeddings:
+                return [float(x) for x in resp.embeddings[0].values]
         except Exception as exc:
             self.stderr.write(self.style.WARNING(f'embedding error: {exc}'))
         return None

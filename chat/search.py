@@ -70,17 +70,16 @@ def _gemini_embed(text: str) -> Optional[list[float]]:
     if not api_key:
         return None
     try:
-        import google.generativeai as genai  # imported here to avoid hard dep
-        genai.configure(api_key=api_key)
-        resp = genai.embed_content(
+        from google import genai
+        from google.genai import types as gtypes
+        client = genai.Client(api_key=api_key)
+        resp = client.models.embed_content(
             model=EMBEDDING_MODEL,
-            content=text[:2000],
-            task_type='retrieval_query',
+            contents=text[:2000],
+            config=gtypes.EmbedContentConfig(task_type='RETRIEVAL_QUERY'),
         )
-        # google-generativeai returns {'embedding': [...]} for single-content calls.
-        emb = resp.get('embedding') if isinstance(resp, dict) else None
-        if emb and isinstance(emb, list):
-            return [float(x) for x in emb]
+        if resp.embeddings:
+            return [float(x) for x in resp.embeddings[0].values]
     except Exception as exc:
         logger.warning('Gemini query embedding failed: %s', exc)
     return None
