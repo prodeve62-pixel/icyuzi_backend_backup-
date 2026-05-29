@@ -111,101 +111,152 @@ def _format_history(messages):
 
 # ─── Intent classifier ─────────────────────────────────────────────────── #
 
-_CLASSIFIER_PROMPT = (
-    "You are Icyuzi Market's AI assistant. Classify the user's latest message "
-    "into ONE of: product_search, shop_search, product_compare, general_chat.\n\n"
-    "Rules:\n"
-    "- product_search: user wants to find products (\"show phones\", \"erekana telefoni\").\n"
-    "- shop_search:    user wants to find vendors/stores (\"shops in Kigali\", \"amaduka\").\n"
-    "- product_compare: user wants to compare 2+ items (\"compare X and Y\").\n"
-    "- general_chat:   greetings, thanks, how-does-this-work, anything else.\n\n"
-    "Also extract:\n"
-    "- product:    main keyword they care about (e.g. \"samsung phone\")\n"
-    "- location:   province/district/sector if mentioned (e.g. \"Kigali\")\n"
-    "- price_range: free-form like \"under 100000\" or \"50000-150000\" if mentioned\n"
-    "- product_ids: list of integer product IDs the user names (empty list if none)\n\n"
-    "Kinyarwanda hints (informal phrasings, do NOT echo the gloss):\n"
-    "- \"telefone idahenze\"     → cheap phone        (product_search)\n"
-    "- \"mudasobwa nshya\"        → new laptop         (product_search)\n"
-    "- \"amaduka i Kigali\"       → shops in Kigali    (shop_search)\n"
-    "- \"gereranya iPhone na Tecno\" → compare iPhone vs Tecno (product_compare)\n"
-    "- \"ndashaka inkweto z'umuhungu\" → I want boys' shoes (product_search)\n"
-    "- \"kuntu kugura?\" / \"gute mfasha?\" → how to buy / how do I → general_chat\n\n"
-    "Return ONLY strict JSON:\n"
-    '{"intent": "...", "product": "...", "location": "...", "price_range": "...", "product_ids": []}'
-)
-
-
 def classify_intent(message, history_messages=None):
-    """Return a sanitised intent dict (with `product_ids` list)."""
-    from google.genai import types as gtypes
-    client = _get_client()
-    if client is None:
-        return _heuristic_intent(message)
-
-    prompt_parts = [_CLASSIFIER_PROMPT]
-    if history_messages:
-        prompt_parts.append(_format_history(history_messages))
-    prompt_parts.append(f'User message: "{message}"')
-    full_prompt = '\n\n'.join(prompt_parts)
-
-    try:
-        resp = client.models.generate_content(
-            model=_MODEL_NAME,
-            contents=full_prompt,
-            config=gtypes.GenerateContentConfig(
-                response_mime_type='application/json',
-                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
-            ),
-        )
-        raw = (resp.text or '').strip()
-        parsed = json.loads(_extract_json(raw))
-    except Exception as exc:
-        logger.exception('classify_intent failed: %s', exc)
-        return _heuristic_intent(message)
-
-    if not isinstance(parsed, dict):
-        return _heuristic_intent(message)
-
-    intent = str(parsed.get('intent') or '').strip().lower()
-    if intent not in _VALID_INTENTS:
-        intent = 'general_chat'
-
-    product_ids = parsed.get('product_ids') or []
-    if not isinstance(product_ids, list):
-        product_ids = []
-    product_ids = [int(x) for x in product_ids if isinstance(x, (int, str)) and str(x).isdigit()]
-
-    return {
-        'intent': intent,
-        'product': str(parsed.get('product') or ''),
-        'location': str(parsed.get('location') or ''),
-        'price_range': str(parsed.get('price_range') or ''),
-        'product_ids': product_ids,
-    }
+    """Classify user intent using pattern matching — no external API calls."""
+    return _heuristic_intent(message)
 
 
 _GREETING_RE = re.compile(
-    r'^(hello|hi|hey|muraho|mwaramutse|mwiriwe|amakuru|good\s+(morning|afternoon|evening))[\s!?,.:]*$',
+    r'^(hello|hi|hey|good\s+(morning|afternoon|evening)|howdy|greetings|'
+    r'muraho|mwaramutse|mwiriwe|amakuru|bonjour|salut|sup|yo|hola)'
+    r'(\s+(there|everyone|all|guys|friend|bro|team))?[\s!?,.:]*$',
     re.I,
 )
-_SHOP_RE = re.compile(r'\b(shop|store|amaduka|iduka|vendor|seller)\b', re.I)
-_COMPARE_RE = re.compile(r'\b(compare|gereranya|vs|versus)\b', re.I)
+_SHOP_RE = re.compile(
+    r'\b(shops?|stores?|amaduka|iduka|vendors?|sellers?|merchant|dealer)\b', re.I,
+)
+_COMPARE_RE = re.compile(
+    r'\b(compare|gereranya|vs|versus|hagati|itandukaniro|bungana)\b', re.I,
+)
+_PRODUCT_SEARCH_RE = re.compile(
+    r'\b(show|find|search|looking|need|want|buy|get|display|list|recommend|suggest|'
+    r'available|have|stock|cheap|affordable|expensive|budget|best|popular|new|latest|'
+    r'erekana|shakisha|ndashaka|nshaka|ndifuza|reba|gura|ibicuruzwa|igicuruzwa|'
+    r'ibiciro|price|cost|idahenge|rahisi)\b',
+    re.I,
+)
+_PLATFORM_QUESTION_RE = re.compile(
+    r'\b(how\s+(does?|do\s+i|to|can\s+i|long|much|many)|'
+    r'what\s+(is|are)\s+(icyuzi|the\s+platform|delivery|payment|return)|'
+    r'tell\s+me\s+(about|how)|explain|ni\s+iki\s+icyuzi|'
+    r'kuntu|gute\s+(bikorwa|kwishyura|kugeza)|nigute)\b',
+    re.I,
+)
+_THANKS_RE = re.compile(
+    r'\b(thank|thanks|thank\s+you|urakoze|murakoze|merci|asante|nagode|appreciate)\b',
+    re.I,
+)
+
+_IMPLICIT_PRICE_MAP = [
+    (re.compile(r'\b(cheap|affordable|budget|inexpensive|idahenge|rahisi|budget.friendly)\b', re.I), 'under 80000'),
+    (re.compile(r'\b(mid.?range|moderate|average|ordinary)\b', re.I), '50000-250000'),
+    (re.compile(r'\b(expensive|premium|luxury|high.?end|byiza\s+cyane)\b', re.I), 'above 200000'),
+]
+
+_RWANDA_LOCATIONS = [
+    'kigali', 'musanze', 'rubavu', 'huye', 'nyanza', 'rusizi', 'karongi',
+    'ruhango', 'muhanga', 'nyamagabe', 'nyabihu', 'gicumbi', 'rulindo',
+    'gakenke', 'burera', 'rwamagana', 'kayonza', 'kirehe', 'ngoma',
+    'bugesera', 'gatsibo', 'nyagatare', 'nyaruguru', 'nyamasheke',
+    'northern', 'southern', 'eastern', 'western',
+    'amajyaruguru', 'amajyepfo', 'uburengerazuba', 'uburasirazuba',
+]
+
+_INTENT_STOP_WORDS = frozenset({
+    'show', 'find', 'search', 'looking', 'for', 'need', 'want', 'buy', 'get',
+    'me', 'i', 'please', 'a', 'an', 'the', 'some', 'any', 'give', 'tell',
+    'recommend', 'suggest', 'list', 'display', 'help', 'can', 'you', 'could',
+    'are', 'is', 'do', 'does', 'have', 'has', 'with', 'and', 'or', 'in',
+    'at', 'to', 'from', 'of', 'on', 'by', 'my', 'your', 'their',
+    'erekana', 'shakisha', 'ndashaka', 'nshaka', 'ndifuza', 'reba', 'gura',
+    'mfashe', 'gufasha', 'kindly',
+})
+
+_FAQ_START = ('how ', 'what ', 'why ', 'when ', 'where ', 'is ', 'can ', 'tell ', 'does ')
+
+
+def _extract_product_keyword(message):
+    """Strip intent/stop words and return the product-relevant terms."""
+    words = re.split(r'\s+', (message or '').strip().lower())
+    filtered = [
+        w.strip('.,!?:;()[]"\'')
+        for w in words
+        if w.strip('.,!?:;()[]"\'') not in _INTENT_STOP_WORDS
+        and len(w.strip('.,!?:;()[]"\'')) > 1
+    ]
+    return ' '.join(filtered).strip() or (message or '').strip()
+
+
+def _extract_location_hint(text_lower):
+    """Extract a known Rwanda location name from text."""
+    for loc in _RWANDA_LOCATIONS:
+        if loc in text_lower:
+            return loc.title()
+    return ''
+
+
+def _extract_implicit_price(text_lower):
+    """Map qualitative price words to a price_range string."""
+    for pattern, price_range in _IMPLICIT_PRICE_MAP:
+        if pattern.search(text_lower):
+            return price_range
+    return ''
 
 
 def _heuristic_intent(message):
-    """No-Gemini fallback. Rough but always returns a sane shape."""
+    """
+    Gemini-free intent classifier using layered pattern matching.
+    Always returns a valid intent dict.
+    """
     text = (message or '').strip()
-    intent = 'general_chat'
+    text_lower = text.lower()
+
+    # 1. Greetings
     if _GREETING_RE.match(text):
-        intent = 'general_chat'
-    elif _COMPARE_RE.search(text):
-        intent = 'product_compare'
-    elif _SHOP_RE.search(text):
-        intent = 'shop_search'
-    elif text:
-        intent = 'product_search'
-    return {**_DEFAULT_INTENT, 'intent': intent, 'product': text}
+        return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': ''}
+
+    # 2. Short "thank you" messages
+    if _THANKS_RE.search(text) and len(text.split()) <= 5:
+        return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': ''}
+
+    # 3. Compare — high-precision early check
+    if _COMPARE_RE.search(text):
+        return {**_DEFAULT_INTENT, 'intent': 'product_compare',
+                'product': _extract_product_keyword(text)}
+
+    # 4. Shop search
+    if _SHOP_RE.search(text):
+        return {**_DEFAULT_INTENT, 'intent': 'shop_search',
+                'product': _extract_product_keyword(text),
+                'location': _extract_location_hint(text_lower)}
+
+    # 5. Platform FAQ / how-to questions
+    if _PLATFORM_QUESTION_RE.search(text):
+        return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': ''}
+
+    # 6. Explicit product-search triggers
+    if _PRODUCT_SEARCH_RE.search(text):
+        return {
+            **_DEFAULT_INTENT,
+            'intent': 'product_search',
+            'product': _extract_product_keyword(text),
+            'price_range': _extract_implicit_price(text_lower),
+            'location': _extract_location_hint(text_lower),
+        }
+
+    # 7. Multi-word phrases that don't start with a question word → product search
+    words = text.split()
+    if len(words) >= 2 and not text_lower.startswith(_FAQ_START):
+        return {
+            **_DEFAULT_INTENT,
+            'intent': 'product_search',
+            'product': _extract_product_keyword(text),
+            'price_range': _extract_implicit_price(text_lower),
+            'location': _extract_location_hint(text_lower),
+        }
+
+    # 8. Catch-all → general chat
+    return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': text}
 
 
 # ─── Price range parsing ───────────────────────────────────────────────── #
@@ -236,64 +287,237 @@ def _parse_price_range(price_str):
     return None, nums[0]
 
 
-# ─── Reply generation (general_chat) ───────────────────────────────────── #
+# ─── Rule-based chat response engine ───────────────────────────────────── #
 
-_GENERAL_CHAT_TEMPLATE = (
-    "You are the Icyuzi Market AI assistant — a bilingual (English & Kinyarwanda) "
-    "shopping companion for Rwanda. Reply ONLY in {lang_label}.\n"
-    "Be friendly, concise (2-4 short sentences), and steer the user toward what "
-    "they can do here: search products, compare prices, find verified shops.\n"
-    "If the user asks about delivery, payment, returns, or how to sell on "
-    "Icyuzi, give a short factual answer.\n\n"
-    "{history}"
-    "User: {message}"
-)
-
-_OFFLINE_FALLBACK = {
-    'en': "I can't reach the AI brain right now — please try again in a moment.",
-    'rw': "Ubu sinshobora gufata ubwenge bw'ubukorano — gerageza nyuma y'umunota.",
+_CANNED = {
+    'greeting': {
+        'en': (
+            "Hello! I'm your Icyuzi shopping assistant — here to help you find "
+            "products, compare prices, discover shops, and answer questions about "
+            "our marketplace. What are you looking for today?"
+        ),
+        'rw': (
+            "Muraho! Ndi umufasha wawe wa Icyuzi — hano kukugira inama ku bicuruzwa, "
+            "gukigereranya ibiciro, kubona amaduka, no gusubiza ibibazo ku isoko ryacu. "
+            "Urashaka iki uyu munsi?"
+        ),
+    },
+    'thanks': {
+        'en': "You're welcome! Let me know if you need anything else.",
+        'rw': "Nta kibazo! Mbwira niba ukeneye ikindi.",
+    },
+    'about': {
+        'en': (
+            "Icyuzi Market is Rwanda's online marketplace — connecting buyers with "
+            "verified local vendors across the country. Browse thousands of products, "
+            "compare prices, and order for delivery anywhere in Rwanda. Visit us at icyuzi.rw."
+        ),
+        'rw': (
+            "Icyuzi Market ni isoko ry'intaneti rya Rwanda — rihuriza abaguzi n'abatugage "
+            "bemewe mu gihugu cyose. Reba ibihumbi by'ibicuruzwa, igereranya ibiciro, "
+            "no gutumiza aho utuye hose mu Rwanda. Tutemere kuri icyuzi.rw."
+        ),
+    },
+    'how_to_buy': {
+        'en': (
+            "Buying on Icyuzi is easy:\n"
+            "1. Search for your product or ask me to find it.\n"
+            "2. Click the product to see details and vendor info.\n"
+            "3. Click 'Buy Now' or contact the vendor via WhatsApp.\n"
+            "4. Pay via MTN MoMo Pay or Airtel Money.\n"
+            "5. Your order is delivered to your location."
+        ),
+        'rw': (
+            "Kugura ku Icyuzi ni byoroshye:\n"
+            "1. Shakisha igicuruzwa cyawe cyangwa unbaze.\n"
+            "2. Kanda igicuruzwa kugirango ubone amakuru n'amakuru y'umuguzi.\n"
+            "3. Kanda 'Gura Ubu' cyangwa ugenesha umuguzi kuri WhatsApp.\n"
+            "4. Ishyura kuri MTN MoMo Pay cyangwa Airtel Money.\n"
+            "5. Igicuruzwa kizagezwa aho utuye."
+        ),
+    },
+    'how_to_sell': {
+        'en': (
+            "Start selling on Icyuzi in minutes!\n"
+            "1. Go to icyuzi.rw and click 'Become a Vendor'.\n"
+            "2. Fill in your shop details and register.\n"
+            "3. Choose a plan: Basic 3,000 RWF/mo | Standard 5,000 RWF/mo | Premium 10,000 RWF/mo.\n"
+            "4. Pay via MoMo — our team will approve your shop.\n"
+            "5. List your products and start selling!"
+        ),
+        'rw': (
+            "Tangira kugurisha ku Icyuzi vuba!\n"
+            "1. Jya kuri icyuzi.rw ukande 'Iyandikishe nk'Umuguzi'.\n"
+            "2. Uzuza amakuru y'iduka ryawe ukwiyandikishe.\n"
+            "3. Hitamo gahunda: Basic 3,000 RWF/ukwezi | Standard 5,000 | Premium 10,000.\n"
+            "4. Ishyura kuri MoMo — itsinda ryacu rizemeze iduka ryawe.\n"
+            "5. Shyiraho ibicuruzwa byawe utangire kugurisha!"
+        ),
+    },
+    'payment': {
+        'en': (
+            "Icyuzi supports MTN MoMo Pay and Airtel Money.\n"
+            "• Dial *182*1*1# or use the MoMo app.\n"
+            "• Send to account: 641647 (Icyuzi Market).\n"
+            "• Include your order number as the payment reference.\n"
+            "You can also pay directly to the vendor's MoMo number shown at checkout."
+        ),
+        'rw': (
+            "Icyuzi ikoresha MTN MoMo Pay na Airtel Money.\n"
+            "• Kanda *182*1*1# cyangwa koresha porogaramu ya MoMo.\n"
+            "• Ohereza kuri konti: 641647 (Icyuzi Market).\n"
+            "• Shyira umubare w'iteka mu bisobanuro by'ubwishyu.\n"
+            "Ushobora no kwishyura kuri numero ya MoMo y'umuguzi igaragara igihe cyo kwishyura."
+        ),
+    },
+    'delivery': {
+        'en': (
+            "Delivery is handled by each individual vendor.\n"
+            "• Kigali: typically 1–3 business days.\n"
+            "• Upcountry: typically 2–5 business days.\n"
+            "• Delivery fees are shown at checkout.\n"
+            "Contact the vendor via WhatsApp to arrange delivery details."
+        ),
+        'rw': (
+            "Ikigega gikorwa n'umuguzi buri wese.\n"
+            "• I Kigali: imyaka 1–3 y'akazi muri rusange.\n"
+            "• Mu turere tw'inyuma: imyaka 2–5 y'akazi.\n"
+            "• Amafaranga y'ikigega aragaragara igihe cyo kwishyura.\n"
+            "Genesha umuguzi kuri WhatsApp guteganya amabwiriza y'ikigega."
+        ),
+    },
+    'returns': {
+        'en': (
+            "Returns are handled directly with the vendor you bought from.\n"
+            "• Contact them via WhatsApp (shown on their shop page).\n"
+            "• Reach out within 48 hours of receiving your order.\n"
+            "• Icyuzi does not currently have a platform-wide return guarantee."
+        ),
+        'rw': (
+            "Gusubiza ibicuruzwa bikorwa directly n'umuguzi wagurishije.\n"
+            "• Batuye kuri WhatsApp (ugaragara ku ipaji y'iduka ryabo).\n"
+            "• Vugisha mu masaa 48 nyuma yo guhabwa igicuruzwa.\n"
+            "• Icyuzi nta garantiya y'isoko yose ifite ubu."
+        ),
+    },
+    'subscription': {
+        'en': (
+            "Icyuzi vendor subscription plans:\n"
+            "• Basic: 3,000 RWF/month — list products, basic visibility.\n"
+            "• Standard: 5,000 RWF/month — more products, enhanced listing.\n"
+            "• Premium: 10,000 RWF/month — unlimited products, top placement, analytics.\n"
+            "Pay via MoMo and our team will activate your plan."
+        ),
+        'rw': (
+            "Gahunda za kwisonera z'abatugage ba Icyuzi:\n"
+            "• Basic: 3,000 RWF/ukwezi — shyiraho ibicuruzwa, kugaragara gusanzwe.\n"
+            "• Standard: 5,000 RWF/ukwezi — ibicuruzwa byinshi, kugaragara gutoroshye.\n"
+            "• Premium: 10,000 RWF/ukwezi — ibicuruzwa nta limite, aho hejuru, isesengura.\n"
+            "Ishyura kuri MoMo kandi itsinda ryacu rizashyiraho gahunda yawe."
+        ),
+    },
+    'clarify': {
+        'en': (
+            "I'd love to help! Could you tell me more about what you're looking for? "
+            "For example: 'Samsung phone under 200,000 RWF', 'shoes for kids', "
+            "'laptop for school', or 'electronics shops in Kigali'."
+        ),
+        'rw': (
+            "Nshimishwa no gufasha! Ushobora kungira amakuru arambuye ku kigo ushaka? "
+            "Urugero: 'Telefoni ya Samsung munsi ya 200,000 RWF', 'inkweto z'abana', "
+            "'mudasobwa y'ishuri', cyangwa 'amaduka y'ikoranabuhanga i Kigali'."
+        ),
+    },
+    'default': {
+        'en': (
+            "I'm here to help you shop smarter on Icyuzi! You can:\n"
+            "• Search products: \"Show me phones under 150,000 RWF\"\n"
+            "• Find shops: \"Electronics shops in Kigali\"\n"
+            "• Compare: \"Compare Samsung A15 vs Tecno Spark\"\n"
+            "• Ask about payment, delivery, returns, or selling\n\n"
+            "What would you like to do?"
+        ),
+        'rw': (
+            "Ndi hano kukugira inama mu kugura neza kuri Icyuzi! Ushobora:\n"
+            "• Shakisha ibicuruzwa: \"Erekana telefoni munsi ya 150,000 RWF\"\n"
+            "• Shakisha amaduka: \"Amaduka y'ikoranabuhanga i Kigali\"\n"
+            "• Gereranya: \"Gereranya Samsung A15 na Tecno Spark\"\n"
+            "• Baza ibibazo ku bwishyu, ikigega, gusubiza, cyangwa kugurisha\n\n"
+            "Urashaka gukora iki?"
+        ),
+    },
 }
 
-_PLATFORM_FAQ_RE = re.compile(
-    r'\b(how\s+(do\s+i|to)|delivery|deliver|pay|payment|momo|airtel|return|refund|'
-    r'sell|vendor|register|subscription|kugura|kwishyura|kugeza|kugurisha|'
-    r'gute|inama)\b',
+_ABOUT_RE = re.compile(
+    r'\b(what\s+(is|are)\s+icyuzi|about\s+icyuzi|tell\s+me\s+about\s+icyuzi|'
+    r'platform|marketplace|ni\s+iki\s+icyuzi|ibikorwa\s+bya\s+icyuzi)\b',
+    re.I,
+)
+_HOW_BUY_RE = re.compile(
+    r'\b(how\s+(do\s+i|to)\s+(buy|order|purchase)|steps?\s+(to|for)\s+buy|'
+    r'guide.*buy|kugura\s+bite|gute\s+kugura)\b',
+    re.I,
+)
+_HOW_SELL_RE = re.compile(
+    r'\b(how\s+(do\s+i|to)\s+(sell|register|become\s+vendor|start\s+selling)|'
+    r'kugurisha\s+bite|gute\s+kugurisha|become\s+a?\s+vendor|start\s+selling)\b',
+    re.I,
+)
+_PAYMENT_RE = re.compile(
+    r'\b(pay|payment|momo|mobile\s+money|airtel|kwishyura|how\s+(do\s+i|to)\s+pay)\b',
+    re.I,
+)
+_DELIVERY_RE = re.compile(
+    r'\b(deliver|delivery|shipping|transport|kugeza|how\s+long.*deliver|when.*arrive)\b',
+    re.I,
+)
+_RETURNS_RE = re.compile(
+    r'\b(return|refund|exchange|cancel|wrong.*order|broken|damaged|gusubiza)\b',
+    re.I,
+)
+_SUBSCRIPTION_RE = re.compile(
+    r'\b(subscription|plan|tier|pricing|monthly|vendor\s+plan|kwisonera|gahunda\s+y|'
+    r'how\s+much.*sell|price\s+to\s+sell)\b',
+    re.I,
+)
+_VAGUE_RE = re.compile(
+    r'^(ndashaka\s+igicuruzwa|i\s+want\s+a\s+product|i\s+want\s+something|'
+    r'ndashaka\s+gugurishwa|show\s+me\s+something|find\s+me\s+something|'
+    r'help\s+me|gufasha|ubufasha)[\s!?,.:]*$',
     re.I,
 )
 
 
+def _rule_based_chat(message, language):
+    """Pure rule-based response engine — no external API calls."""
+    text = (message or '').strip()
+
+    if _GREETING_RE.match(text):
+        return _CANNED['greeting'][language]
+    if _THANKS_RE.search(text) and len(text.split()) <= 5:
+        return _CANNED['thanks'][language]
+    if _ABOUT_RE.search(text):
+        return _CANNED['about'][language]
+    if _HOW_BUY_RE.search(text):
+        return _CANNED['how_to_buy'][language]
+    if _HOW_SELL_RE.search(text):
+        return _CANNED['how_to_sell'][language]
+    if _PAYMENT_RE.search(text):
+        return _CANNED['payment'][language]
+    if _DELIVERY_RE.search(text):
+        return _CANNED['delivery'][language]
+    if _RETURNS_RE.search(text):
+        return _CANNED['returns'][language]
+    if _SUBSCRIPTION_RE.search(text):
+        return _CANNED['subscription'][language]
+    if _VAGUE_RE.match(text) or len(text.split()) <= 2:
+        return _CANNED['clarify'][language]
+    return _CANNED['default'][language]
+
+
 def general_chat(message, language, history_messages):
-    """Free-form Gemini reply, sticky to the session language."""
-    if _PLATFORM_FAQ_RE.search(message or ''):
-        # Cheap path for FAQ-style questions: bypass Gemini and return the
-        # canned platform info — accurate, no hallucination, no quota burn.
-        info = tools.get_platform_info(message)
-        return info.get('text') or _OFFLINE_FALLBACK[language]
-
-    from google.genai import types as gtypes
-    client = _get_client()
-    if client is None:
-        return _OFFLINE_FALLBACK[language]
-
-    lang_label = 'Kinyarwanda' if language == 'rw' else 'English'
-    prompt = _GENERAL_CHAT_TEMPLATE.format(
-        lang_label=lang_label,
-        history=_format_history(history_messages),
-        message=message,
-    )
-    try:
-        resp = client.models.generate_content(
-            model=_MODEL_NAME,
-            contents=prompt,
-            config=gtypes.GenerateContentConfig(
-                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
-            ),
-        )
-        text = (resp.text or '').strip()
-        return text or _OFFLINE_FALLBACK[language]
-    except Exception as exc:
-        logger.exception('general_chat failed: %s', exc)
-        return _OFFLINE_FALLBACK[language]
+    """Rule-based general chat — no external API calls."""
+    return _rule_based_chat(message, language)
 
 
 # ─── Suggestion chips ──────────────────────────────────────────────────── #
