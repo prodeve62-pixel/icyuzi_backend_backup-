@@ -125,9 +125,21 @@ _GREETING_RE = re.compile(
 _SHOP_RE = re.compile(
     r'\b(shops?|stores?|amaduka|iduka|vendors?|sellers?|merchant|dealer)\b', re.I,
 )
+_WHERE_SHOP_RE = re.compile(
+    r'\b(where\s+(can\s+i|do\s+i|to|should\s+i|could\s+i)\s+(get|buy|find|order|purchase)|'
+    r'where\s+(is\s+it\s+available|can\s+i\s+find\s+it|to\s+buy)|'
+    r'aho\s+(nguza|nabona|naguze|bagurisha|bagurishije)|'
+    r'near\s+me|near\s+my\s+(location|place|area)|'
+    r'closest\s+to\s+me|in\s+my\s+area|locally\s+available)\b',
+    re.I,
+)
 _COMPARE_RE = re.compile(
     r'\b(compare|gereranya|vs|versus|hagati|itandukaniro|bungana)\b', re.I,
 )
+
+# Words that make an extracted "product" keyword meaningless — used to detect
+# when we should fall back to the previous search context from history.
+_PRONOUN_WORDS = frozenset({'it', 'this', 'that', 'them', 'one', 'these', 'those', ''})
 _PRODUCT_SEARCH_RE = re.compile(
     r'\b(show|find|search|looking|need|want|buy|get|display|list|recommend|suggest|'
     r'available|have|stock|cheap|affordable|expensive|budget|best|popular|new|latest|'
@@ -170,13 +182,23 @@ _INTENT_STOP_WORDS = frozenset({
     'at', 'to', 'from', 'of', 'on', 'by', 'my', 'your', 'their',
     'erekana', 'shakisha', 'ndashaka', 'nshaka', 'ndifuza', 'reba', 'gura',
     'mfashe', 'gufasha', 'kindly',
+    # pronouns — carrying these into a product search is never useful
+    'it', 'its', 'this', 'that', 'them', 'these', 'those', 'one', 'such',
+    # location/question noise
+    'near', 'nearby', 'closest', 'here', 'there', 'where', 'which',
+    'who', 'just', 'also', 'only', 'really', 'very', 'quite',
 })
 
 _FAQ_START = ('how ', 'what ', 'why ', 'when ', 'where ', 'is ', 'can ', 'tell ', 'does ')
 
 
 def _extract_product_keyword(message):
-    """Strip intent/stop words and return the product-relevant terms."""
+    """Strip intent/stop words and return the product-relevant terms.
+
+    Returns empty string when nothing meaningful remains — callers that need
+    a fallback (e.g. the multi-word product-search branch) handle it themselves,
+    and the history-inheritance path in ai_assistant() fills it from context.
+    """
     words = re.split(r'\s+', (message or '').strip().lower())
     filtered = [
         w.strip('.,!?:;()[]"\'')
@@ -184,7 +206,7 @@ def _extract_product_keyword(message):
         if w.strip('.,!?:;()[]"\'') not in _INTENT_STOP_WORDS
         and len(w.strip('.,!?:;()[]"\'')) > 1
     ]
-    return ' '.join(filtered).strip() or (message or '').strip()
+    return ' '.join(filtered).strip()
 
 
 def _extract_location_hint(text_lower):
@@ -224,7 +246,14 @@ def _heuristic_intent(message):
         return {**_DEFAULT_INTENT, 'intent': 'product_compare',
                 'product': _extract_product_keyword(text)}
 
-    # 4. Shop search
+    # 4a. "Where can I get / buy / find it" → shop search (checked before product
+    #     triggers so "get" in these phrases doesn't fire product_search)
+    if _WHERE_SHOP_RE.search(text):
+        return {**_DEFAULT_INTENT, 'intent': 'shop_search',
+                'product': _extract_product_keyword(text),
+                'location': _extract_location_hint(text_lower)}
+
+    # 4b. Explicit shop keyword
     if _SHOP_RE.search(text):
         return {**_DEFAULT_INTENT, 'intent': 'shop_search',
                 'product': _extract_product_keyword(text),
@@ -244,19 +273,23 @@ def _heuristic_intent(message):
             'location': _extract_location_hint(text_lower),
         }
 
-    # 7. Multi-word phrases that don't start with a question word → product search
+    # 7. Multi-word phrases that don't start with a question word → product search,
+    #    but only when the extracted keyword contains at least one meaningful word
+    #    (prevents "where can I get it near me" from reaching here as product_search).
     words = text.split()
     if len(words) >= 2 and not text_lower.startswith(_FAQ_START):
-        return {
-            **_DEFAULT_INTENT,
-            'intent': 'product_search',
-            'product': _extract_product_keyword(text),
-            'price_range': _extract_implicit_price(text_lower),
-            'location': _extract_location_hint(text_lower),
-        }
+        keyword = _extract_product_keyword(text)
+        if keyword:  # non-empty after stripping stop words
+            return {
+                **_DEFAULT_INTENT,
+                'intent': 'product_search',
+                'product': keyword,
+                'price_range': _extract_implicit_price(text_lower),
+                'location': _extract_location_hint(text_lower),
+            }
 
     # 8. Catch-all → general chat
-    return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': text}
+    return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': ''}
 
 
 # ─── Price range parsing ───────────────────────────────────────────────── #
@@ -720,6 +753,23 @@ def _recent_messages(session, limit=_HISTORY_TURNS):
     return list(reversed(list(qs)))
 
 
+def _inherit_product_from_history(history):
+    """Return the most recent meaningful product keyword from assistant history.
+
+    Used when the current message uses a pronoun ("it", "this", "one") or
+    has no product keyword — the user is referring to the last thing they
+    searched for, so we re-use that context for a better result.
+    """
+    for msg in reversed(history):
+        if msg.role != 'assistant':
+            continue
+        stored = msg.intent if isinstance(msg.intent, dict) else {}
+        product = (stored.get('product') or '').strip().lower()
+        if product and product not in _PRONOUN_WORDS:
+            return stored.get('product', '').strip()
+    return ''
+
+
 # ─── Main router ───────────────────────────────────────────────────────── #
 
 @api_view(['POST'])
@@ -781,6 +831,18 @@ def ai_assistant(request):
     # Classify on the brand-corrected text — improves recall without hiding
     # the original input from the user.
     intent = classify_intent(corrected or cleaned, history_messages=history)
+
+    # Context carry-over: when the user says "it", "this", "one", "where can
+    # I get it" etc., the extracted product keyword is empty or pronoun-only.
+    # In that case, inherit the most recent product keyword from the session so
+    # the assistant keeps searching in context rather than returning garbage.
+    if intent['intent'] in ('product_search', 'shop_search', 'product_compare'):
+        current_product = (intent.get('product') or '').strip().lower()
+        if not current_product or current_product in _PRONOUN_WORDS:
+            inherited = _inherit_product_from_history(history)
+            if inherited:
+                intent = {**intent, 'product': inherited}
+
     logger.info(
         'chat session=%s intent=%s product=%r location=%r',
         session.id, intent['intent'], intent.get('product'), intent.get('location'),
