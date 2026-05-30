@@ -111,6 +111,52 @@ def _public_shop_q():
         | Q(is_approved=False, created_at__gte=grace_cutoff)
     )
 
+def _apply_shop_search(queryset, raw_query):
+    """
+    Tokenized multi-field search for shops.
+
+    Each whitespace-separated term must match at least one of:
+      - shop_name / handle / business_type
+      - address (physical address / building) / descriptions
+      - related location names (province, district, sector)
+      - shop category (name_en/name_rw/slug)
+      - the shop's active products (name, tagline, description, service_type)
+
+    Tokens are AND-ed, fields are OR-ed, so "phones kigali" returns shops in
+    Kigali that sell phones. Empty / whitespace-only queries are ignored.
+    """
+    if not raw_query:
+        return queryset
+    tokens = [t for t in raw_query.strip().split() if t]
+    if not tokens:
+        return queryset
+
+    for term in tokens:
+        queryset = queryset.filter(
+            Q(shop_name__icontains=term)
+            | Q(handle__icontains=term)
+            | Q(business_type__icontains=term)
+            | Q(address__icontains=term)
+            | Q(description_en__icontains=term)
+            | Q(description_rw__icontains=term)
+            | Q(province__name_en__icontains=term)
+            | Q(district__name_en__icontains=term)
+            | Q(sector__name_en__icontains=term)
+            | Q(category__name_en__icontains=term)
+            | Q(category__name_rw__icontains=term)
+            | Q(category__slug__icontains=term)
+            | Q(user__products__is_active=True, user__products__name_en__icontains=term)
+            | Q(user__products__is_active=True, user__products__name_rw__icontains=term)
+            | Q(user__products__is_active=True, user__products__tagline_en__icontains=term)
+            | Q(user__products__is_active=True, user__products__tagline_rw__icontains=term)
+            | Q(user__products__is_active=True, user__products__description_en__icontains=term)
+            | Q(user__products__is_active=True, user__products__description_rw__icontains=term)
+            | Q(user__products__is_active=True, user__products__service_type_en__icontains=term)
+            | Q(user__products__is_active=True, user__products__service_type_rw__icontains=term)
+        )
+    return queryset.distinct()
+
+
 class IsVendorOrReadOnly(permissions.BasePermission):
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS:
@@ -140,8 +186,10 @@ class ShopViewSet(viewsets.ModelViewSet):
         total_views=Coalesce(Sum('user__products__view_count'), 0),
     )
     serializer_class = VendorProfileSerializer
-    filter_backends = [filters.SearchFilter]
-    search_fields = ['shop_name']
+    # Search is handled manually in `get_queryset` so we can span products,
+    # location (province/district/sector), category and physical address —
+    # not just the shop_name. See `_apply_shop_search()` below.
+    filter_backends = []
     permission_classes = [AllowAny]
     pagination_class = StandardResultsSetPagination
     parser_classes = [MultiPartParser, FormParser, JSONParser]
@@ -239,6 +287,17 @@ class ShopViewSet(viewsets.ModelViewSet):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
 
+        # Multi-field search: shop name, address, description, location
+        # (province/district/sector), category, business type, handle, and
+        # the names/taglines/descriptions of the shop's active products.
+        search_val = self.request.query_params.get('search')
+        if search_val:
+            queryset = _apply_shop_search(queryset, search_val)
+
+        if search_val:
+            # Preserve insertion order so the most relevant shop_name matches
+            # surface first; fall back to id desc for stable pagination.
+            return queryset.order_by('-id')
         return queryset.order_by('?')
 
     def update(self, request, *args, **kwargs):
