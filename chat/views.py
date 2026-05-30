@@ -241,6 +241,12 @@ def _heuristic_intent(message):
     if _THANKS_RE.search(text) and len(text.split()) <= 5:
         return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': ''}
 
+    # 2.5. Help / usage guide — "help", "i need help", "what can you do", "ubufasha" etc.
+    #      Only short-circuits when there is no real product keyword left after stripping
+    #      stop words, so "help me find a laptop" still falls through to product_search.
+    if _HELP_RE.search(text) and not _extract_product_keyword(text):
+        return {**_DEFAULT_INTENT, 'intent': 'general_chat', 'product': ''}
+
     # 3. Compare — high-precision early check
     if _COMPARE_RE.search(text):
         return {**_DEFAULT_INTENT, 'intent': 'product_compare',
