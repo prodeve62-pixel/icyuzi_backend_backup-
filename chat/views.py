@@ -479,6 +479,46 @@ _CANNED = {
             "Urashaka gukora iki?"
         ),
     },
+    'help': {
+        'en': (
+            "Here's how to get the best out of me — just type naturally:\n\n"
+            "🔎 FIND A PRODUCT\n"
+            "   • \"iPhone 13\"  •  \"laptop for school\"  •  \"kids shoes\"\n"
+            "   • Add a budget: \"phone under 200000\" or \"cheap headphones\"\n"
+            "   Keywords: find, show me, looking for, I want, search\n\n"
+            "🏪 FIND A SHOP\n"
+            "   • \"electronics shops in Kigali\"  •  \"where can I buy a TV\"\n"
+            "   • \"shops near me\"  •  \"who sells laptops\"\n"
+            "   Keywords: shop, store, where, near me, who sells\n\n"
+            "⚖️ COMPARE PRODUCTS\n"
+            "   • \"compare Samsung A15 vs Tecno Spark\"\n"
+            "   Keywords: compare, vs, difference between\n\n"
+            "💬 ASK ABOUT ICYUZI\n"
+            "   • How to buy / how to sell / payment / delivery / returns\n"
+            "   • Vendor plans & pricing\n\n"
+            "💡 TIP: mention a price (\"under 100000\"), a place (\"in Kigali\"), "
+            "or a brand to get sharper results."
+        ),
+        'rw': (
+            "Dore uko wanyungukiramo neza — andika mu buryo busanzwe:\n\n"
+            "🔎 SHAKISHA IGICURUZWA\n"
+            "   • \"iPhone 13\"  •  \"mudasobwa y'ishuri\"  •  \"inkweto z'abana\"\n"
+            "   • Ongeraho igiciro: \"telefoni munsi ya 200000\" cyangwa \"udufungasho duhendutse\"\n"
+            "   Amagambo y'ingenzi: shakisha, nyereka, ndashaka, nshaka\n\n"
+            "🏪 SHAKISHA IDUKA\n"
+            "   • \"amaduka y'ikoranabuhanga i Kigali\"  •  \"aho nagura televiziyo\"\n"
+            "   • \"amaduka ari hafi yanjye\"  •  \"ninde ugurisha mudasobwa\"\n"
+            "   Amagambo y'ingenzi: iduka, amaduka, aho, hafi, ninde ugurisha\n\n"
+            "⚖️ GERERANYA IBICURUZWA\n"
+            "   • \"gereranya Samsung A15 na Tecno Spark\"\n"
+            "   Amagambo y'ingenzi: gereranya, na, itandukaniro\n\n"
+            "💬 BAZA KU CYUZI\n"
+            "   • Uko bagura / uko bagurisha / ubwishyu / kugeza / gusubiza\n"
+            "   • Gahunda z'abacuruzi n'ibiciro\n\n"
+            "💡 INAMA: vuga igiciro (\"munsi ya 100000\"), ahantu (\"i Kigali\"), "
+            "cyangwa izina ry'igicuruzwa kugira ngo ubone ibisubizo byiza."
+        ),
+    },
 }
 
 _ABOUT_RE = re.compile(
@@ -519,6 +559,15 @@ _VAGUE_RE = re.compile(
     r'help\s+me|gufasha|ubufasha)[\s!?,.:]*$',
     re.I,
 )
+# "What can you do / how do I use this / what keywords" → show the usage guide.
+_HELP_RE = re.compile(
+    r'\b(what\s+can\s+you\s+do|what\s+do\s+you\s+do|how\s+(do\s+i|to)\s+use\s+(you|this)|'
+    r'how\s+can\s+you\s+help|what\s+(keywords?|commands?|can\s+i\s+ask)|'
+    r'help|guide|menu|options|instructions?|'
+    r'ushobora\s+iki|ukora\s+iki|nakoresha\s+(ute|gute)|amagambo\s+yo\s+gukoresha|'
+    r'gufasha|umfashe|mfasha|dufashe|ubufasha|ubuyobozi|amabwiriza)\b',
+    re.I,
+)
 
 
 def _rule_based_chat(message, language):
@@ -543,6 +592,8 @@ def _rule_based_chat(message, language):
         return _CANNED['returns'][language]
     if _SUBSCRIPTION_RE.search(text):
         return _CANNED['subscription'][language]
+    if _HELP_RE.search(text):
+        return _CANNED['help'][language]
     if _VAGUE_RE.match(text) or len(text.split()) <= 2:
         return _CANNED['clarify'][language]
     return _CANNED['default'][language]
