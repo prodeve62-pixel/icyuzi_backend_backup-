@@ -83,6 +83,7 @@ INSTALLED_APPS = [
     'shares',
     'reports',
     'bookings',
+    'support',
 ]
 
 MIDDLEWARE = [

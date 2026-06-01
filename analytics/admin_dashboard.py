@@ -541,18 +541,61 @@ def dashboard_finance(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, IsAdminRole])
 def dashboard_support(request):
-    # No support-ticket model exists yet. Spec: "If your platform has no
-    # ticketing system yet, return all four values as null and the dashboard
-    # will render an empty state for that card."
+    """Support overview card — pulls live counts from the `support` app."""
+    from django.db.models import Avg, F, ExpressionWrapper, DurationField
+    from support.models import SupportTicket, SupportTicketRating
+
+    now = timezone.now()
+    last_30 = now - timedelta(days=30)
+    prev_30 = now - timedelta(days=60)
+
+    def pct_change(curr, prev):
+        if not prev:
+            return None
+        return round(((curr - prev) / prev) * 100, 1)
+
+    open_now = SupportTicket.objects.filter(status__in=['OPEN', 'IN_PROGRESS']).count()
+    open_prev = SupportTicket.objects.filter(
+        status__in=['OPEN', 'IN_PROGRESS'], created_at__lt=last_30
+    ).count()
+
+    resolved_30 = SupportTicket.objects.filter(
+        status__in=['RESOLVED', 'CLOSED'], resolved_at__gte=last_30
+    ).count()
+    resolved_prev = SupportTicket.objects.filter(
+        status__in=['RESOLVED', 'CLOSED'], resolved_at__gte=prev_30, resolved_at__lt=last_30
+    ).count()
+
+    responded_qs = SupportTicket.objects.filter(
+        first_response_at__isnull=False, created_at__gte=last_30
+    ).annotate(
+        response_delta=ExpressionWrapper(F('first_response_at') - F('created_at'), output_field=DurationField())
+    )
+    avg_resp = responded_qs.aggregate(avg=Avg('response_delta')).get('avg')
+    avg_hours = round(avg_resp.total_seconds() / 3600, 1) if avg_resp else None
+
+    responded_prev_qs = SupportTicket.objects.filter(
+        first_response_at__isnull=False, created_at__gte=prev_30, created_at__lt=last_30
+    ).annotate(
+        response_delta=ExpressionWrapper(F('first_response_at') - F('created_at'), output_field=DurationField())
+    )
+    avg_resp_prev = responded_prev_qs.aggregate(avg=Avg('response_delta')).get('avg')
+    avg_hours_prev = round(avg_resp_prev.total_seconds() / 3600, 1) if avg_resp_prev else None
+
+    csat = SupportTicketRating.objects.filter(created_at__gte=last_30).aggregate(avg=Avg('score')).get('avg')
+    csat_prev = SupportTicketRating.objects.filter(
+        created_at__gte=prev_30, created_at__lt=last_30
+    ).aggregate(avg=Avg('score')).get('avg')
+
     return Response({
-        'open_tickets': None,
-        'open_tickets_change': None,
-        'resolved_tickets': None,
-        'resolved_tickets_change': None,
-        'avg_response_time': None,
-        'avg_response_time_change': None,
-        'csat_score': None,
-        'csat_score_change': None,
+        'open_tickets': open_now,
+        'open_tickets_change': pct_change(open_now, open_prev),
+        'resolved_tickets': resolved_30,
+        'resolved_tickets_change': pct_change(resolved_30, resolved_prev),
+        'avg_response_time': avg_hours,           # hours
+        'avg_response_time_change': pct_change(avg_hours or 0, avg_hours_prev or 0) if avg_hours_prev else None,
+        'csat_score': round(float(csat), 2) if csat is not None else None,
+        'csat_score_change': pct_change(float(csat or 0), float(csat_prev or 0)) if csat_prev else None,
     })
 
 
