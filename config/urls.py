@@ -59,6 +59,8 @@ urlpatterns = [
     path('api/admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role'),
     # Finance — per-vendor subscription renewal reminder email
     path('api/finance/subscriptions/<int:vendor_id>/remind/', remind_vendor_renewal, name='finance_remind_renewal'),
+    # Finance — OpEx ledger (BusinessExpense CRUD + monthly summary)
+    path('api/finance/', include('finance.urls')),
     path('api/', include('products.urls')),
     path('api/', include('orders.urls')),
     path('api/', include('locations.urls')),
