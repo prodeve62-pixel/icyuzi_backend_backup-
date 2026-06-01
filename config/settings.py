@@ -313,6 +313,7 @@ CORS_ALLOWED_ORIGINS = [
     "https://icyuzi.rw",
     "https://icyuzi-backend-production.up.railway.app",
     "https://icyuzi-frontend.vercel.app",
+    "https://icyuzi-frontend.nizeyelie25.workers.dev",
     "http://localhost:3000",
     "http://localhost:5173",
 ]
