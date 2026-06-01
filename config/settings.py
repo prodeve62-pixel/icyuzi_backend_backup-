@@ -411,25 +411,41 @@ CSRF_TRUSTED_ORIGINS = [
 # (HttpOnly=False on this cookie is intentional and safe; the cookie
 # itself does not authorise anything on its own.)
 CSRF_COOKIE_HTTPONLY = False
-CSRF_COOKIE_SAMESITE = 'Lax'
-# In production the API runs at api.icyuzi.rw and the frontend at
-# www.icyuzi.rw — both share .icyuzi.rw, so a cookie set with that
-# domain is sent on requests to either.
-if not DEBUG:
-    CSRF_COOKIE_DOMAIN = '.icyuzi.rw'
+# SameSite=None allows the cookie on cross-site fetches from the frontend
+# (Cloudflare Workers, *.workers.dev, or any custom domain whose
+# registrable domain differs from the API host). Requires Secure=True,
+# which CSRF_COOKIE_SECURE inherits from DEBUG below.
+CSRF_COOKIE_SAMESITE = 'None'
+CSRF_COOKIE_SECURE = not DEBUG
+# Domain is intentionally NOT set: the browser scopes the cookie to
+# whichever host the backend actually responds from (the Railway
+# domain, or api.icyuzi.rw if a custom domain is configured). Setting
+# Domain=.icyuzi.rw causes browsers to reject the Set-Cookie when the
+# response host isn't under .icyuzi.rw.
 
 # ============================================================================
 # JWT COOKIE AUTH (Phase 1 of the localStorage → HttpOnly migration)
 # ----------------------------------------------------------------------------
 # The backend issues access_token + refresh_token cookies in addition to the
 # JSON token body that the current frontend reads. These settings control
-# the cookie attributes. Production sets them on the parent .icyuzi.rw
-# domain so they're sent on requests to both api.icyuzi.rw and
-# www.icyuzi.rw. Local dev leaves the domain unset so localhost works.
+# the cookie attributes.
+#
+# SameSite=None is required because the production frontend is hosted on
+# Cloudflare Workers under a domain whose registrable domain differs from
+# the API host (e.g. www.icyuzi.rw → icyuzi-backend-production.up.railway.app
+# is cross-site). Modern browsers strip SameSite=Lax cookies on those
+# cross-site fetches, so the login response's Set-Cookie would be silently
+# dropped on the next request. Secure=True is mandatory whenever
+# SameSite=None and is already provided via JWT_COOKIE_SECURE.
+#
+# Domain is left at None so the browser scopes the cookie to whichever
+# host the backend responds from. Setting Domain=.icyuzi.rw caused the
+# browser to reject every Set-Cookie coming from the Railway domain
+# (since up.railway.app isn't under .icyuzi.rw).
 # ============================================================================
 JWT_COOKIE_SECURE = not DEBUG  # only sent over HTTPS in production
-JWT_COOKIE_SAMESITE = 'Lax'    # blocks CSRF on top-level cross-site requests
-JWT_COOKIE_DOMAIN = '.icyuzi.rw' if not DEBUG else None
+JWT_COOKIE_SAMESITE = 'None' if not DEBUG else 'Lax'
+JWT_COOKIE_DOMAIN = None
 
 # Jazzmin Settings
 JAZZMIN_SETTINGS = {
