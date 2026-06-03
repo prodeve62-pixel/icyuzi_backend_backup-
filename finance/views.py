@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import os
 
@@ -40,15 +40,25 @@ def _to_rwf(amount, currency, rate):
     return Decimal(amount)
 
 
-def _month_range(today):
-    """Return (start_of_month, today, start_of_prev_month, end_of_prev_month)."""
-    start = today.replace(day=1)
-    if start.month == 1:
-        prev_start = start.replace(year=start.year - 1, month=12)
-    else:
-        prev_start = start.replace(month=start.month - 1)
-    prev_end = start  # exclusive
-    return start, today, prev_start, prev_end
+def _parse_date(raw):
+    """Return a `date` parsed from YYYY-MM-DD, or None on bad input."""
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw, '%Y-%m-%d').date()
+    except (ValueError, TypeError):
+        return None
+
+
+def _previous_period_bounds(start, end):
+    """For a [start, end] window of N days, return the equally-sized window
+    immediately preceding it. Used to compute the period-over-period
+    comparison chip. Returns (prev_start, prev_end) inclusive on both ends.
+    """
+    span_days = (end - start).days
+    prev_end = start - timedelta(days=1)
+    prev_start = prev_end - timedelta(days=span_days)
+    return prev_start, prev_end
 
 
 class BusinessExpenseViewSet(viewsets.ModelViewSet):
@@ -72,48 +82,67 @@ class BusinessExpenseViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=('get',), url_path='monthly-summary')
     def monthly_summary(self, request):
         """
-        Current-month financial overview. Everything is normalised into RWF
-        for headline numbers using the USD_TO_RWF_RATE env var (default
-        1300 RWF/USD). The per-currency breakdown is retained for full
-        transparency about what's been spent in which currency.
+        Financial overview for an optional date window.
 
-        Response shape:
-        {
-          "month": "2026-06",
-          "as_of": "2026-06-02",
-          "usd_to_rwf_rate": "1300",
-          "expense": {
-            "total_rwf": "245000.00",
-            "previous_month_total_rwf": "180000.00",
-            "mom_change_pct": 36.11,             // null if no prior month
-            "by_category": [
-              {"category": "Marketing", "total_rwf": "150000.00",
-               "share_pct": 61.22, "count": 3},
-              ...
-            ],
-            "top_category": "Marketing",
-            "by_currency": [
-              {"currency": "RWF", "total": "215000.00", "count": 7, ...},
-              {"currency": "USD", "total": "23.08", "total_rwf": "30000.00", ...}
-            ]
-          },
-          "revenue": {
-            "total_rwf": "173000.00",            // approved subscriptions
-            "count": 127                         // approved subscriptions
-          },
-          "net": {
-            "rwf": "-72000.00"                   // revenue - expense
-          }
-        }
+        Query params (all optional, both must be valid YYYY-MM-DD or the
+        bound is ignored):
+          ?start=YYYY-MM-DD&end=YYYY-MM-DD
+
+        When BOTH bounds are missing the response covers ALL TIME — every
+        expense in the ledger and every approved subscription ever. That's
+        the sensible default because a brand-new admin landing on the
+        page wants to know the cumulative state, not "what changed
+        today." Date filters are the override, not the baseline.
+
+        When a window is provided AND it's exactly the current calendar
+        month, the response includes a period-over-period comparison
+        (mom_change_pct) against the immediately preceding equal-length
+        window. For "all time" or arbitrary ranges, the comparison field
+        is null since "previous all-time" is meaningless.
+
+        Amounts in different currencies are normalised into RWF using the
+        USD_TO_RWF_RATE env var (default 1300) so a single headline
+        number is meaningful. The per-currency breakdown is retained so
+        the admin can see exactly what was spent in which currency.
         """
         today = date.today()
-        start, today_dt, prev_start, prev_end = _month_range(today)
         rate = _usd_to_rwf_rate()
 
-        # --- Current-month expenses, grouped by (currency, category) ---
+        # --- Resolve the requested window ---
+        raw_start = request.query_params.get('start')
+        raw_end = request.query_params.get('end')
+        start = _parse_date(raw_start)
+        end = _parse_date(raw_end)
+
+        # Period label drives the UI's KPI subtitle ("This month",
+        # "Custom range", "All time", etc.) without the frontend having
+        # to re-derive it.
+        if start and end:
+            period_label = 'Custom range'
+            # Detect "current calendar month" so the MoM chip stays
+            # meaningful for the most common preset.
+            if start == today.replace(day=1) and end == today:
+                period_label = 'This month'
+        elif start and not end:
+            end = today
+            period_label = 'From start date'
+        elif end and not start:
+            start = end.replace(day=1)
+            period_label = 'Up to end date'
+        else:
+            start = None
+            end = None
+            period_label = 'All time'
+
+        # --- Build expense queryset, applying the optional window ---
+        expense_qs = BusinessExpense.objects.all()
+        if start:
+            expense_qs = expense_qs.filter(date_incurred__gte=start)
+        if end:
+            expense_qs = expense_qs.filter(date_incurred__lte=end)
+
         rows = list(
-            BusinessExpense.objects
-            .filter(date_incurred__gte=start, date_incurred__lte=today_dt)
+            expense_qs
             .values('currency', 'category')
             .annotate(total=Sum('amount'), count=Count('id'))
         )
@@ -150,22 +179,23 @@ class BusinessExpenseViewSet(viewsets.ModelViewSet):
             category_totals_rwf[cat]['count'] += row['count']
             grand_total_rwf += rwf_total
 
-        # --- Previous month expense total (RWF, for MoM comparison) ---
-        prev_total_rwf = Decimal('0')
-        for row in (
-            BusinessExpense.objects
-            .filter(date_incurred__gte=prev_start, date_incurred__lt=prev_end)
-            .values('currency')
-            .annotate(total=Sum('amount'))
-        ):
-            prev_total_rwf += _to_rwf(row['total'], row['currency'], rate)
-
+        # --- Period-over-period comparison (only when a window is set) ---
         mom_change_pct = None
-        if prev_total_rwf > 0:
-            mom_change_pct = float(
-                ((grand_total_rwf - prev_total_rwf) / prev_total_rwf) * 100
-            )
-            mom_change_pct = round(mom_change_pct, 2)
+        prev_total_rwf = Decimal('0')
+        if start and end:
+            prev_start, prev_end = _previous_period_bounds(start, end)
+            for row in (
+                BusinessExpense.objects
+                .filter(date_incurred__gte=prev_start, date_incurred__lte=prev_end)
+                .values('currency')
+                .annotate(total=Sum('amount'))
+            ):
+                prev_total_rwf += _to_rwf(row['total'], row['currency'], rate)
+            if prev_total_rwf > 0:
+                mom_change_pct = round(
+                    float(((grand_total_rwf - prev_total_rwf) / prev_total_rwf) * 100),
+                    2,
+                )
 
         # --- Category breakdown sorted heaviest first with share% ---
         by_category = []
@@ -208,28 +238,31 @@ class BusinessExpenseViewSet(viewsets.ModelViewSet):
                 ],
             })
 
-        # --- Subscription revenue for the current month (RWF only) ---
-        revenue_agg = (
-            VendorSubscription.objects
-            .filter(
-                status='APPROVED',
-                approved_at__date__gte=start,
-                approved_at__date__lte=today_dt,
-            )
-            .aggregate(total=Sum('amount'), count=Count('id'))
-        )
+        # --- Subscription revenue for the same window ---
+        revenue_qs = VendorSubscription.objects.filter(status='APPROVED')
+        if start:
+            revenue_qs = revenue_qs.filter(approved_at__date__gte=start)
+        if end:
+            revenue_qs = revenue_qs.filter(approved_at__date__lte=end)
+        revenue_agg = revenue_qs.aggregate(total=Sum('amount'), count=Count('id'))
         revenue_total = revenue_agg['total'] or Decimal('0')
         revenue_count = revenue_agg['count'] or 0
 
         net_rwf = revenue_total - grand_total_rwf
 
         return Response({
-            'month': start.isoformat()[:7],
-            'as_of': today_dt.isoformat(),
+            'period': {
+                'start': start.isoformat() if start else None,
+                'end': end.isoformat() if end else None,
+                'label': period_label,
+            },
+            # Legacy compatibility — older frontend reads `month` and `as_of`.
+            'month': start.isoformat()[:7] if start else None,
+            'as_of': today.isoformat(),
             'usd_to_rwf_rate': str(rate),
             'expense': {
                 'total_rwf': str(grand_total_rwf),
-                'previous_month_total_rwf': str(prev_total_rwf),
+                'previous_period_total_rwf': str(prev_total_rwf),
                 'mom_change_pct': mom_change_pct,
                 'by_category': by_category,
                 'top_category': top_category,
@@ -242,7 +275,7 @@ class BusinessExpenseViewSet(viewsets.ModelViewSet):
             'net': {
                 'rwf': str(net_rwf),
             },
-            # Legacy field name kept for any older client still polling.
-            # New frontend should read `expense.by_currency`.
+            # Legacy alias retained for any older client still polling.
             'currencies': by_currency,
         })
+
