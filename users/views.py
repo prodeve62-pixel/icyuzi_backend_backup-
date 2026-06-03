@@ -12,7 +12,7 @@ from django.core.cache import cache
 from django.core.mail import send_mail
 from django.conf import settings
 from django.utils import timezone
-from django.db.models import Sum, Count, Q
+from django.db.models import Sum, Count, Q, F
 from django.db.models.functions import TruncDate, Coalesce
 from datetime import timedelta
 import logging
@@ -982,7 +982,7 @@ def get_all_vendors(request):
                 filter=Q(user__products__is_active=True),
                 distinct=True,
             ),
-            total_views=Coalesce(Sum('user__products__view_count'), 0),
+            total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
         ).order_by('-created_at')
         serializer = VendorProfileSerializer(vendors, many=True, context={'request': request})
         return Response(serializer.data)
