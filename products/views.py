@@ -183,7 +183,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             filter=Q(user__products__is_active=True),
             distinct=True,
         ),
-        total_views=Coalesce(Sum('user__products__view_count'), 0),
+        total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
     )
     serializer_class = VendorProfileSerializer
     # Search is handled manually in `get_queryset` so we can span products,
@@ -226,7 +226,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
+                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
             )
             if user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}:
                 return _write_qs
@@ -240,7 +240,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                 filter=Q(user__products__is_active=True),
                 distinct=True,
             ),
-            total_views=Coalesce(Sum('user__products__view_count'), 0),
+            total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
         )
         user = getattr(self.request, 'user', None)
 
@@ -341,7 +341,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
+                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
             ),
             pk=kwargs.get(self.lookup_field, kwargs.get('pk'))
         )
@@ -375,7 +375,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
+                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
             ).get(user=request.user)
         except VendorProfile.DoesNotExist:
             return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
@@ -400,7 +400,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
+                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
             ),
             handle__iexact=handle
         )
@@ -439,7 +439,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
+                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
             ),
             user__username__iexact=username,
         )
@@ -498,7 +498,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=Coalesce(Sum('user__products__view_count'), 0),
+                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
             )
             .filter(
                 vendor_tier='PREMIUM',
