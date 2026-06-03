@@ -21,15 +21,17 @@ User = get_user_model()
 # Agent referral commission schedule (RWF paid by Icyuzi to the agent,
 # NOT a fee charged to the vendor).  Keys match VendorSubscription.PACKAGE_PRICES.
 COMMISSION_MAP = {
-    3000:  1000,
-    5000:  1500,
-    10000: 2000,
+    3000:  1000,   # retired BASIC tier — historical only
+    5000:  1500,   # Basic (STANDARD)
+    10000: 2000,   # VIP (PREMIUM)
+    40000: 6000,   # Enterprise (BUSINESS)
 }
 
 PLAN_LABELS = {
-    'BASIC':    'VIP Basic – 3,000 RWF/month',
-    'STANDARD': 'VIP Standard – 5,000 RWF/month',
-    'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+    'STANDARD': 'Basic – 5,000 RWF/month',
+    'PREMIUM':  'VIP – 10,000 RWF/month',
+    'BUSINESS': 'Enterprise – 40,000 RWF/month',
+    'BASIC':    'Basic (legacy) – 3,000 RWF/month',
 }
 
 
@@ -300,7 +302,7 @@ def admin_agent_detail(request, agent_id):
         'total_commission': pending + total_paid,
         # Nested data (compact summary — full paginated lists via sub-routes)
         'claimed_places': claimed_places,
-        'commission_schedule': {'3000': 1000, '5000': 1500, '10000': 2000},
+        'commission_schedule': {'5000': 1500, '10000': 2000, '40000': 6000, '3000': 1000},
         'vendors': vendor_rows,
     })
 

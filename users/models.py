@@ -257,10 +257,15 @@ class VendorSubscription(models.Model):
     """
     Vendor subscription model for Ifatabuguzi system
     Packages:
-      - VIP Basic: 3,000 RWF/month
-      - VIP Standard: 5,000 RWF/month
-      - VIP Premium: 10,000 RWF/month
+      - Basic (key: STANDARD): 5,000 RWF/month
+      - VIP   (key: PREMIUM):  10,000 RWF/month
+      - Enterprise (key: BUSINESS): 40,000 RWF/month — everything VIP
     Payment: MTN MoMo Pay - 641647 (Elie)
+
+    Historical: the legacy BASIC=3,000 RWF/month tier was retired in
+    June 2026. Existing BASIC rows are migrated to STANDARD by
+    migration 0041_retire_basic_tier; the BASIC choice is kept in the
+    enum so historical reads of old data don't blow up.
     """
     STATUS_CHOICES = (
         ('PENDING', 'Pending'),
@@ -269,18 +274,21 @@ class VendorSubscription(models.Model):
     )
 
     PACKAGE_CHOICES = (
-        ('BASIC',       'VIP Basic - 3,000 RWF/month'),
-        ('STANDARD',    'VIP Standard - 5,000 RWF/month'),
-        ('PREMIUM',     'VIP Premium - 10,000 RWF/month'),
-        ('BUSINESS',    'Business Premium - 40,000 RWF/month'),
+        ('STANDARD',    'Basic - 5,000 RWF/month'),
+        ('PREMIUM',     'VIP - 10,000 RWF/month'),
+        ('BUSINESS',    'Enterprise - 40,000 RWF/month'),
         ('FREE_TRIAL',  'Free Trial - 0 RWF'),
+        # Retired tier. Choice kept so existing rows still validate;
+        # new subscriptions cannot select it (the choice is omitted from
+        # the customer-facing serializer).
+        ('BASIC',       'Basic (retired) - 3,000 RWF/month'),
     )
 
     # ── Icyuzi Kinyarwanda Agreement: canonical pricing tiers ────────────────
     # All subscription pricing logic must reference this dict — never hardcode
-    # amounts in views or serializers.
+    # amounts in views or serializers. The retired BASIC tier is intentionally
+    # absent: no new subscription should be sold at 3,000 RWF.
     PACKAGE_PRICES = {
-        'BASIC':     3000,
         'STANDARD':  5000,
         'PREMIUM':   10000,
         'BUSINESS':  40000,

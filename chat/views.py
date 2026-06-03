@@ -380,7 +380,7 @@ _CANNED = {
             "Start selling on Icyuzi in minutes!\n"
             "1. Go to icyuzi.rw and click 'Become a Vendor'.\n"
             "2. Fill in your shop details and register.\n"
-            "3. Choose a plan: Basic 3,000 RWF/mo | Standard 5,000 RWF/mo | Premium 10,000 RWF/mo.\n"
+            "3. Choose a plan: Basic 5,000 RWF/mo | VIP 10,000 RWF/mo | Enterprise 40,000 RWF/mo.\n"
             "4. Pay via MoMo — our team will approve your shop.\n"
             "5. List your products and start selling!"
         ),
@@ -388,7 +388,7 @@ _CANNED = {
             "Tangira kugurisha ku Icyuzi vuba!\n"
             "1. Jya kuri icyuzi.rw ukande 'Iyandikishe nk'Umuguzi'.\n"
             "2. Uzuza amakuru y'iduka ryawe ukwiyandikishe.\n"
-            "3. Hitamo gahunda: Basic 3,000 RWF/ukwezi | Standard 5,000 | Premium 10,000.\n"
+            "3. Hitamo gahunda: Basic 5,000 RWF/ukwezi | VIP 10,000 | Enterprise 40,000.\n"
             "4. Ishyura kuri MoMo — itsinda ryacu rizemeze iduka ryawe.\n"
             "5. Shyiraho ibicuruzwa byawe utangire kugurisha!"
         ),
@@ -442,16 +442,16 @@ _CANNED = {
     'subscription': {
         'en': (
             "Icyuzi vendor subscription plans:\n"
-            "• Basic: 3,000 RWF/month — list products, basic visibility.\n"
-            "• Standard: 5,000 RWF/month — more products, enhanced listing.\n"
-            "• Premium: 10,000 RWF/month — unlimited products, top placement, analytics.\n"
+            "• Basic: 5,000 RWF/month — list products, enhanced listing.\n"
+            "• VIP: 10,000 RWF/month — unlimited products, top placement, delivery integration.\n"
+            "• Enterprise: 40,000 RWF/month — everything VIP plus priority support and featured-brand placement, ideal for big businesses.\n"
             "Pay via MoMo and our team will activate your plan."
         ),
         'rw': (
             "Gahunda za kwisonera z'abatugage ba Icyuzi:\n"
-            "• Basic: 3,000 RWF/ukwezi — shyiraho ibicuruzwa, kugaragara gusanzwe.\n"
-            "• Standard: 5,000 RWF/ukwezi — ibicuruzwa byinshi, kugaragara gutoroshye.\n"
-            "• Premium: 10,000 RWF/ukwezi — ibicuruzwa nta limite, aho hejuru, isesengura.\n"
+            "• Basic: 5,000 RWF/ukwezi — shyiraho ibicuruzwa, kugaragara gutoroshye.\n"
+            "• VIP: 10,000 RWF/ukwezi — ibicuruzwa nta limite, aho hejuru, gutangaza.\n"
+            "• Enterprise: 40,000 RWF/ukwezi — byose VIP itanga, ubufasha bw'ubwato n'ahantu hashishikajwe, ku bigo binini.\n"
             "Ishyura kuri MoMo kandi itsinda ryacu rizashyiraho gahunda yawe."
         ),
     },

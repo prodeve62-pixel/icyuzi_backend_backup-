@@ -423,19 +423,9 @@ def get_subscription_status(request):
                     12: {'discount_percent': 20, 'label': '12 months – 20% off'},
                 },
                 'packages': {
-                    'BASIC': {
-                        'monthly_price': 3000,
-                        'label': 'VIP Basic',
-                        'multi_month_prices': {
-                            1:  3000,
-                            3:  round(3000 * 3 * 0.90),
-                            6:  round(3000 * 6 * 0.85),
-                            12: round(3000 * 12 * 0.80),
-                        },
-                    },
                     'STANDARD': {
                         'monthly_price': 5000,
-                        'label': 'VIP Standard',
+                        'label': 'Basic',
                         'multi_month_prices': {
                             1:  5000,
                             3:  round(5000 * 3 * 0.90),
@@ -445,12 +435,22 @@ def get_subscription_status(request):
                     },
                     'PREMIUM': {
                         'monthly_price': 10000,
-                        'label': 'VIP Premium',
+                        'label': 'VIP',
                         'multi_month_prices': {
                             1:  10000,
                             3:  round(10000 * 3 * 0.90),
                             6:  round(10000 * 6 * 0.85),
                             12: round(10000 * 12 * 0.80),
+                        },
+                    },
+                    'BUSINESS': {
+                        'monthly_price': 40000,
+                        'label': 'Enterprise',
+                        'multi_month_prices': {
+                            1:  40000,
+                            3:  round(40000 * 3 * 0.90),
+                            6:  round(40000 * 6 * 0.85),
+                            12: round(40000 * 12 * 0.80),
                         },
                     },
                 },
@@ -482,7 +482,7 @@ def request_subscription(request):
 
     Required body fields:
         payment_reference  – MoMo transaction ID
-        package            – BASIC | STANDARD | PREMIUM
+        package            – STANDARD (Basic 5k) | PREMIUM (VIP 10k) | BUSINESS (Enterprise 40k)
         months             – 1 | 3 | 6 | 12  (defaults to 1)
 
     Optional body fields:

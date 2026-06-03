@@ -19,11 +19,16 @@ from .serializers import AgentTerritorySerializer, TerritorySerializer, ShopVisi
 User = get_user_model()
 
 # Agent referral commission schedule (RWF paid by Icyuzi to the agent,
-# NOT a fee charged to the vendor).  Keys match VendorSubscription.PACKAGE_PRICES.
+# NOT a fee charged to the vendor). Keys match VendorSubscription.PACKAGE_PRICES.
+# The legacy 3,000 RWF row is intentionally retained so commissions on
+# old BASIC subscriptions can still be calculated (historical accounting);
+# the 3,000 entry will never be hit for NEW subscriptions because the
+# BASIC tier is no longer offered.
 COMMISSION_MAP = {
-    3000:  1000,
-    5000:  1500,
-    10000: 2000,
+    3000:  1000,   # retired BASIC tier — historical only
+    5000:  1500,   # Basic (STANDARD)
+    10000: 2000,   # VIP (PREMIUM)
+    40000: 6000,   # Enterprise (BUSINESS) — scaled proportionally
 }
 
 
@@ -357,9 +362,10 @@ def agent_dashboard(request):
     - vendor_count: total number of vendors onboarded
 
     Commission schedule:
-      3,000 RWF subscription → 1,000 RWF commission
-      5,000 RWF subscription → 1,500 RWF commission
-     10,000 RWF subscription → 2,000 RWF commission
+       5,000 RWF subscription (Basic)      → 1,500 RWF commission
+      10,000 RWF subscription (VIP)        → 2,000 RWF commission
+      40,000 RWF subscription (Enterprise) → 6,000 RWF commission
+      3,000 RWF subscription (legacy BASIC, retired) → 1,000 RWF commission
     """
     agent = request.user
     today = timezone.now().date()
@@ -376,9 +382,10 @@ def agent_dashboard(request):
     ).select_related('user', 'province', 'district', 'sector', 'category')
 
     PLAN_LABELS = {
-        'BASIC':    'VIP Basic – 3,000 RWF/month',
-        'STANDARD': 'VIP Standard – 5,000 RWF/month',
-        'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+        'STANDARD': 'Basic – 5,000 RWF/month',
+        'PREMIUM':  'VIP – 10,000 RWF/month',
+        'BUSINESS': 'Enterprise – 40,000 RWF/month',
+        'BASIC':    'Basic (legacy) – 3,000 RWF/month',
     }
 
     vendor_list = []
@@ -426,9 +433,10 @@ def agent_dashboard(request):
         'unpaid_commission': total_commission,
         'earned_commission': 0,
         'commission_schedule': {
-            '3000': 1000,
-            '5000': 1500,
-            '10000': 2000,
+            '5000': 1500,    # Basic
+            '10000': 2000,   # VIP
+            '40000': 6000,   # Enterprise
+            '3000': 1000,    # legacy BASIC (retired)
         },
     })
 
@@ -443,9 +451,10 @@ def agent_earnings(request):
 
     Commission rules (based on the vendor's latest APPROVED subscription):
       No active/approved subscription  → commission = 0,  status = 'Pending'
-      APPROVED, plan 3,000 RWF         → commission = 1,000 RWF
-      APPROVED, plan 5,000 RWF         → commission = 1,500 RWF
-      APPROVED, plan 10,000 RWF        → commission = 2,000 RWF
+      APPROVED, plan  5,000 RWF (Basic)      → commission = 1,500 RWF
+      APPROVED, plan 10,000 RWF (VIP)        → commission = 2,000 RWF
+      APPROVED, plan 40,000 RWF (Enterprise) → commission = 6,000 RWF
+      APPROVED, plan  3,000 RWF (legacy BASIC, retired) → commission = 1,000 RWF
 
     Response fields:
       total_commission   – sum of all commissions from APPROVED vendors
@@ -468,9 +477,10 @@ def agent_earnings(request):
     active_vendor_count = 0
 
     PLAN_LABELS = {
-        'BASIC':    'VIP Basic – 3,000 RWF/month',
-        'STANDARD': 'VIP Standard – 5,000 RWF/month',
-        'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+        'STANDARD': 'Basic – 5,000 RWF/month',
+        'PREMIUM':  'VIP – 10,000 RWF/month',
+        'BUSINESS': 'Enterprise – 40,000 RWF/month',
+        'BASIC':    'Basic (legacy) – 3,000 RWF/month',
     }
 
     for profile in onboarded_profiles:
@@ -529,9 +539,10 @@ def agent_earnings(request):
         'vendor_count': len(vendor_rows),
         'active_vendor_count': active_vendor_count,
         'commission_schedule': {
-            '3000': 1000,
-            '5000': 1500,
-            '10000': 2000,
+            '5000': 1500,    # Basic
+            '10000': 2000,   # VIP
+            '40000': 6000,   # Enterprise
+            '3000': 1000,    # legacy BASIC (retired)
         },
         'vendors': vendor_rows,
     })
