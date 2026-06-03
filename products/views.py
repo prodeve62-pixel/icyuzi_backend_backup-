@@ -19,7 +19,7 @@ from .models import (
 from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models, OperationalError
-from django.db.models import F, Q, Count, Sum, Case, When, IntegerField
+from django.db.models import F, Q, Count, Sum, Case, When, IntegerField, Subquery, OuterRef
 from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
 from datetime import timedelta
@@ -111,6 +111,33 @@ def _public_shop_q():
         | Q(is_approved=False, created_at__gte=grace_cutoff)
     )
 
+
+# Build the per-shop "total views" annotation as a correlated subquery
+# instead of a plain Sum() over the user__products join. A direct Sum on
+# the outer queryset's join is inflated by every other join the same
+# query makes — especially the multi-product OR clauses inside
+# _apply_shop_search(), which adds one product join per OR branch and
+# multiplies each product's view_count by the branch count.
+# Concrete repro from prod: Munyakazi store with 156 products
+#   GET /shops/?handle=munyakazi   → total_views = 3,813   (correct)
+#   GET /shops/?search=Munyakazi   → total_views = 571,423 (3,813 × 150)
+# The subquery is evaluated independently of the outer joins so the
+# value matches across every query path.
+def _shop_total_views_expr():
+    """Return F('view_count') + Σ products.view_count as a subquery-based annotation."""
+    # Imported here to avoid a circular import when products/views.py loads.
+    from .models import Product
+    product_views_subq = (
+        Product.objects
+        .filter(vendor_id=OuterRef('user_id'))
+        .order_by()                       # strip default ordering, not needed for an aggregate
+        .values('vendor_id')              # GROUP BY vendor
+        .annotate(total=Sum('view_count'))
+        .values('total')                  # return one scalar per outer row
+    )
+    return F('view_count') + Coalesce(Subquery(product_views_subq, output_field=IntegerField()), 0)
+
+
 def _apply_shop_search(queryset, raw_query):
     """
     Tokenized multi-field search for shops.
@@ -183,7 +210,7 @@ class ShopViewSet(viewsets.ModelViewSet):
             filter=Q(user__products__is_active=True),
             distinct=True,
         ),
-        total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+        total_views=_shop_total_views_expr(),
     )
     serializer_class = VendorProfileSerializer
     # Search is handled manually in `get_queryset` so we can span products,
@@ -226,7 +253,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+                total_views=_shop_total_views_expr(),
             )
             if user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}:
                 return _write_qs
@@ -240,7 +267,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                 filter=Q(user__products__is_active=True),
                 distinct=True,
             ),
-            total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+            total_views=_shop_total_views_expr(),
         )
         user = getattr(self.request, 'user', None)
 
@@ -341,7 +368,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+                total_views=_shop_total_views_expr(),
             ),
             pk=kwargs.get(self.lookup_field, kwargs.get('pk'))
         )
@@ -375,7 +402,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+                total_views=_shop_total_views_expr(),
             ).get(user=request.user)
         except VendorProfile.DoesNotExist:
             return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
@@ -400,7 +427,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+                total_views=_shop_total_views_expr(),
             ),
             handle__iexact=handle
         )
@@ -439,7 +466,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+                total_views=_shop_total_views_expr(),
             ),
             user__username__iexact=username,
         )
@@ -498,7 +525,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                     filter=Q(user__products__is_active=True),
                     distinct=True,
                 ),
-                total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+                total_views=_shop_total_views_expr(),
             )
             .filter(
                 vendor_tier='PREMIUM',

@@ -13,6 +13,10 @@ from django.core.mail import send_mail
 from django.conf import settings
 from django.utils import timezone
 from django.db.models import Sum, Count, Q, F
+# Re-export from products.views so the same correlated-subquery total_views
+# annotation is used everywhere — see _shop_total_views_expr() docstring
+# there for the join-cartesian bug it's working around.
+from products.views import _shop_total_views_expr
 from django.db.models.functions import TruncDate, Coalesce
 from datetime import timedelta
 import logging
@@ -982,7 +986,7 @@ def get_all_vendors(request):
                 filter=Q(user__products__is_active=True),
                 distinct=True,
             ),
-            total_views=F('view_count') + Coalesce(Sum('user__products__view_count'), 0),
+            total_views=_shop_total_views_expr(),
         ).order_by('-created_at')
         serializer = VendorProfileSerializer(vendors, many=True, context={'request': request})
         return Response(serializer.data)
