@@ -151,12 +151,44 @@ def _apply_shop_search(queryset, raw_query):
 
     Tokens are AND-ed, fields are OR-ed, so "phones kigali" returns shops in
     Kigali that sell phones. Empty / whitespace-only queries are ignored.
+
+    Product-field matches use a `user_id IN (subquery)` clause rather than
+    joining `user__products` directly. A direct join through products
+    multiplies outer rows once per token (each .filter() call adds a fresh
+    JOIN), turning a 4-token search over 156 products into a Cartesian
+    intermediate that times out MySQL on the paginator's COUNT(*).
+    Concrete repro from prod:
+      GET /api/shops/?search=Igita+o+cya+eno&limit=3
+        → "Lost connection to MySQL server during query (timed out)"
+      after the worker timeout kicked in.
+    The subquery is evaluated once per token but does NOT multiply outer
+    rows, so the COUNT stays cheap.
     """
     if not raw_query:
         return queryset
     tokens = [t for t in raw_query.strip().split() if t]
     if not tokens:
         return queryset
+
+    # Imported here to avoid a circular import when products/views.py loads.
+    from .models import Product
+
+    def product_owners_matching(term):
+        return (
+            Product.objects
+            .filter(is_active=True)
+            .filter(
+                Q(name_en__icontains=term)
+                | Q(name_rw__icontains=term)
+                | Q(tagline_en__icontains=term)
+                | Q(tagline_rw__icontains=term)
+                | Q(description_en__icontains=term)
+                | Q(description_rw__icontains=term)
+                | Q(service_type_en__icontains=term)
+                | Q(service_type_rw__icontains=term)
+            )
+            .values('vendor_id')
+        )
 
     for term in tokens:
         queryset = queryset.filter(
@@ -172,14 +204,7 @@ def _apply_shop_search(queryset, raw_query):
             | Q(category__name_en__icontains=term)
             | Q(category__name_rw__icontains=term)
             | Q(category__slug__icontains=term)
-            | Q(user__products__is_active=True, user__products__name_en__icontains=term)
-            | Q(user__products__is_active=True, user__products__name_rw__icontains=term)
-            | Q(user__products__is_active=True, user__products__tagline_en__icontains=term)
-            | Q(user__products__is_active=True, user__products__tagline_rw__icontains=term)
-            | Q(user__products__is_active=True, user__products__description_en__icontains=term)
-            | Q(user__products__is_active=True, user__products__description_rw__icontains=term)
-            | Q(user__products__is_active=True, user__products__service_type_en__icontains=term)
-            | Q(user__products__is_active=True, user__products__service_type_rw__icontains=term)
+            | Q(user_id__in=product_owners_matching(term))
         )
     return queryset.distinct()
 
