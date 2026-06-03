@@ -20,15 +20,15 @@ from .serializers import BusinessExpenseSerializer
 
 # Exchange rate used to normalise USD spend into RWF for headline metrics.
 # Editable in production without a deploy by setting USD_TO_RWF_RATE on the
-# Railway service; falls back to 1300 (≈ June 2026 BNR mid-market rate)
+# Railway service; falls back to 1457 (≈ June 2026 BNR mid-market rate)
 # when the env var is missing or unparseable.
 def _usd_to_rwf_rate():
     raw = os.environ.get('USD_TO_RWF_RATE', '').strip()
     try:
-        rate = Decimal(raw) if raw else Decimal('1300')
+        rate = Decimal(raw) if raw else Decimal('1457')
     except Exception:
-        rate = Decimal('1300')
-    return rate if rate > 0 else Decimal('1300')
+        rate = Decimal('1457')
+    return rate if rate > 0 else Decimal('1457')
 
 
 def _to_rwf(amount, currency, rate):
@@ -101,7 +101,7 @@ class BusinessExpenseViewSet(viewsets.ModelViewSet):
         is null since "previous all-time" is meaningless.
 
         Amounts in different currencies are normalised into RWF using the
-        USD_TO_RWF_RATE env var (default 1300) so a single headline
+        USD_TO_RWF_RATE env var (default 1457) so a single headline
         number is meaningful. The per-currency breakdown is retained so
         the admin can see exactly what was spent in which currency.
         """
