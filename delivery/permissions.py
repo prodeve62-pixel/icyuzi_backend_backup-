@@ -95,29 +95,37 @@ class IsDeliveryDriver(permissions.BasePermission):
 
 def get_vip_tier(user):
     """
-    Returns the vendor's active subscription package: 'BASIC', 'STANDARD', 'PREMIUM', or None.
-    Trial vendors are treated as PREMIUM for feature-access purposes.
+    Returns the vendor's active subscription package: 'STANDARD' (Basic),
+    'PREMIUM' (VIP), 'BUSINESS' (Enterprise), or None. Trial vendors are
+    treated as BUSINESS so they get full delivery access while they decide.
+    Historical BASIC subscriptions (3,000 RWF tier, retired) are mapped to
+    STANDARD for feature-gating since that is the new entry-level tier.
     """
     if not hasattr(user, 'vendor_profile'):
         return None
     vendor = user.vendor_profile
     if _is_on_trial(vendor):
-        return 'PREMIUM'
+        return 'BUSINESS'
     active_subscription = vendor.subscriptions.filter(
         status='APPROVED',
         is_active=True
     ).first()
     if not active_subscription:
         return None
-    return active_subscription.package
+    pkg = active_subscription.package
+    # Legacy 3,000 RWF tier was retired; treat as the new entry-level tier.
+    if pkg == 'BASIC':
+        return 'STANDARD'
+    return pkg
 
 
 def get_search_radius(vip_tier):
     """Get delivery search radius in km based on VIP tier."""
     radius_map = {
-        'BASIC': 2,
-        'STANDARD': 5,
-        'PREMIUM': 15,
+        'STANDARD': 5,     # Basic
+        'PREMIUM':  15,    # VIP
+        'BUSINESS': 25,    # Enterprise — everything VIP has + wider reach
+        'BASIC':    2,     # retired tier; kept for safety
     }
     return radius_map.get(vip_tier, 2)
 

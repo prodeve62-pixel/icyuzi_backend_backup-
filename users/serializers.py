@@ -135,11 +135,14 @@ class VendorSubscriptionSerializer(serializers.ModelSerializer):
     transaction_id = serializers.CharField(source='payment_reference', read_only=True)
     payment_phone_number = serializers.CharField(source='payment_phone', read_only=True)
 
-    # Human-readable labels for each package key
+    # Human-readable labels for each package key.
+    # BASIC is the retired 3,000 RWF tier — kept here so historical
+    # subscriptions still render a sensible label.
     PLAN_LABELS = {
-        'BASIC':    'VIP Basic – 3,000 RWF/month',
-        'STANDARD': 'VIP Standard – 5,000 RWF/month',
-        'PREMIUM':  'VIP Premium – 10,000 RWF/month',
+        'STANDARD': 'Basic – 5,000 RWF/month',
+        'PREMIUM':  'VIP – 10,000 RWF/month',
+        'BUSINESS': 'Enterprise – 40,000 RWF/month',
+        'BASIC':    'Basic (legacy) – 3,000 RWF/month',
     }
 
     class Meta:
@@ -729,18 +732,19 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     def get_plan_name(self, obj):
         """
         Human-readable plan label for the frontend subscription badge.
-          'Free Trial'     — shop is in the 24-hour trial window (never approved)
-          'VIP Basic'      — active BASIC subscription
-          'VIP Standard'   — active STANDARD subscription
-          'VIP Premium'    — active PREMIUM subscription
-          'Free Trial (x days)' — admin-granted FREE_TRIAL subscription
-          None             — expired, no plan
+          'Free Trial'    — shop is in the 24-hour trial window (never approved)
+          'Basic'         — active STANDARD subscription (5,000 RWF tier)
+          'VIP'           — active PREMIUM subscription (10,000 RWF tier)
+          'Enterprise'    — active BUSINESS subscription (40,000 RWF tier)
+          'Basic (legacy)' — historical BASIC subscription (3,000 RWF; retired tier)
+          None            — expired, no plan
         """
         _LABELS = {
-            'BASIC':      'VIP Basic',
-            'STANDARD':   'VIP Standard',
-            'PREMIUM':    'VIP Premium',
+            'STANDARD':   'Basic',
+            'PREMIUM':    'VIP',
+            'BUSINESS':   'Enterprise',
             'FREE_TRIAL': 'Free Trial',
+            'BASIC':      'Basic (legacy)',
         }
         try:
             from django.utils import timezone

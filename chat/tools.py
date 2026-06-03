@@ -429,9 +429,9 @@ def get_platform_info(question):
         "selling": {
             "registration": "Visit icyuzi.rw and click 'Become a Vendor' to register your shop.",
             "subscription_plans": {
-                "VIP Basic": "3,000 RWF/month — list products, basic visibility",
-                "VIP Standard": "5,000 RWF/month — enhanced listing, more products",
-                "VIP Premium": "10,000 RWF/month — top placement, unlimited products",
+                "Basic":      "5,000 RWF/month — list products, basic visibility",
+                "VIP":        "10,000 RWF/month — top placement, unlimited products, delivery integration",
+                "Enterprise": "40,000 RWF/month — everything VIP plus priority support and featured-brand placement for big businesses",
             },
             "activation": "After registering, submit a subscription payment via MoMo and our team will approve your shop.",
         },
