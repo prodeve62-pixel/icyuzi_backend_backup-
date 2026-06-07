@@ -317,6 +317,10 @@ CORS_ALLOWED_ORIGINS = [
     "https://icyuzi-frontend.nizeyelie25.workers.dev",
     "http://localhost:3000",
     "http://localhost:5173",
+    # Dev origins for the new Flutter mobile client + Flutter web / Expo web
+    # preview. Native mobile (dio) doesn't need this — CORS only applies to
+    # browser clients — but the web preview build does.
+    "http://localhost:8081",
 ]
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_METHODS = [
