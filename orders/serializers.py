@@ -174,7 +174,11 @@ class GuestCustomerSerializer(serializers.Serializer):
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(source='order_items', many=True, read_only=True)
-    items_write = OrderItemSerializer(many=True, write_only=True)
+    # `items_write` is the canonical write key. We also accept the friendlier
+    # `items` key on input — many clients (including the Flutter mobile app)
+    # send the cart as `items` because the read-side calls it that. Both
+    # shapes are normalised in to_internal_value() below.
+    items_write = OrderItemSerializer(many=True, write_only=True, required=False)
     customer_name = serializers.SerializerMethodField()
     customer_email = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
@@ -192,6 +196,10 @@ class OrderSerializer(serializers.ModelSerializer):
     #   MANUAL   — admin-created order
     # Surfaced read-only so the admin UI can group / filter by source.
     order_source = serializers.CharField(read_only=True)
+    # MoMo Pay payload returned only when payment_method=='pay_now', so the
+    # mobile app can open the dialer with the pre-filled USSD code (no card
+    # gateway yet — vendors collect via MTN MoMo Pay merchant 99470).
+    momo_pay = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -205,13 +213,40 @@ class OrderSerializer(serializers.ModelSerializer):
             # New: source + guest-flag for the admin UI
             'order_source', 'is_guest_order',
             'guest_name', 'guest_email', 'guest_phone',
+            'momo_pay',
         ]
         read_only_fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
             'total_amount', 'created_at', 'updated_at', 'items',
             'order_source', 'is_guest_order',
             'guest_name', 'guest_email', 'guest_phone',
+            'momo_pay',
         ]
+
+    def get_momo_pay(self, obj):
+        """Return MoMo USSD payload for 'pay_now' orders so the mobile app
+        can hand the user off to the dialer. Returns None for cash-on-
+        delivery so the client doesn't show a Pay button it can't honour."""
+        try:
+            if (obj.payment_method or '').lower() != 'pay_now':
+                return None
+            amount = int(round(float(obj.total_amount or 0)))
+            if amount <= 0:
+                return None
+            code = '99470'  # Icyuzimarket Ltd MoMo Pay merchant code
+            ussd = f'*182*8*1*{code}*{amount}#'
+            # tel: URIs need '#' encoded as %23 to avoid being parsed as fragment
+            tel_uri = f'tel:{ussd.replace("#", "%23")}'
+            return {
+                'merchant_code': code,
+                'account_name': 'Icyuzimarket Ltd',
+                'amount': amount,
+                'currency': 'RWF',
+                'ussd': ussd,
+                'tel_uri': tel_uri,
+            }
+        except Exception:
+            return None
 
     def get_is_guest_order(self, obj):
         """True when the order has no authenticated customer FK.
@@ -342,6 +377,94 @@ class OrderSerializer(serializers.ModelSerializer):
         except Exception as e:
             print(f"Error getting customer phone: {e}")
             return ''
+
+    def to_internal_value(self, data):
+        """Normalise the several shapes clients send when creating an order.
+
+        The canonical write keys are `items_write` (list of items) and
+        `guest_customer` (nested {name, email, phone}). The web frontend and
+        the Flutter mobile app each evolved their own variants, so accept
+        all of them here rather than make every client convert:
+
+        - `items` on input is treated as `items_write` (read-side already
+          calls it `items`).
+        - For each item, accept `product` as an alias for `product_id`.
+        - Flat `customer_name` / `customer_email` / `customer_phone` are
+          promoted into the `guest_customer` block (only used when the
+          request is unauthenticated; ignored for authed orders).
+        - `province` and `district` get appended to `shipping_address`
+          when present — the Order model has no separate columns for them.
+        - `total` is silently dropped — the server always recomputes it
+          from items × Product.price + shipping_cost so the client can't
+          undercharge by hand.
+        """
+        if isinstance(data, dict):
+            data = data.copy() if hasattr(data, 'copy') else dict(data)
+
+            # ── items / items_write ──────────────────────────────────
+            if 'items_write' not in data and 'items' in data:
+                items = data.get('items')
+                if isinstance(items, list):
+                    data['items_write'] = items
+                    data.pop('items', None)
+
+            # Per-item alias: `product` → `product_id`
+            items_w = data.get('items_write')
+            if isinstance(items_w, list):
+                cleaned = []
+                for it in items_w:
+                    if not isinstance(it, dict):
+                        cleaned.append(it)
+                        continue
+                    row = dict(it)
+                    if 'product_id' not in row and 'product' in row:
+                        row['product_id'] = row.pop('product')
+                    # Some clients send price/unit_price — those are read-
+                    # only on the item serializer; drop silently.
+                    row.pop('price', None)
+                    row.pop('unit_price', None)
+                    cleaned.append(row)
+                data['items_write'] = cleaned
+
+            # ── guest contact: flat → nested ─────────────────────────
+            if 'guest_customer' not in data and any(
+                k in data for k in ('customer_name', 'customer_email', 'customer_phone')
+            ):
+                data['guest_customer'] = {
+                    'name':  (data.pop('customer_name',  '') or '').strip(),
+                    'email': (data.pop('customer_email', '') or '').strip(),
+                    'phone': (data.pop('customer_phone', '') or '').strip(),
+                }
+
+            # ── province / district → shipping_address ──────────────
+            province = (data.pop('province', '') or '').strip()
+            district = (data.pop('district', '') or '').strip()
+            if province or district:
+                parts = [data.get('shipping_address') or '']
+                if district:
+                    parts.append(district)
+                if province:
+                    parts.append(province)
+                data['shipping_address'] = ', '.join([p for p in parts if p]).strip(', ')
+
+            # Drop client-supplied total — server recomputes.
+            data.pop('total', None)
+            data.pop('total_amount', None)
+
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        # Surface a clean field-level error when the client forgot the cart
+        # entirely. DRF's default 'This field is required' is fine but the
+        # message hides under `items_write` — surface it on `items` too so
+        # mobile/web clients that look up the friendlier key still see it.
+        items_w = attrs.get('items_write')
+        if not items_w:
+            raise serializers.ValidationError({
+                'items': 'At least one item is required.',
+                'items_write': 'At least one item is required.',
+            })
+        return attrs
 
     def create(self, validated_data):
         """Create order with items"""
