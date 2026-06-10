@@ -118,6 +118,24 @@ class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
         return {
             'refresh': str(refresh),
             'access': str(refresh.access_token),
+            # Explicit `false` so mobile clients that look at field presence
+            # (rather than the value) can't mis-classify a non-2FA login as
+            # needing the OTP step.
+            'requires_2fa': False,
+            # Include the same minimal user block the Google login path
+            # returns. Saves the mobile client a follow-up GET /profile/
+            # call and keeps the two login flows isomorphic so the post-
+            # login routing logic doesn't have to branch.
+            'user': {
+                'id': user.id,
+                'email': user.email,
+                'username': user.username,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'role': user.role,
+                'is_2fa_enabled': user.is_2fa_enabled,
+                'email_verified': user.email_verified,
+            },
         }
 
 

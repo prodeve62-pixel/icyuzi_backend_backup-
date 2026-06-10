@@ -344,12 +344,16 @@ def google_login(request):
         response = Response({
             'access': str(access),
             'refresh': str(refresh),
+            'requires_2fa': False,
             'user': {
                 'id': user.id,
                 'email': user.email,
                 'username': user.username,
                 'first_name': user.first_name,
                 'last_name': user.last_name,
+                'role': user.role,
+                'is_2fa_enabled': user.is_2fa_enabled,
+                'email_verified': user.email_verified,
             },
             'created': created,
         })
@@ -1951,6 +1955,20 @@ def twofa_login(request):
     response = Response({
         'refresh': str(refresh),
         'access': str(access),
+        'requires_2fa': False,
+        # Mirror the user block returned by the standard + Google login
+        # endpoints so the mobile client's post-login navigation can
+        # treat all three identically.
+        'user': {
+            'id': user.id,
+            'email': user.email,
+            'username': user.username,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'role': user.role,
+            'is_2fa_enabled': user.is_2fa_enabled,
+            'email_verified': user.email_verified,
+        },
     })
     # Phase 1 cookie auth: cookies + JSON body in parallel.
     set_jwt_cookies(response, access=access, refresh=refresh)
