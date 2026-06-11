@@ -77,3 +77,90 @@ class MarketplaceTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(float(response.data['total_amount']), 200000.00)
         self.assertEqual(Order.objects.count(), 1)
+
+
+class OrderListEndpointTests(TestCase):
+    """
+    Regression tests for the Flutter "My Orders" 500.
+
+    The mobile app fetches GET /api/orders/?vendor=me for the vendor
+    tab and GET /api/orders/ for the customer tab. Both must return
+    JSON 200 with a list (paginated envelope or bare list), never an
+    HTML 500, including when the user has no orders or when the cart
+    contains a guest order whose `customer` FK is null.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.vendor = User.objects.create_user(
+            username='v1', password='pw', role='VENDOR', email='v1@example.com'
+        )
+        self.customer = User.objects.create_user(
+            username='c1', password='pw', role='CUSTOMER', email='c1@example.com'
+        )
+        self.category = Category.objects.create(
+            name_en='Cat', name_rw='Cat', slug='cat-list'
+        )
+
+    def _auth(self, user):
+        resp = self.client.post(
+            reverse('token_obtain_pair'),
+            {'username': user.username, 'password': 'pw'},
+        )
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer ' + resp.data['access'])
+
+    def test_vendor_me_returns_json_200_with_no_orders(self):
+        self._auth(self.vendor)
+        resp = self.client.get('/api/orders/?vendor=me')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn('application/json', resp['Content-Type'])
+
+    def test_customer_list_returns_json_200_with_no_orders(self):
+        self._auth(self.customer)
+        resp = self.client.get('/api/orders/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn('application/json', resp['Content-Type'])
+
+    def test_vendor_me_returns_their_order(self):
+        product = Product.objects.create(
+            vendor=self.vendor, category=self.category,
+            name_en='Phone', name_rw='Phone', price='1000.00', stock=5,
+        )
+        order = Order.objects.create(customer=self.customer, total_amount=2000)
+        from orders.models import OrderItem
+        OrderItem.objects.create(order=order, product=product, quantity=2, price=1000)
+
+        self._auth(self.vendor)
+        resp = self.client.get('/api/orders/?vendor=me')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        body = resp.json()
+        rows = body['results'] if isinstance(body, dict) and 'results' in body else body
+        self.assertTrue(any(r['id'] == order.id for r in rows))
+
+    def test_customer_list_serializes_guest_order_alongside_own(self):
+        """Guest orders (customer=NULL) coexist in the DB with authed orders.
+        The customer list is scoped to customer=request.user, so the guest
+        row won't be in it — but a buggy serializer that dereferences
+        order.customer.* unconditionally would still 500 if any guest
+        order ever participated in a related lookup. Build one to lock
+        in the null-safe path."""
+        Order.objects.create(
+            guest_name='Walk-in', guest_email='', guest_phone='', total_amount=0
+        )
+        Order.objects.create(customer=self.customer, total_amount=500)
+
+        self._auth(self.customer)
+        resp = self.client.get('/api/orders/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        body = resp.json()
+        rows = body['results'] if isinstance(body, dict) and 'results' in body else body
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['customer_name'], self.customer.username)
+
+    def test_unparseable_vendor_param_returns_empty_not_500(self):
+        self._auth(self.customer)
+        resp = self.client.get('/api/orders/?vendor=not-a-number')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        body = resp.json()
+        rows = body['results'] if isinstance(body, dict) and 'results' in body else body
+        self.assertEqual(rows, [])
