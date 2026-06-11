@@ -404,14 +404,64 @@ def get_subscription_status(request):
 
         # Calculate grace period expiry
         from django.utils import timezone
-        from datetime import timedelta
+        from datetime import timedelta, datetime, time
         grace_period_end = vendor_profile.user.date_joined + timedelta(hours=24)
         grace_hours_remaining = 0
         if is_within_grace:
             delta = grace_period_end - timezone.now()
             grace_hours_remaining = max(0, delta.total_seconds() / 3600)
 
+        # ── Mobile-app contract ──────────────────────────────────────────
+        # The Flutter app keys premium-feature unlocks off these four
+        # fields, so they MUST be present on every response (even when the
+        # vendor has no subscription at all). Map our internal vocabulary
+        # to the simpler enum the app understands:
+        #   'active'        — paid plan, not yet expired
+        #   'grace_period'  — inside the free 24h trial
+        #   'expired'       — was paid/trial, now lapsed
+        #   'none'          — never subscribed and never had a trial
+        if subscription_status == 'active':
+            mobile_status = 'active'
+        elif subscription_status == 'grace_period' or is_within_grace:
+            mobile_status = 'grace_period'
+        elif subscription_status in ('expired', 'PENDING'):
+            mobile_status = 'expired'
+        else:
+            mobile_status = 'none'
+
+        # Tier — null when there's no active plan (so the app can show
+        # "Subscribe" CTA without inferring it from an empty string).
+        tier = None
+        if (latest_subscription
+                and latest_subscription.status == 'APPROVED'
+                and mobile_status == 'active'):
+            pkg = latest_subscription.package or ''
+            if pkg in ('STANDARD', 'PREMIUM', 'BUSINESS'):
+                tier = pkg
+
+        # expires_at — concrete ISO timestamp the app can subtract from now()
+        # to render "X days left" without having to know our trial rules.
+        expires_at = None
+        trial_ends_at = None
+        if mobile_status == 'active' and vendor_profile.subscription_expiry:
+            # subscription_expiry is a date — return midnight of next day
+            # so the client treats the whole expiry day as still active.
+            expires_at = datetime.combine(
+                vendor_profile.subscription_expiry, time.max
+            ).isoformat()
+        if is_within_grace:
+            trial_ends_at = grace_period_end.isoformat()
+            if not expires_at:
+                expires_at = trial_ends_at
+
         response_data = {
+            # Mobile-app contract
+            'tier': tier,
+            'status': mobile_status,
+            'is_on_trial': bool(is_within_grace),
+            'expires_at': expires_at,
+            'trial_ends_at': trial_ends_at,
+            # Legacy keys retained for the existing web frontend
             'subscription_status': subscription_status,
             'can_shop_be_visible': can_be_visible,
             'is_within_grace_period': is_within_grace,
@@ -466,12 +516,21 @@ def get_subscription_status(request):
 
         return Response(response_data)
     except Exception as e:
+        # Never leak a Django traceback as an HTML 500 — the mobile app
+        # surfaces error text verbatim. Return a safe JSON shape that
+        # still answers the contract (`tier`, `status`, `is_on_trial`)
+        # so the client keeps rendering its dashboard.
         import traceback
-        tb = traceback.format_exc()
+        print(f"[subscription/status] unhandled error: {e}")
+        traceback.print_exc()
         return Response({
-            'error': str(e),
-            'traceback': tb
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            'tier': None,
+            'status': 'none',
+            'is_on_trial': False,
+            'expires_at': None,
+            'trial_ends_at': None,
+            'detail': 'Could not load subscription status right now.',
+        }, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
