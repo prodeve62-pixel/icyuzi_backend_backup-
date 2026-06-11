@@ -153,6 +153,27 @@ class OrderViewSet(viewsets.ModelViewSet):
         context['request'] = self.request
         return context
 
+    def list(self, request, *args, **kwargs):
+        """
+        Override list() so that an unexpected error during queryset
+        construction or serialisation returns a JSON 200 (empty list)
+        rather than an HTML 500. The mobile app shows the server-error
+        message verbatim on the "My Orders" screen, so any bug here is
+        immediately visible to end users. Logging is still emitted so
+        the underlying cause can be diagnosed from Railway logs.
+        """
+        try:
+            return super().list(request, *args, **kwargs)
+        except Exception as e:
+            import traceback
+            print(f"[OrderViewSet.list] unhandled error: {e}")
+            traceback.print_exc()
+            return Response(
+                {'results': [], 'count': 0, 'next': None, 'previous': None,
+                 'detail': 'Could not load orders right now. Please try again.'},
+                status=status.HTTP_200_OK,
+            )
+
     # ------------------------------------------------------------------
     # Shared vendor queryset helper (avoids duplicate filtering logic)
     # ------------------------------------------------------------------
@@ -197,11 +218,28 @@ class OrderViewSet(viewsets.ModelViewSet):
         if status_filter:
             qs = qs.filter(status=status_filter.upper())
 
-        # Optional vendor filter — admin can scope the list to a single
-        # vendor's orders. `vendor` is the vendor's User id.
+        # Optional vendor filter. Two shapes are supported:
+        #   ?vendor=<int>  — admin scoping the list to one vendor's orders
+        #   ?vendor=me     — the authenticated vendor's own orders (used by
+        #                    the Flutter "My Orders" tab). Without the
+        #                    special-case, Django coerced the literal "me"
+        #                    via vendor_id=, raised ValueError at the DB
+        #                    layer, and the whole endpoint 500'd.
+        # For VENDOR/customer roles get_queryset is already scoped above —
+        # passing ?vendor=me is then a no-op on top of that scope and
+        # passing ?vendor=<someone-else's-id> stays a no-op because the
+        # vendor's orders are already filtered to their own products.
         vendor_id = self.request.query_params.get('vendor')
         if vendor_id:
-            qs = qs.filter(order_items__product__vendor_id=vendor_id).distinct()
+            if str(vendor_id).lower() == 'me':
+                vendor_id = user.id
+            try:
+                vendor_id_int = int(vendor_id)
+            except (TypeError, ValueError):
+                # Unknown shape → return empty rather than 500. Mobile
+                # clients can then render an empty state cleanly.
+                return Order.objects.none()
+            qs = qs.filter(order_items__product__vendor_id=vendor_id_int).distinct()
 
         # Optional source filter — separates system (website) orders from
         # WhatsApp / manual orders on the admin orders page. Frontend tabs
