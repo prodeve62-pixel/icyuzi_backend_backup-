@@ -404,14 +404,64 @@ def get_subscription_status(request):
 
         # Calculate grace period expiry
         from django.utils import timezone
-        from datetime import timedelta
+        from datetime import timedelta, datetime, time
         grace_period_end = vendor_profile.user.date_joined + timedelta(hours=24)
         grace_hours_remaining = 0
         if is_within_grace:
             delta = grace_period_end - timezone.now()
             grace_hours_remaining = max(0, delta.total_seconds() / 3600)
 
+        # ── Mobile-app contract ──────────────────────────────────────────
+        # The Flutter app keys premium-feature unlocks off these four
+        # fields, so they MUST be present on every response (even when the
+        # vendor has no subscription at all). Map our internal vocabulary
+        # to the simpler enum the app understands:
+        #   'active'        — paid plan, not yet expired
+        #   'grace_period'  — inside the free 24h trial
+        #   'expired'       — was paid/trial, now lapsed
+        #   'none'          — never subscribed and never had a trial
+        if subscription_status == 'active':
+            mobile_status = 'active'
+        elif subscription_status == 'grace_period' or is_within_grace:
+            mobile_status = 'grace_period'
+        elif subscription_status in ('expired', 'PENDING'):
+            mobile_status = 'expired'
+        else:
+            mobile_status = 'none'
+
+        # Tier — null when there's no active plan (so the app can show
+        # "Subscribe" CTA without inferring it from an empty string).
+        tier = None
+        if (latest_subscription
+                and latest_subscription.status == 'APPROVED'
+                and mobile_status == 'active'):
+            pkg = latest_subscription.package or ''
+            if pkg in ('STANDARD', 'PREMIUM', 'BUSINESS'):
+                tier = pkg
+
+        # expires_at — concrete ISO timestamp the app can subtract from now()
+        # to render "X days left" without having to know our trial rules.
+        expires_at = None
+        trial_ends_at = None
+        if mobile_status == 'active' and vendor_profile.subscription_expiry:
+            # subscription_expiry is a date — return midnight of next day
+            # so the client treats the whole expiry day as still active.
+            expires_at = datetime.combine(
+                vendor_profile.subscription_expiry, time.max
+            ).isoformat()
+        if is_within_grace:
+            trial_ends_at = grace_period_end.isoformat()
+            if not expires_at:
+                expires_at = trial_ends_at
+
         response_data = {
+            # Mobile-app contract
+            'tier': tier,
+            'status': mobile_status,
+            'is_on_trial': bool(is_within_grace),
+            'expires_at': expires_at,
+            'trial_ends_at': trial_ends_at,
+            # Legacy keys retained for the existing web frontend
             'subscription_status': subscription_status,
             'can_shop_be_visible': can_be_visible,
             'is_within_grace_period': is_within_grace,
@@ -466,12 +516,21 @@ def get_subscription_status(request):
 
         return Response(response_data)
     except Exception as e:
+        # Never leak a Django traceback as an HTML 500 — the mobile app
+        # surfaces error text verbatim. Return a safe JSON shape that
+        # still answers the contract (`tier`, `status`, `is_on_trial`)
+        # so the client keeps rendering its dashboard.
         import traceback
-        tb = traceback.format_exc()
+        print(f"[subscription/status] unhandled error: {e}")
+        traceback.print_exc()
         return Response({
-            'error': str(e),
-            'traceback': tb
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            'tier': None,
+            'status': 'none',
+            'is_on_trial': False,
+            'expires_at': None,
+            'trial_ends_at': None,
+            'detail': 'Could not load subscription status right now.',
+        }, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
@@ -1632,22 +1691,72 @@ def accept_vendor_contract(request):
     )
 
 
-@api_view(['GET'])
+@api_view(['GET', 'PATCH', 'PUT'])
 @permission_classes([IsAuthenticated])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
 def my_shop(request):
     """
-    GET /api/users/vendors/my_shop/
-    Returns the authenticated vendor's own shop profile, bypassing visibility filters.
+    GET   /api/users/vendors/my_shop/  — read the authenticated vendor's own shop.
+    PATCH /api/users/vendors/my_shop/  — update editable fields. Multipart-safe so
+                                         profile_image / cover_image / tin_file can
+                                         be uploaded in the same request.
+
+    Editable from the mobile app (Flutter):
+        profile_image, cover_image,
+        shop_name, description_en, description_rw,
+        phone_number, whatsapp_number,
+        payment_phone, payment_name,
+        address, handle.
+
+    Any non-whitelisted field on PATCH is silently dropped — vendors must
+    not be able to set is_approved, vendor_tier, subscription_expiry,
+    etc. from this surface (those are admin-only and live behind
+    /api/users/admin/vendors/).
     """
     try:
         vendor_profile = VendorProfile.objects.select_related(
             'user', 'province', 'district', 'sector', 'category'
         ).get(user=request.user)
     except VendorProfile.DoesNotExist:
-        return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'detail': 'No shop found for this account.'},
+                        status=status.HTTP_404_NOT_FOUND)
 
-    serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
-    return Response(serializer.data)
+    if request.method == 'GET':
+        serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
+        return Response(serializer.data)
+
+    # PATCH / PUT — restrict to fields a vendor is allowed to self-edit.
+    EDITABLE = {
+        'profile_image', 'cover_image', 'tin_file',
+        'shop_name', 'description_en', 'description_rw',
+        'phone_number', 'whatsapp_number',
+        'payment_phone', 'payment_name',
+        'address', 'handle',
+    }
+    payload = {k: v for k, v in request.data.items() if k in EDITABLE}
+
+    if not payload:
+        return Response(
+            {'detail': 'No editable fields in payload.',
+             'editable_fields': sorted(EDITABLE)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    serializer = VendorProfileSerializer(
+        vendor_profile, data=payload, partial=True, context={'request': request}
+    )
+    try:
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+    except Exception as e:
+        import traceback
+        print(f"[my_shop PATCH] error: {e}")
+        traceback.print_exc()
+        # Surface DRF validation errors verbatim; otherwise return a
+        # JSON 400 so the mobile app never receives an HTML 500.
+        detail = getattr(e, 'detail', None) or {'detail': str(e)}
+        return Response(detail, status=status.HTTP_400_BAD_REQUEST)
 
 
 # ============= STAFF MANAGEMENT VIEWS =============

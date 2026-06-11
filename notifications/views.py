@@ -66,7 +66,7 @@ class NotificationListView(generics.ListAPIView):
 
 
 class NotificationDetailView(APIView):
-    """PATCH to mark read, DELETE to remove — scoped to request.user."""
+    """PATCH to mark read/unread, DELETE to remove — scoped to request.user."""
     permission_classes = [IsAuthenticated]
 
     def _get(self, pk, user):
@@ -79,7 +79,12 @@ class NotificationDetailView(APIView):
         notification = self._get(pk, request.user)
         if not notification:
             return Response({'detail': 'Notification not found.'}, status=status.HTTP_404_NOT_FOUND)
-        notification.is_read = True
+        # Mobile app sends { is_read: true } here. Default to marking read
+        # if the body is absent so the legacy bare-PATCH callers still work.
+        is_read = request.data.get('is_read', True)
+        if isinstance(is_read, str):
+            is_read = is_read.lower() not in ('false', '0', 'no', '')
+        notification.is_read = bool(is_read)
         notification.save(update_fields=['is_read'])
         return Response(NotificationSerializer(notification).data)
 

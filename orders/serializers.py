@@ -224,18 +224,72 @@ class OrderSerializer(serializers.ModelSerializer):
         ]
 
     def get_momo_pay(self, obj):
-        """Return MoMo USSD payload for 'pay_now' orders so the mobile app
-        can hand the user off to the dialer. Returns None for cash-on-
-        delivery so the client doesn't show a Pay button it can't honour."""
+        """Return MoMo payload for 'pay_now' orders so the mobile app can
+        prefill the dialer / display the vendor's MoMo number.
+
+        Money flows vendor-to-buyer: the buyer pays the vendor's personal
+        MoMo number, not a platform code. We surface the vendor's own
+        payment_phone (set on VendorProfile) plus a 'momo open' deep link
+        so the app can hand the user off without the buyer having to copy
+        a number. Falls back to the platform merchant code only when the
+        vendor has no payment details set (so the request never silently
+        returns nothing for a pay_now order that has a real total).
+        """
         try:
             if (obj.payment_method or '').lower() != 'pay_now':
                 return None
             amount = int(round(float(obj.total_amount or 0)))
             if amount <= 0:
                 return None
-            code = '99470'  # Icyuzimarket Ltd MoMo Pay merchant code
+
+            # Walk the items to find the vendor's payment details. All
+            # items on a single order belong to one vendor (single-vendor
+            # rule enforced in create()), so the first item is enough.
+            vendor_phone = ''
+            vendor_name = ''
+            try:
+                first_item = obj.order_items.select_related(
+                    'product__vendor__vendor_profile'
+                ).first()
+                if first_item and first_item.product and first_item.product.vendor:
+                    vp = getattr(first_item.product.vendor, 'vendor_profile', None)
+                    if vp:
+                        vendor_phone = (getattr(vp, 'payment_phone', '') or '').strip()
+                        vendor_name = (getattr(vp, 'payment_name', '') or '').strip()
+                    if not vendor_phone:
+                        vendor_phone = (getattr(first_item.product.vendor,
+                                                'phone_number', '') or '').strip()
+                    if not vendor_name:
+                        vendor_name = (
+                            first_item.product.vendor.get_full_name()
+                            or first_item.product.vendor.username
+                            or ''
+                        )
+            except Exception:
+                pass
+
+            if vendor_phone:
+                # Vendor-to-buyer P2P transfer USSD on MTN Rwanda is
+                # *182*1*1*<phone>*<amount>#  (Send Money to MTN number).
+                # The exact menu varies by SIM provider so we also return
+                # the raw fields so the app can choose its own dialer template.
+                digits_only = ''.join(ch for ch in vendor_phone if ch.isdigit())
+                ussd = f'*182*1*1*{digits_only}*{amount}#'
+                tel_uri = f'tel:{ussd.replace("#", "%23")}'
+                return {
+                    'payee_phone': vendor_phone,
+                    'payee_name': vendor_name,
+                    'amount': amount,
+                    'currency': 'RWF',
+                    'ussd': ussd,
+                    'tel_uri': tel_uri,
+                    'route': 'vendor',
+                }
+
+            # Vendor never set their payment_phone — fall back to the
+            # platform merchant code so the buyer still has a way to pay.
+            code = '99470'
             ussd = f'*182*8*1*{code}*{amount}#'
-            # tel: URIs need '#' encoded as %23 to avoid being parsed as fragment
             tel_uri = f'tel:{ussd.replace("#", "%23")}'
             return {
                 'merchant_code': code,
@@ -244,6 +298,7 @@ class OrderSerializer(serializers.ModelSerializer):
                 'currency': 'RWF',
                 'ussd': ussd,
                 'tel_uri': tel_uri,
+                'route': 'platform',
             }
         except Exception:
             return None
