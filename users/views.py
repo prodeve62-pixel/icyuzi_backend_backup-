@@ -1691,22 +1691,72 @@ def accept_vendor_contract(request):
     )
 
 
-@api_view(['GET'])
+@api_view(['GET', 'PATCH', 'PUT'])
 @permission_classes([IsAuthenticated])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
 def my_shop(request):
     """
-    GET /api/users/vendors/my_shop/
-    Returns the authenticated vendor's own shop profile, bypassing visibility filters.
+    GET   /api/users/vendors/my_shop/  — read the authenticated vendor's own shop.
+    PATCH /api/users/vendors/my_shop/  — update editable fields. Multipart-safe so
+                                         profile_image / cover_image / tin_file can
+                                         be uploaded in the same request.
+
+    Editable from the mobile app (Flutter):
+        profile_image, cover_image,
+        shop_name, description_en, description_rw,
+        phone_number, whatsapp_number,
+        payment_phone, payment_name,
+        address, handle.
+
+    Any non-whitelisted field on PATCH is silently dropped — vendors must
+    not be able to set is_approved, vendor_tier, subscription_expiry,
+    etc. from this surface (those are admin-only and live behind
+    /api/users/admin/vendors/).
     """
     try:
         vendor_profile = VendorProfile.objects.select_related(
             'user', 'province', 'district', 'sector', 'category'
         ).get(user=request.user)
     except VendorProfile.DoesNotExist:
-        return Response({'detail': 'No shop found for this account.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'detail': 'No shop found for this account.'},
+                        status=status.HTTP_404_NOT_FOUND)
 
-    serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
-    return Response(serializer.data)
+    if request.method == 'GET':
+        serializer = VendorProfileSerializer(vendor_profile, context={'request': request})
+        return Response(serializer.data)
+
+    # PATCH / PUT — restrict to fields a vendor is allowed to self-edit.
+    EDITABLE = {
+        'profile_image', 'cover_image', 'tin_file',
+        'shop_name', 'description_en', 'description_rw',
+        'phone_number', 'whatsapp_number',
+        'payment_phone', 'payment_name',
+        'address', 'handle',
+    }
+    payload = {k: v for k, v in request.data.items() if k in EDITABLE}
+
+    if not payload:
+        return Response(
+            {'detail': 'No editable fields in payload.',
+             'editable_fields': sorted(EDITABLE)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    serializer = VendorProfileSerializer(
+        vendor_profile, data=payload, partial=True, context={'request': request}
+    )
+    try:
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+    except Exception as e:
+        import traceback
+        print(f"[my_shop PATCH] error: {e}")
+        traceback.print_exc()
+        # Surface DRF validation errors verbatim; otherwise return a
+        # JSON 400 so the mobile app never receives an HTML 500.
+        detail = getattr(e, 'detail', None) or {'detail': str(e)}
+        return Response(detail, status=status.HTTP_400_BAD_REQUEST)
 
 
 # ============= STAFF MANAGEMENT VIEWS =============
