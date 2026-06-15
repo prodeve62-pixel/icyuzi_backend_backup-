@@ -4,7 +4,7 @@ from .views import (
     DeliveryDriverViewSet, DeliveryViewSet, DeliveryRatingViewSet,
     DeliveryDashboardView,
     AvailableDriversView, MyTasksView, ToggleStatusView, VendorDriverRosterView,
-    register_driver,
+    register_driver, my_driver_profile,
 )
 
 router = DefaultRouter()
@@ -17,6 +17,8 @@ urlpatterns = [
     # Public driver self-registration. MUST come before the router's
     # /drivers/ routes so DefaultRouter doesn't shadow this URL.
     path('drivers/register/',  register_driver,                 name='driver-register'),
+    # Logged-in driver fetches their own profile (is_approved + documents).
+    path('my-driver/',         my_driver_profile,               name='my-driver'),
     path('available-drivers/', AvailableDriversView.as_view(), name='available-drivers'),
     # Permissive driver roster — every authenticated vendor sees the full list,
     # regardless of subscription tier or whether drivers have coordinates set.
