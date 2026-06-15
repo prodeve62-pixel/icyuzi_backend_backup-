@@ -31,6 +31,50 @@ User = get_user_model()
 
 
 # ---------------------------------------------------------------------------
+# Customer-facing delivery lookup
+# ---------------------------------------------------------------------------
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def delivery_by_order(request, order_id):
+    """
+    GET /api/delivery/by-order/<order_id>/
+
+    Returns the Delivery row attached to the given order, scoped to the
+    calling user. Used by the customer's order-detail page to show live
+    status (REQUESTED / ASSIGNED / PICKED_UP / ON_THE_WAY / DELIVERED)
+    plus the assigned driver's name + phone.
+
+    Access is granted to:
+      - the order's customer (Order.customer == request.user)
+      - the order's vendor   (Delivery.vendor.user == request.user)
+      - admins
+
+    Returns 404 when the order doesn't exist, the caller doesn't have
+    access, or no Delivery row has been created yet. We use 404 (not
+    403) to avoid leaking the existence of other users' orders.
+    """
+    order = get_object_or_404(Order, pk=order_id)
+    user = request.user
+    is_admin = user.is_superuser or (getattr(user, 'role', '') or '').upper() == 'ADMIN'
+    is_customer = order.customer_id == user.id
+    is_vendor = (
+        hasattr(user, 'vendor_profile')
+        and Delivery.objects.filter(order=order, vendor=user.vendor_profile).exists()
+    )
+    if not (is_admin or is_customer or is_vendor):
+        return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        delivery = Delivery.objects.select_related('driver__user').get(order=order)
+    except Delivery.DoesNotExist:
+        return Response({'detail': 'No delivery for this order yet.'},
+                        status=status.HTTP_404_NOT_FOUND)
+
+    return Response(DeliverySerializer(delivery, context={'request': request}).data)
+
+
+# ---------------------------------------------------------------------------
 # Logged-in driver self-lookup
 # ---------------------------------------------------------------------------
 

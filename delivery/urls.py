@@ -4,7 +4,7 @@ from .views import (
     DeliveryDriverViewSet, DeliveryViewSet, DeliveryRatingViewSet,
     DeliveryDashboardView,
     AvailableDriversView, MyTasksView, ToggleStatusView, VendorDriverRosterView,
-    register_driver, my_driver_profile,
+    register_driver, my_driver_profile, delivery_by_order,
 )
 
 router = DefaultRouter()
@@ -19,6 +19,8 @@ urlpatterns = [
     path('drivers/register/',  register_driver,                 name='driver-register'),
     # Logged-in driver fetches their own profile (is_approved + documents).
     path('my-driver/',         my_driver_profile,               name='my-driver'),
+    # Customer fetches the delivery row attached to one of their orders.
+    path('by-order/<int:order_id>/', delivery_by_order,          name='delivery-by-order'),
     path('available-drivers/', AvailableDriversView.as_view(), name='available-drivers'),
     # Permissive driver roster — every authenticated vendor sees the full list,
     # regardless of subscription tier or whether drivers have coordinates set.
