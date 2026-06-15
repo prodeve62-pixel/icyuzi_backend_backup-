@@ -249,6 +249,10 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     total_views = serializers.IntegerField(read_only=True, default=0)
     # Explicit boolean fields so the frontend always receives true/false, never null/string.
     is_approved = serializers.BooleanField(read_only=True)
+    # Admin-curated override that pins the shop into the /shops "Featured"
+    # strip even when its subscription tier wouldn't normally qualify.
+    # Read-only here; toggled only via the admin /toggle-featured/ endpoint.
+    is_featured = serializers.BooleanField(read_only=True)
     is_verified = serializers.BooleanField(source='user.is_verified', read_only=True)
     # Kinyarwanda Agreement fields — SerializerMethodField so a missing DB
     # column (pre-migration) returns null instead of crashing the request.
@@ -299,7 +303,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'shop_name', 'profile_image', 'cover_image',
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
-            'is_approved', 'is_verified', 'subscription_expiry', 'vendor_tier',
+            'is_approved', 'is_featured', 'is_verified', 'subscription_expiry', 'vendor_tier',
             'handle', 'view_count', 'product_count', 'total_views',
             'total_visits', 'visit_breakdown',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',

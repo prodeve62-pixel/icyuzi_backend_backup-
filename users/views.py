@@ -1104,6 +1104,32 @@ def toggle_vendor_verify(request, vendor_id):
     })
 
 
+@api_view(['POST'])
+@permission_classes([IsAdminRole])
+def toggle_vendor_featured(request, vendor_id):
+    """
+    Admin only — flip the Featured flag on a shop.
+
+    POST /api/users/admin/vendors/<id>/toggle-featured/
+
+    A featured shop appears in the /shops page "Featured" strip even when its
+    subscription tier wouldn't normally qualify it (BUSINESS / PREMIUM are
+    auto-featured by the frontend; everyone else needs this manual override).
+    Returns the new value and minimal shop context so the admin UI can update
+    its row without a full re-fetch.
+    """
+    vendor = get_object_or_404(VendorProfile, id=vendor_id)
+    vendor.is_featured = not vendor.is_featured
+    vendor.save(update_fields=['is_featured'])
+
+    return Response({
+        'success': True,
+        'vendor_id': vendor.id,
+        'shop_name': vendor.shop_name,
+        'is_featured': vendor.is_featured,
+    })
+
+
 @api_view(['PATCH', 'DELETE'])
 @permission_classes([IsAdminRole])
 def manage_vendor(request, vendor_id):
