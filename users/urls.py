@@ -4,7 +4,7 @@ from .views import (
     get_subscription_status, request_subscription, get_my_subscriptions,
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_finance_stats, get_admin_stats, get_all_users, get_all_vendors,
-    approve_vendor, toggle_vendor_verify, manage_vendor, update_subscription_status,
+    approve_vendor, toggle_vendor_verify, toggle_vendor_featured, manage_vendor, update_subscription_status,
     apply_for_vendor, my_shop,
     get_staff_list, update_staff_role,
     request_password_reset, verify_reset_code, reset_password,
@@ -47,6 +47,7 @@ urlpatterns = [
     path('admin/vendors/', get_all_vendors, name='admin_vendors'),
     path('admin/vendors/<int:vendor_id>/approve/', approve_vendor, name='approve_vendor'),
     path('admin/vendors/<int:vendor_id>/toggle-verify/', toggle_vendor_verify, name='toggle_vendor_verify'),
+    path('admin/vendors/<int:vendor_id>/toggle-featured/', toggle_vendor_featured, name='toggle_vendor_featured'),
     path('admin/vendors/<int:vendor_id>/', manage_vendor, name='manage_vendor'),
 
     # Staff management (Admin only)

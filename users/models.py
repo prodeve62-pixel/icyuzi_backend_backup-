@@ -112,6 +112,10 @@ class VendorProfile(models.Model):
     description_en = models.TextField(blank=True, default='')
     description_rw = models.TextField(blank=True, default='')
     is_approved = models.BooleanField(default=False)
+    # Admin override: forces this shop onto the shops-page "Featured" strip
+    # even when its subscription tier wouldn't normally qualify. Toggled via
+    # /api/users/admin/vendors/<id>/toggle-featured/  (ADMIN only).
+    is_featured = models.BooleanField(default=False)
     subscription_expiry = models.DateField(null=True, blank=True)
     vendor_tier = models.CharField(max_length=10, choices=TIER_CHOICES, default='REGULAR')
     # Vanity handle (e.g. "infinitystore") — used for /api/shops/handle/<handle>/
