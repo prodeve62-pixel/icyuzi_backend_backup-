@@ -40,7 +40,7 @@ class IsVendor(permissions.BasePermission):
 
 class IsVIPStandardOrHigher(permissions.BasePermission):
     """
-    Allows access to VIP Standard/Premium vendors AND trial vendors.
+    Allows access to VIP Standard/Premium/Enterprise vendors AND trial vendors.
     Trial vendors get full access to encourage upgrade.
     """
     def has_permission(self, request, view):
@@ -57,13 +57,15 @@ class IsVIPStandardOrHigher(permissions.BasePermission):
         ).first()
         if not active_subscription:
             return False
-        return active_subscription.package in ('STANDARD', 'PREMIUM')
+        return active_subscription.package in ('STANDARD', 'PREMIUM', 'BUSINESS')
 
 
 class IsVIPPremium(permissions.BasePermission):
     """
-    Allows access to VIP Premium vendors AND trial vendors.
-    Trial vendors get full access to encourage upgrade.
+    Allows access to VIP Premium (10k) AND Enterprise (40k) vendors plus
+    trial vendors. Enterprise gets everything Premium gets — historically
+    this only checked for PREMIUM which silently locked Enterprise out of
+    driver-assignment and other premium-only features.
     """
     def has_permission(self, request, view):
         if not (request.user and request.user.is_authenticated):
@@ -79,7 +81,7 @@ class IsVIPPremium(permissions.BasePermission):
         ).first()
         if not active_subscription:
             return False
-        return active_subscription.package == 'PREMIUM'
+        return active_subscription.package in ('PREMIUM', 'BUSINESS')
 
 
 class IsDeliveryDriver(permissions.BasePermission):
