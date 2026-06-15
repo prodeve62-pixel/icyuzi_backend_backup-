@@ -35,7 +35,7 @@ from analytics.admin_dashboard import (
     dashboard_support,
     dashboard_moderation,
 )
-from delivery.views import AdminDriverListView, AdminDriverStatusView
+from delivery.views import AdminDriverListView, AdminDriverStatusView, admin_driver_approve
 
 _admin_router = DefaultRouter()
 _admin_router.register(r'targeted-brands', TargetedBrandAdminViewSet, basename='targeted-brands')
@@ -94,6 +94,7 @@ urlpatterns = [
     # Driver management
     path('api/admin/drivers/', AdminDriverListView.as_view(), name='admin_driver_list'),
     path('api/admin/drivers/<int:pk>/status/', AdminDriverStatusView.as_view(), name='admin_driver_status'),
+    path('api/admin/drivers/<int:pk>/approve/', admin_driver_approve, name='admin_driver_approve'),
     # Admin CRUD routers — must be declared AFTER the explicit paths above
     path('api/admin/', include(_admin_router.urls)),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

@@ -31,6 +31,78 @@ User = get_user_model()
 
 
 # ---------------------------------------------------------------------------
+# Logged-in driver self-lookup
+# ---------------------------------------------------------------------------
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def my_driver_profile(request):
+    """
+    GET /api/delivery/my-driver/
+
+    Returns the DeliveryDriver row attached to the calling user, including
+    the is_approved flag and document URLs so the driver dashboard can
+    decide whether to show the "pending review" banner or the delivery UI.
+    """
+    try:
+        driver = DeliveryDriver.objects.select_related('user').get(user=request.user)
+    except DeliveryDriver.DoesNotExist:
+        return Response(
+            {'error': 'No driver profile attached to this account.'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return Response(DeliveryDriverSerializer(driver, context={'request': request}).data)
+
+
+# ---------------------------------------------------------------------------
+# Admin approval
+# ---------------------------------------------------------------------------
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, IsAdminRole])
+def admin_driver_approve(request, pk):
+    """
+    POST /api/admin/drivers/<id>/approve/
+
+    Toggle (or explicitly set) the driver's is_approved flag. When the flag
+    is set to True we also flip is_active=True so the driver can start
+    receiving deliveries straight away; when revoking we drop is_active too.
+    Body is optional — { "is_approved": true|false }. With no body the flag
+    is toggled, matching the existing one-click suspend/activate button.
+    """
+    driver = get_object_or_404(DeliveryDriver, pk=pk)
+
+    if 'is_approved' in request.data:
+        driver.is_approved = bool(request.data['is_approved'])
+    else:
+        driver.is_approved = not driver.is_approved
+
+    update_fields = ['is_approved', 'updated_at']
+
+    # Approving also activates; revoking suspends so the driver can't receive
+    # new dispatches with stale credentials still on file.
+    if driver.is_approved and not driver.is_active:
+        driver.is_active = True
+        update_fields.append('is_active')
+    elif not driver.is_approved and driver.is_active:
+        driver.is_active = False
+        driver.is_online = False
+        driver.is_available = False
+        driver.current_status = 'OFFLINE'
+        update_fields.extend(['is_active', 'is_online', 'is_available', 'current_status'])
+
+    driver.save(update_fields=update_fields)
+
+    return Response({
+        'success': True,
+        'driver_id': driver.id,
+        'is_approved': driver.is_approved,
+        'is_active': driver.is_active,
+        'message': 'Driver approved.' if driver.is_approved else 'Driver approval revoked.',
+    })
+
+
+# ---------------------------------------------------------------------------
 # Public driver registration
 # ---------------------------------------------------------------------------
 
@@ -238,13 +310,13 @@ class AdminDriverListView(views.APIView):
             .select_related('user')
             .order_by('-is_online', '-is_available', 'user__first_name')
         )
-        return Response(AdminDriverSerializer(drivers, many=True).data)
+        return Response(AdminDriverSerializer(drivers, many=True, context={'request': request}).data)
 
     def post(self, request):
         serializer = AdminDriverCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         driver = serializer.save()
-        out = AdminDriverSerializer(driver).data
+        out = AdminDriverSerializer(driver, context={'request': request}).data
         # If the password was generated server-side, surface it ONCE so the
         # admin can hand it to the new driver. Subsequent retrievals never
         # echo it back.

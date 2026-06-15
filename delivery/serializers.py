@@ -60,6 +60,8 @@ class AdminDriverSerializer(serializers.ModelSerializer):
     phone = serializers.CharField(source='user.phone_number', read_only=True)
     license_plate = serializers.CharField(source='vehicle_plate')
     completed_orders = serializers.SerializerMethodField()
+    national_id_image = serializers.SerializerMethodField()
+    vehicle_paper = serializers.SerializerMethodField()
 
     class Meta:
         model = DeliveryDriver
@@ -69,12 +71,14 @@ class AdminDriverSerializer(serializers.ModelSerializer):
             'is_online', 'is_available', 'current_status',
             'total_deliveries', 'average_rating',
             'completed_orders',
-            'is_active', 'created_at',
+            'is_active', 'is_approved', 'created_at',
+            'address', 'national_id_image', 'vehicle_paper',
         ]
         read_only_fields = [
             'id', 'name', 'username', 'email', 'phone', 'vehicle_type', 'license_plate',
             'is_online', 'current_status', 'total_deliveries', 'average_rating',
-            'completed_orders', 'is_active', 'created_at',
+            'completed_orders', 'is_active', 'is_approved', 'created_at',
+            'address', 'national_id_image', 'vehicle_paper',
         ]
 
     def get_name(self, obj):
@@ -82,6 +86,19 @@ class AdminDriverSerializer(serializers.ModelSerializer):
 
     def get_completed_orders(self, obj):
         return Order.objects.filter(driver=obj, status='DELIVERED').count()
+
+    def _absolute(self, file_field):
+        if not file_field:
+            return None
+        request = self.context.get('request')
+        url = file_field.url
+        return request.build_absolute_uri(url) if request else url
+
+    def get_national_id_image(self, obj):
+        return self._absolute(obj.national_id_image)
+
+    def get_vehicle_paper(self, obj):
+        return self._absolute(obj.vehicle_paper)
 
 
 class AdminDriverCreateSerializer(serializers.Serializer):
