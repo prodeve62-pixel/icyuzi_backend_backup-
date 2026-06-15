@@ -1,7 +1,11 @@
 from rest_framework import viewsets, status, views
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view, permission_classes, parser_classes
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework_simplejwt.tokens import RefreshToken
+from django.contrib.auth import get_user_model
+from django.db import transaction, IntegrityError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Q
@@ -22,6 +26,129 @@ from .permissions import (
 from users.permissions import IsAdminRole
 from orders.models import Order
 from users.models import VendorProfile
+
+User = get_user_model()
+
+
+# ---------------------------------------------------------------------------
+# Public driver registration
+# ---------------------------------------------------------------------------
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@parser_classes([MultiPartParser, FormParser])
+def register_driver(request):
+    """
+    Public driver sign-up.
+
+    POST /api/delivery/drivers/register/    (multipart/form-data)
+
+    Required fields:
+      email, password, first_name, last_name,
+      phone_number, vehicle_type, vehicle_plate, address,
+      national_id_image (file), vehicle_paper (file, "carte jaune")
+
+    Creates a User with role=DRIVER plus a DeliveryDriver row in one
+    atomic transaction. The driver account is NOT approved by default —
+    is_approved=False on DeliveryDriver and the driver cannot accept
+    deliveries until an admin reviews the submitted documents and flips
+    the flag via the admin drivers page. JWT tokens are returned so the
+    driver can log straight into their dashboard and see a pending-review
+    state.
+    """
+    data = request.data
+    files = request.FILES
+
+    # ── Field extraction + required-field validation ──────────────────
+    email      = (data.get('email') or '').strip().lower()
+    password   = data.get('password') or ''
+    first_name = (data.get('first_name') or '').strip()
+    last_name  = (data.get('last_name') or '').strip()
+    phone      = (data.get('phone_number') or '').strip()
+    vehicle_t  = (data.get('vehicle_type') or 'Motorcycle').strip()
+    plate      = (data.get('vehicle_plate') or '').strip().upper()
+    address    = (data.get('address') or '').strip()
+    id_image   = files.get('national_id_image')
+    paper      = files.get('vehicle_paper')
+
+    missing = []
+    if not email:      missing.append('email')
+    if not password:   missing.append('password')
+    if not first_name: missing.append('first_name')
+    if not last_name:  missing.append('last_name')
+    if not phone:      missing.append('phone_number')
+    if not plate:      missing.append('vehicle_plate')
+    if not address:    missing.append('address')
+    if not id_image:   missing.append('national_id_image')
+    if not paper:      missing.append('vehicle_paper')
+
+    if missing:
+        return Response(
+            {'error': 'Missing required fields.', 'fields': missing},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if len(password) < 8:
+        return Response(
+            {'error': 'Password must be at least 8 characters.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if User.objects.filter(email__iexact=email).exists():
+        return Response(
+            {'error': 'An account with this email already exists.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # ── Atomic create: user + driver row ──────────────────────────────
+    try:
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=email,
+                email=email,
+                password=password,
+                first_name=first_name,
+                last_name=last_name,
+                role='DRIVER',
+            )
+            # phone_number lives on the User model too — populate so the
+            # delivery dashboard and admin views can show it without
+            # joining DeliveryDriver every time.
+            if hasattr(user, 'phone_number'):
+                user.phone_number = phone
+                user.save(update_fields=['phone_number'])
+
+            driver = DeliveryDriver.objects.create(
+                user=user,
+                phone_number=phone,
+                vehicle_type=vehicle_t,
+                vehicle_plate=plate,
+                address=address,
+                national_id_image=id_image,
+                vehicle_paper=paper,
+                is_approved=False,
+                is_active=False,
+                current_status='OFFLINE',
+            )
+    except IntegrityError:
+        return Response(
+            {'error': 'An account with this email already exists.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    refresh = RefreshToken.for_user(user)
+    serializer = DeliveryDriverSerializer(driver, context={'request': request})
+
+    return Response(
+        {
+            'message': 'Driver registration submitted. An admin will review your documents shortly.',
+            'driver':  serializer.data,
+            'role':    user.role,
+            'access':  str(refresh.access_token),
+            'refresh': str(refresh),
+        },
+        status=status.HTTP_201_CREATED,
+    )
 
 
 # ---------------------------------------------------------------------------

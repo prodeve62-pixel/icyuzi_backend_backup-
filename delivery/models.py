@@ -20,6 +20,15 @@ class DeliveryDriver(models.Model):
     phone_number = models.CharField(max_length=15)
     vehicle_type = models.CharField(max_length=50, default='Motorcycle')  # Motorcycle, Car, Van, etc.
     vehicle_plate = models.CharField(max_length=20, blank=True)
+    # Registration details captured at sign-up. The two file fields hold
+    # the National ID photo and the yellow vehicle log-book (carte jaune)
+    # so admins can verify the driver before activating the account.
+    address = models.TextField(blank=True, default='')
+    national_id_image = models.ImageField(upload_to='drivers/id/', null=True, blank=True)
+    vehicle_paper = models.FileField(upload_to='drivers/papers/', null=True, blank=True)
+    # Admin approval gate — drivers cannot accept deliveries until an admin
+    # reviews their submitted documents and flips this flag.
+    is_approved = models.BooleanField(default=False)
     current_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='OFFLINE')
     
     # Current location
