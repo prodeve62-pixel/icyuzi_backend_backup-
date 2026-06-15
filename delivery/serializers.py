@@ -206,15 +206,35 @@ class DriverLocationSerializer(serializers.ModelSerializer):
 
 class DeliveryDriverSerializer(serializers.ModelSerializer):
     distance_to_location = serializers.SerializerMethodField()
-    
+    national_id_image = serializers.SerializerMethodField()
+    vehicle_paper = serializers.SerializerMethodField()
+
     class Meta:
         model = DeliveryDriver
         fields = [
             'id', 'user', 'phone_number', 'vehicle_type', 'vehicle_plate',
+            'address', 'national_id_image', 'vehicle_paper',
             'current_status', 'latitude', 'longitude', 'last_location_update',
-            'total_deliveries', 'average_rating', 'is_active', 'distance_to_location'
+            'total_deliveries', 'average_rating', 'is_active', 'is_approved',
+            'distance_to_location',
         ]
-        read_only_fields = ['id', 'total_deliveries', 'average_rating', 'last_location_update']
+        read_only_fields = [
+            'id', 'total_deliveries', 'average_rating', 'last_location_update',
+            'is_approved',
+        ]
+
+    def _absolute(self, file_field):
+        if not file_field:
+            return None
+        request = self.context.get('request')
+        url = file_field.url
+        return request.build_absolute_uri(url) if request else url
+
+    def get_national_id_image(self, obj):
+        return self._absolute(obj.national_id_image)
+
+    def get_vehicle_paper(self, obj):
+        return self._absolute(obj.vehicle_paper)
 
     def get_distance_to_location(self, obj):
         """Calculate distance if target_lat and target_lng are provided in context"""
