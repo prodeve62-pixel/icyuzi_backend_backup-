@@ -13,18 +13,28 @@ class DriverProfileSerializer(serializers.ModelSerializer):
     """
     name = serializers.SerializerMethodField()
     license_plate = serializers.CharField(source='vehicle_plate')
+    # Distance to the requester (km) — populated by the nearby-drivers
+    # endpoint after computing haversine vs the vendor's coords. Renders
+    # as null for endpoints that don't compute distance.
+    distance_km = serializers.SerializerMethodField()
 
     class Meta:
         model = DeliveryDriver
         fields = [
-            'id', 'name', 'vehicle_type', 'license_plate',
+            'id', 'name', 'phone_number', 'vehicle_type', 'license_plate',
             'is_online', 'is_available', 'current_status',
             'latitude', 'longitude', 'average_rating', 'total_deliveries',
+            'distance_km',
         ]
         read_only_fields = fields
 
     def get_name(self, obj):
         return obj.user.get_full_name() or obj.user.username
+
+    def get_distance_km(self, obj):
+        # Pre-computed by the view and attached as an instance attribute so we
+        # don't recompute or carry a side-channel mapping through the context.
+        return getattr(obj, '_distance_km', None)
 
 
 class DriverOrderSerializer(serializers.ModelSerializer):

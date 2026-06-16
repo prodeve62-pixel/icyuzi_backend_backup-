@@ -287,6 +287,83 @@ class AvailableDriversView(views.APIView):
         return Response(DriverProfileSerializer(drivers, many=True).data)
 
 
+class NearbyDriversView(views.APIView):
+    """
+    GET /api/delivery/nearby-drivers/?lat=<>&lng=<>&radius=<km>
+
+    Vendor-facing matchmaker. Returns every online + available driver whose
+    last reported location is within `radius` km of the caller's coords,
+    sorted by ascending distance. Each row carries name, phone number,
+    vehicle, rating, and the computed distance so the vendor can pick the
+    closest driver and call them directly.
+
+    Why a GET that takes coords as query params:
+      - Browsers can hand us coords via the Geolocation API in one call.
+      - VendorProfile has no lat/lng column today, so we can't auto-derive
+        the vendor's location server-side; the client passes it in.
+      - GET keeps the response cacheable per (lat, lng, radius) tuple.
+
+    Falls back gracefully when lat/lng are missing (returns the full online
+    roster without distances) so the page never blanks.
+    """
+    permission_classes = [IsAuthenticated]
+
+    DEFAULT_RADIUS_KM = 10
+    MAX_RADIUS_KM = 50
+
+    def get(self, request):
+        try:
+            lat = float(request.query_params.get('lat'))
+            lng = float(request.query_params.get('lng'))
+        except (TypeError, ValueError):
+            lat = lng = None
+
+        try:
+            radius = float(request.query_params.get('radius', self.DEFAULT_RADIUS_KM))
+        except (TypeError, ValueError):
+            radius = self.DEFAULT_RADIUS_KM
+        radius = max(1, min(radius, self.MAX_RADIUS_KM))
+
+        drivers_qs = DeliveryDriver.objects.filter(
+            is_online=True,
+            is_available=True,
+            is_active=True,
+            is_approved=True,
+        ).select_related('user')
+
+        # No coords supplied — return the full online roster without
+        # distance so the vendor still sees who's available.
+        if lat is None or lng is None:
+            results = list(drivers_qs)
+            for d in results:
+                d._distance_km = None
+            return Response({
+                'count': len(results),
+                'radius_km': None,
+                'vendor_location': None,
+                'drivers': DriverProfileSerializer(results, many=True).data,
+            })
+
+        nearby = []
+        for driver in drivers_qs:
+            if driver.latitude is None or driver.longitude is None:
+                continue
+            distance = driver.get_distance_to(lat, lng)
+            if distance is None or distance > radius:
+                continue
+            driver._distance_km = round(distance, 2)
+            nearby.append(driver)
+
+        nearby.sort(key=lambda d: d._distance_km)
+
+        return Response({
+            'count': len(nearby),
+            'radius_km': radius,
+            'vendor_location': {'lat': lat, 'lng': lng},
+            'drivers': DriverProfileSerializer(nearby, many=True).data,
+        })
+
+
 class MyTasksView(views.APIView):
     """
     GET /api/delivery/my-tasks/
