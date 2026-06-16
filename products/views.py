@@ -88,26 +88,25 @@ def _public_shop_q():
     """
     Single source-of-truth Q filter for publicly visible VendorProfiles.
 
-    Icyuzi Kinyarwanda Agreement — a shop is public ONLY when exactly one of
-    these two mutually-exclusive conditions is true:
+    Updated June 2026 — expired shops are NO LONGER hidden. Customers can
+    still find them in listings, browse their catalogue, and contact them
+    via WhatsApp / phone. What expired shops can't do is accept new system
+    orders (the storefront's checkout buttons are hidden client-side) and
+    they can't see new orders' customer details until they re-subscribe
+    (OrderSerializer redacts customer info for expired vendors).
 
-      1. Active paid plan:
+    A shop is therefore public when:
+      1. Approved (paying or lapsed):
             is_approved=True
-            AND subscription_expiry IS NOT NULL
-            AND subscription_expiry >= today
-
+         The frontend reads `subscription_status` to decide which CTAs
+         to show — Active shops get full cart/checkout, Expired shops
+         get a WhatsApp-only contact card.
       2. Free 24-hour trial (genuinely new shop, never approved):
-            is_approved=False
-            AND created_at >= (now - 24 h)
-
-    The is_approved=False guard on branch 2 is intentional: a shop whose
-    subscription has lapsed still carries is_approved=True, so it can NEVER
-    slip back into the trial window even if created_at was recently backfilled.
+            is_approved=False AND created_at >= now - 24h.
     """
-    today        = dj_timezone.now().date()
     grace_cutoff = dj_timezone.now() - timedelta(hours=24)
     return (
-        Q(is_approved=True,  subscription_expiry__isnull=False, subscription_expiry__gte=today)
+        Q(is_approved=True)
         | Q(is_approved=False, created_at__gte=grace_cutoff)
     )
 
