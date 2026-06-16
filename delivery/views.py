@@ -20,7 +20,7 @@ from .serializers import (
     AdminDriverCreateSerializer,
 )
 from .permissions import (
-    IsVendor, IsVIPStandardOrHigher, IsVIPPremium, IsDeliveryDriver,
+    IsVendor, IsDeliveryDriver,
     IsDriverRole, get_vip_tier, get_search_radius
 )
 from users.permissions import IsAdminRole
@@ -578,7 +578,11 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     ViewSet for managing deliveries
     """
     serializer_class = DeliverySerializer
-    permission_classes = [IsAuthenticated, IsVendor, IsVIPStandardOrHigher]
+    # Delivery is available to every approved vendor (and to new vendors
+    # inside the 24-hour free-trial window via IsVendor). It is intentionally
+    # NOT gated behind a paid subscription tier — every vendor can request,
+    # track, and rate deliveries regardless of plan.
+    permission_classes = [IsAuthenticated, IsVendor]
 
     def get_queryset(self):
         """
@@ -692,15 +696,11 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def assign_driver(self, request, pk=None):
         """
-        Manually assign a driver to a delivery (Premium only)
-        """
-        # Check if premium
-        if not IsVIPPremium().has_permission(request, self):
-            return Response(
-                {'error': 'This feature is only available for VIP Premium vendors'},
-                status=status.HTTP_403_FORBIDDEN
-            )
+        Manually assign a driver to a delivery.
 
+        Open to every approved vendor — the older tier check was removed so
+        delivery isn't paywalled behind a VIP / Premium subscription.
+        """
         delivery = self.get_object()
         driver_id = request.data.get('driver_id')
 
@@ -823,9 +823,12 @@ class DeliveryRatingViewSet(viewsets.ModelViewSet):
 
 class DeliveryDashboardView(views.APIView):
     """
-    Dashboard view for vendor delivery analytics (Premium only)
+    Dashboard view for vendor delivery analytics.
+
+    Open to every approved vendor — the old Premium-only gate was dropped
+    so delivery analytics aren't paywalled behind a paid subscription tier.
     """
-    permission_classes = [IsAuthenticated, IsVendor, IsVIPPremium]
+    permission_classes = [IsAuthenticated, IsVendor]
 
     def get(self, request):
         """
