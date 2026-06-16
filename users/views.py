@@ -756,8 +756,6 @@ def revoke_subscription(request, subscription_id):
          the moment this call returns.
     """
     from django.db import close_old_connections
-    from django.utils import timezone as dj_timezone
-    from datetime import timedelta as _td
     close_old_connections()
     try:
         subscription = get_object_or_404(
@@ -771,22 +769,27 @@ def revoke_subscription(request, subscription_id):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        yesterday = dj_timezone.now().date() - _td(days=1)
         subscription.is_active = False
+        # Clear the subscription window so the admin UI doesn't show a
+        # future 'Expires at' line for a record we just terminated.
+        subscription.end_date = None
         # Use a model-level status if the choice exists; otherwise fall back
         # to REJECTED so legacy callers still see a non-active state. The
         # admin column in subscriptions tables already handles non-APPROVED
         # as 'not active'.
         try:
             subscription.status = 'REVOKED'
-            subscription.save(update_fields=['is_active', 'status'])
+            subscription.save(update_fields=['is_active', 'status', 'end_date'])
         except Exception:
             subscription.status = 'REJECTED'
-            subscription.save(update_fields=['is_active', 'status'])
+            subscription.save(update_fields=['is_active', 'status', 'end_date'])
 
+        # Pull the vendor's subscription_expiry to null so the shop falls
+        # into the expired state right now. is_active_subscription / the
+        # public-shop filter both treat null expiry as 'no active plan'.
         vendor = subscription.vendor
-        if vendor and (not vendor.subscription_expiry or vendor.subscription_expiry > yesterday):
-            vendor.subscription_expiry = yesterday
+        if vendor and vendor.subscription_expiry is not None:
+            vendor.subscription_expiry = None
             vendor.save(update_fields=['subscription_expiry'])
 
         return Response({
