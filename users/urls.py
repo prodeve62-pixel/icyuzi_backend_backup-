@@ -5,6 +5,7 @@ from .views import (
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_finance_stats, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, toggle_vendor_verify, toggle_vendor_featured, manage_vendor, update_subscription_status,
+    revoke_subscription,
     apply_for_vendor, my_shop,
     get_staff_list, update_staff_role,
     request_password_reset, verify_reset_code, reset_password,
@@ -35,6 +36,7 @@ urlpatterns = [
     path('subscription/my-subscriptions/', get_my_subscriptions, name='my_subscriptions'),
     path('subscription/<int:subscription_id>/approve/', approve_subscription, name='approve_subscription'),
     path('subscription/<int:subscription_id>/reject/', reject_subscription, name='reject_subscription'),
+    path('subscription/<int:subscription_id>/revoke/', revoke_subscription, name='revoke_subscription'),
     path('subscription/<int:subscription_id>/status/', update_subscription_status, name='update_subscription_status'),
 
     # Finance endpoints

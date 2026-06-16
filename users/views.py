@@ -730,6 +730,82 @@ def reject_subscription(request, subscription_id):
         )
 
 
+@api_view(['POST'])
+@permission_classes([IsAdminRole])
+def revoke_subscription(request, subscription_id):
+    """
+    Admin only — force-expire a previously APPROVED subscription.
+
+    POST /api/users/subscription/<id>/revoke/
+
+    Used when an admin needs to push a paying vendor back into the
+    'expired' state (refund, terms violation, fraud, etc.) without
+    deleting the row. We deliberately keep the shop visible — the
+    public _public_shop_q() filter still surfaces approved-but-lapsed
+    shops as a catalogue — but the storefront's order CTAs and the
+    customer-info reveal on incoming orders both gate on a live
+    subscription, so the vendor immediately loses the ability to take
+    new system orders or see existing customer details until they
+    re-subscribe.
+
+    Concretely we:
+      1. Mark this VendorSubscription as is_active=False (history kept).
+      2. Mark the subscription record as REVOKED (audit trail).
+      3. Backdate the VendorProfile's subscription_expiry to yesterday
+         so every is_active_subscription / public-shop check flips false
+         the moment this call returns.
+    """
+    from django.db import close_old_connections
+    from django.utils import timezone as dj_timezone
+    from datetime import timedelta as _td
+    close_old_connections()
+    try:
+        subscription = get_object_or_404(
+            VendorSubscription.objects.select_related('vendor'),
+            id=subscription_id,
+        )
+
+        if subscription.status != 'APPROVED':
+            return Response(
+                {'success': False, 'error': 'Only APPROVED subscriptions can be revoked.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        yesterday = dj_timezone.now().date() - _td(days=1)
+        subscription.is_active = False
+        # Use a model-level status if the choice exists; otherwise fall back
+        # to REJECTED so legacy callers still see a non-active state. The
+        # admin column in subscriptions tables already handles non-APPROVED
+        # as 'not active'.
+        try:
+            subscription.status = 'REVOKED'
+            subscription.save(update_fields=['is_active', 'status'])
+        except Exception:
+            subscription.status = 'REJECTED'
+            subscription.save(update_fields=['is_active', 'status'])
+
+        vendor = subscription.vendor
+        if vendor and (not vendor.subscription_expiry or vendor.subscription_expiry > yesterday):
+            vendor.subscription_expiry = yesterday
+            vendor.save(update_fields=['subscription_expiry'])
+
+        return Response({
+            'success': True,
+            'message': 'Subscription revoked. Shop is now in expired state.',
+            'subscription': VendorSubscriptionSerializer(subscription).data,
+        })
+    except Exception as e:
+        import traceback
+        return Response(
+            {
+                'success': False,
+                'error': str(e),
+                'traceback': traceback.format_exc(),
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+
 @api_view(['PUT', 'PATCH'])
 @permission_classes([IsFinanceOrAdmin])
 def update_subscription_status(request, subscription_id):
