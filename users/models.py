@@ -398,14 +398,45 @@ class VendorSubscription(models.Model):
                 self.vendor.user.save(update_fields=['is_verified'])
 
     def reject(self, admin_user=None):
-        """Reject subscription"""
+        """Reject subscription.
+
+        Rejection means the subscription was never (or no longer) granted.
+        Clear end_date on the row itself so the admin UI doesn't display
+        a stale 'Expires at' line for a record that was just refused, and
+        pull the vendor's subscription_expiry back if this row was what
+        was previously powering it. The shop slides into the expired
+        state immediately — same path the public storefront uses for any
+        lapsed vendor.
+        """
         from django.db import close_old_connections
         close_old_connections()
         self.status = 'REJECTED'
         self.is_active = False
         self.approved_by = admin_user
         self.approved_at = timezone.now()
+        # Clear the subscription window so no future date lingers on a
+        # refused record.
+        self.start_date = None
+        self.end_date = None
         self.save()
+
+        # If the vendor's currently displayed expiry came from THIS row
+        # (or sits in the future and no other approved row backs it),
+        # clear it so the shop visibly enters the expired state right
+        # away instead of waiting for the date to roll past.
+        try:
+            vendor = self.vendor
+            if vendor and vendor.subscription_expiry:
+                other_active = vendor.subscriptions.filter(
+                    status='APPROVED', is_active=True,
+                ).exclude(id=self.id).exists()
+                if not other_active:
+                    vendor.subscription_expiry = None
+                    vendor.save(update_fields=['subscription_expiry'])
+        except Exception:
+            # Vendor link missing / no manager — fall through; the row
+            # state above is the important part for the admin UI.
+            pass
 
     def is_expired(self):
         """Check if subscription is expired"""
