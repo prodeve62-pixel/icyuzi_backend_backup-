@@ -200,6 +200,13 @@ class OrderSerializer(serializers.ModelSerializer):
     # mobile app can open the dialer with the pre-filled USSD code (no card
     # gateway yet — vendors collect via MTN MoMo Pay merchant 99470).
     momo_pay = serializers.SerializerMethodField()
+    # Subscription-lock flags. When the order's vendor has an expired
+    # subscription and the caller is that vendor (not an admin), the
+    # customer's identity, contact info, and shipping address are
+    # redacted in to_representation() and is_locked flips True so the
+    # client can render a "Subscribe to unlock" prompt instead.
+    is_locked = serializers.SerializerMethodField()
+    lock_reason = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -214,14 +221,94 @@ class OrderSerializer(serializers.ModelSerializer):
             'order_source', 'is_guest_order',
             'guest_name', 'guest_email', 'guest_phone',
             'momo_pay',
+            'is_locked', 'lock_reason',
         ]
         read_only_fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
             'total_amount', 'created_at', 'updated_at', 'items',
             'order_source', 'is_guest_order',
             'guest_name', 'guest_email', 'guest_phone',
-            'momo_pay',
+            'momo_pay', 'is_locked', 'lock_reason',
         ]
+
+    # ── Subscription-lock helpers ──────────────────────────────────
+    def _vendor_subscription_expired(self, obj):
+        """True iff the order's vendor has a lapsed paid subscription.
+
+        Trial / unapproved vendors return False — they shouldn't be
+        treated as 'expired' (they haven't paid yet, but they're
+        legitimately on the free trial). Only fires for shops that
+        previously paid and whose expiry date is in the past.
+        """
+        try:
+            from django.utils import timezone
+            vendor = self._order_vendor_profile(obj)
+            if vendor is None:
+                return False
+            if not vendor.is_approved:
+                return False
+            today = timezone.now().date()
+            return not (vendor.subscription_expiry and vendor.subscription_expiry >= today)
+        except Exception:
+            return False
+
+    def _order_vendor_profile(self, obj):
+        """Walk the order's first item to the vendor's VendorProfile.
+
+        Orders carry vendors at the OrderItem level (multi-vendor cart
+        support), but the redaction logic only needs *a* vendor. The
+        request user is already restricted to their own orders by
+        OrderViewSet.get_queryset, so any item's vendor is the caller.
+        """
+        try:
+            item = obj.order_items.select_related('vendor__vendor_profile').first()
+            return getattr(item.vendor, 'vendor_profile', None) if item and item.vendor else None
+        except Exception:
+            return None
+
+    def _viewer_is_owning_vendor(self, obj):
+        """True when the caller IS the expired vendor (not an admin)."""
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser or (getattr(user, 'role', '') or '').upper() == 'ADMIN':
+            return False
+        try:
+            item = obj.order_items.first()
+            return bool(item and item.vendor_id == user.id)
+        except Exception:
+            return False
+
+    def get_is_locked(self, obj):
+        return bool(
+            self._viewer_is_owning_vendor(obj)
+            and self._vendor_subscription_expired(obj)
+        )
+
+    def get_lock_reason(self, obj):
+        if self.get_is_locked(obj):
+            return 'SUBSCRIPTION_EXPIRED'
+        return None
+
+    def to_representation(self, obj):
+        """Redact customer PII for vendors whose subscription has lapsed.
+
+        Once locked, the vendor sees the order exists (so they know they
+        have unread business waiting) plus the totals and items, but
+        every piece of customer identity / contact info is blanked. The
+        client renders a 'Renew to unlock' CTA based on is_locked +
+        lock_reason instead of the customer card.
+        """
+        data = super().to_representation(obj)
+        if data.get('is_locked'):
+            redacted = '••• Subscribe to view •••'
+            for field in ('customer_name', 'customer_email', 'customer_phone',
+                          'shipping_address', 'payment_phone',
+                          'guest_name', 'guest_email', 'guest_phone'):
+                if data.get(field):
+                    data[field] = redacted
+        return data
 
     def get_momo_pay(self, obj):
         """Return MoMo payload for 'pay_now' orders so the mobile app can
