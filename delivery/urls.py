@@ -4,6 +4,7 @@ from .views import (
     DeliveryDriverViewSet, DeliveryViewSet, DeliveryRatingViewSet,
     DeliveryDashboardView,
     AvailableDriversView, MyTasksView, ToggleStatusView, VendorDriverRosterView,
+    NearbyDriversView,
     register_driver, my_driver_profile, delivery_by_order,
 )
 
@@ -21,6 +22,8 @@ urlpatterns = [
     path('my-driver/',         my_driver_profile,               name='my-driver'),
     # Customer fetches the delivery row attached to one of their orders.
     path('by-order/<int:order_id>/', delivery_by_order,          name='delivery-by-order'),
+    # Vendor-facing nearby-drivers matchmaker. GET with ?lat=&lng=&radius=.
+    path('nearby-drivers/',    NearbyDriversView.as_view(),     name='nearby-drivers'),
     path('available-drivers/', AvailableDriversView.as_view(), name='available-drivers'),
     # Permissive driver roster — every authenticated vendor sees the full list,
     # regardless of subscription tier or whether drivers have coordinates set.
