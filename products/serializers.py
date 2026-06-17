@@ -280,6 +280,9 @@ class ProductSerializer(serializers.ModelSerializer):
     admin_vendor_id = serializers.IntegerField(write_only=True, required=False)
     like_count = serializers.SerializerMethodField()
     is_liked = serializers.SerializerMethodField()
+    # Computed from the owning shop's shop_type so any product card
+    # can flip into wholesale styling without re-fetching the vendor.
+    is_wholesale = serializers.SerializerMethodField()
     discount_percentage = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
     review_count = serializers.SerializerMethodField()
@@ -317,7 +320,8 @@ class ProductSerializer(serializers.ModelSerializer):
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'tagline_en', 'tagline_rw', 'video_url',
             'price', 'original_price', 'discount_percentage',
-            'stock', 'is_active', 'created_at', 'view_count', 'sold_count',
+            'stock', 'minimum_order_quantity', 'is_wholesale',
+            'is_active', 'created_at', 'view_count', 'sold_count',
             'images', 'uploaded_images', 'delete_images',
             'admin_vendor_id', 'like_count', 'is_liked',
             'rating', 'review_count',
@@ -390,6 +394,12 @@ class ProductSerializer(serializers.ModelSerializer):
         if request and request.user and request.user.is_authenticated:
             return obj.likes.filter(user=request.user).exists()
         return False
+
+    def get_is_wholesale(self, obj):
+        try:
+            return getattr(obj.vendor.vendor_profile, 'shop_type', None) == 'WHOLESALE'
+        except Exception:
+            return False
 
     def get_discount_percentage(self, obj):
         if obj.original_price and obj.original_price > obj.price:

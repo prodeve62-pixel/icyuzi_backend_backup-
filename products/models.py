@@ -31,6 +31,12 @@ class Product(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=2)
     original_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     stock = models.PositiveIntegerField(default=0)
+    # Wholesale minimum-order-quantity. 1 = no minimum (retail). When
+    # > 1, the cart layer rejects any add-to-cart that doesn't meet
+    # the threshold and the checkout enforces it server-side too.
+    # Set per-product so a wholesale shop can mix MOQs (rice 5,
+    # cement 20, egg tray 10, etc.).
+    minimum_order_quantity = models.PositiveIntegerField(default=1)
     is_active = models.BooleanField(default=True)
     view_count = models.PositiveIntegerField(default=0)
     like_count = models.PositiveIntegerField(default=0)
