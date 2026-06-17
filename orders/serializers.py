@@ -630,6 +630,26 @@ class OrderSerializer(serializers.ModelSerializer):
                                    'Please place a separate order for each shop.'
                 })
 
+            # ── Wholesale minimum-order-quantity gate ──────────────────
+            # Each Product carries minimum_order_quantity (default 1).
+            # Wholesale shops set values >1; the cart-side check exists
+            # too but customers can bypass JS, so enforce here as well.
+            moq_map = dict(
+                Product.objects.filter(id__in=product_ids)
+                .values_list('id', 'minimum_order_quantity')
+            )
+            for it in items_data:
+                pid = it.get('product_id')
+                qty = int(it.get('quantity') or 0)
+                moq = int(moq_map.get(pid) or 1)
+                if moq > 1 and qty < moq:
+                    raise serializers.ValidationError({
+                        'items_write': (
+                            f'Product {pid} is a wholesale item. '
+                            f'Minimum order quantity is {moq}; received {qty}.'
+                        ),
+                    })
+
             # Determine if this is a guest or authenticated order
             user = None
             if request and hasattr(request, 'user') and request.user and request.user.is_authenticated:

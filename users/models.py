@@ -118,6 +118,25 @@ class VendorProfile(models.Model):
     is_featured = models.BooleanField(default=False)
     subscription_expiry = models.DateField(null=True, blank=True)
     vendor_tier = models.CharField(max_length=10, choices=TIER_CHOICES, default='REGULAR')
+
+    # ── Shop type ─────────────────────────────────────────────────────
+    # RETAIL  — sells single units (standard storefront behaviour).
+    # WHOLESALE — sells in bulk; each product carries a minimum_order_
+    #            quantity that customers must meet before checkout.
+    # The frontend reads `shop_type` to swap CTAs and badges; the
+    # serializer also returns an `is_wholesale` boolean alias for
+    # readability.
+    SHOP_TYPE_RETAIL = 'RETAIL'
+    SHOP_TYPE_WHOLESALE = 'WHOLESALE'
+    SHOP_TYPE_CHOICES = (
+        (SHOP_TYPE_RETAIL, 'Retail'),
+        (SHOP_TYPE_WHOLESALE, 'Wholesale'),
+    )
+    shop_type = models.CharField(
+        max_length=20,
+        choices=SHOP_TYPE_CHOICES,
+        default=SHOP_TYPE_RETAIL,
+    )
     # Vanity handle (e.g. "infinitystore") — used for /api/shops/handle/<handle>/
     handle = models.CharField(max_length=50, unique=True, null=True, blank=True)
     view_count = models.PositiveIntegerField(default=0)
