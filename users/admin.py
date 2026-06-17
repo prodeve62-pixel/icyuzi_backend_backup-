@@ -118,15 +118,16 @@ class VendorSubscriptionAdmin(admin.ModelAdmin):
 
 @admin.register(VendorProfile)
 class VendorProfileAdmin(admin.ModelAdmin):
-    list_display = ('shop_name', 'user', 'business_type', 'vendor_tier', 'is_approved', 'phone_number')
-    list_filter = ('is_approved', 'vendor_tier', 'business_type')
+    list_display = ('shop_name', 'user', 'shop_type', 'business_type', 'vendor_tier', 'is_approved', 'phone_number')
+    list_filter = ('is_approved', 'shop_type', 'vendor_tier', 'business_type')
     list_editable = ('is_approved',)
     search_fields = ('shop_name', 'user__username', 'user__email', 'website_url')
-    actions = ['approve_shops', 'unapprove_shops']
+    actions = ['approve_shops', 'unapprove_shops', 'mark_wholesale', 'mark_retail']
     inlines = (VendorSocialLinkInline,)
     fieldsets = (
         ('Shop identity', {
-            'fields': ('user', 'shop_name', 'handle', 'profile_image', 'cover_image',
+            'fields': ('user', 'shop_name', 'handle', 'shop_type',
+                       'profile_image', 'cover_image',
                        'description_en', 'description_rw'),
         }),
         ('Contact & payment', {
@@ -165,6 +166,16 @@ class VendorProfileAdmin(admin.ModelAdmin):
         updated = queryset.update(is_approved=False)
         self.message_user(request, f'{updated} shop(s) unapproved.')
     unapprove_shops.short_description = 'Unapprove selected shops'
+
+    def mark_wholesale(self, request, queryset):
+        updated = queryset.update(shop_type=VendorProfile.SHOP_TYPE_WHOLESALE)
+        self.message_user(request, f'{updated} shop(s) marked as WHOLESALE.')
+    mark_wholesale.short_description = 'Convert selected shops to Wholesale'
+
+    def mark_retail(self, request, queryset):
+        updated = queryset.update(shop_type=VendorProfile.SHOP_TYPE_RETAIL)
+        self.message_user(request, f'{updated} shop(s) marked as RETAIL.')
+    mark_retail.short_description = 'Convert selected shops to Retail'
 
 
 admin.site.register(User, CustomUserAdmin)

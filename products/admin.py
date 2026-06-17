@@ -58,9 +58,18 @@ class ProductAdmin(admin.ModelAdmin):
         ServicePackageInline,
         ServiceFaqInline, ServicePortfolioItemInline,
     ]
-    list_display = ('name_en', 'kind', 'vendor', 'price', 'stock', 'is_active')
-    list_filter = ('kind', 'is_active', 'category')
+    list_display = ('name_en', 'kind', 'vendor', 'price', 'stock', 'minimum_order_quantity', 'is_wholesale_display', 'is_active')
+    list_filter = ('kind', 'is_active', 'category', 'vendor__vendor_profile__shop_type')
+    list_editable = ('minimum_order_quantity',)
     search_fields = ('name_en', 'name_rw', 'description_en', 'description_rw')
+
+    def is_wholesale_display(self, obj):
+        try:
+            return obj.vendor.vendor_profile.shop_type == 'WHOLESALE'
+        except Exception:
+            return False
+    is_wholesale_display.boolean = True
+    is_wholesale_display.short_description = 'Wholesale'
 
 
 class ServicePackageFeatureInline(admin.TabularInline):
