@@ -210,8 +210,14 @@ def update_application_status(request, pk):
     if new_status:
         old_status = app.application_status
         app.application_status = new_status
-        # Send email notifications on key status changes
-        if new_status == AgentApplication.APPROVED and old_status != AgentApplication.APPROVED:
+        # Send email on every meaningful status transition
+        if new_status == AgentApplication.UNDER_REVIEW and old_status != AgentApplication.UNDER_REVIEW:
+            _send_async(
+                'Your Application is Under Review – Icyuzi Market',
+                f"Dear {app.full_name},\n\nYour application to become an Icyuzi Market Field Agent is currently being reviewed by our team.\n\nApplication ID: {app.application_id}\n\nWe will contact you with our decision within 3–5 business days.\n\nThank you for your patience.\n\nIcyuzi Market Team",
+                app.email,
+            )
+        elif new_status == AgentApplication.APPROVED and old_status != AgentApplication.APPROVED:
             _send_async(
                 'Congratulations! Your Agent Application is Approved – Icyuzi Market',
                 f"Dear {app.full_name},\n\nYour application to become an Icyuzi Market Field Agent has been APPROVED!\n\nNext Steps:\n- You will receive training details shortly.\n- Once trained, your agent account will be activated.\n- Earn 1,000 RWF per approved vendor you recruit.\n\nWelcome to the team!\n\nIcyuzi Market Team",
@@ -221,7 +227,7 @@ def update_application_status(request, pk):
             notes_text = f'\n\nFeedback: {admin_notes}' if admin_notes else ''
             _send_async(
                 'Icyuzi Market Agent Application – Update',
-                f"Dear {app.full_name},\n\nThank you for your interest. After careful review, your application was not successful at this time.{notes_text}\n\nYou may reapply in the future.\n\nIcyuzi Market Team",
+                f"Dear {app.full_name},\n\nThank you for your interest. After careful review, your application was not successful at this time.{notes_text}\n\nYou are welcome to reapply in the future.\n\nIcyuzi Market Team",
                 app.email,
             )
         elif new_status == AgentApplication.TRAINED and old_status != AgentApplication.TRAINED:
