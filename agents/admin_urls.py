@@ -1,4 +1,5 @@
 from django.urls import path
+from . import application_views
 from .admin_views import (
     admin_agent_list, admin_agent_detail, admin_agent_payout,
     admin_agent_vendors, admin_agent_territories, admin_agent_payouts,
@@ -41,4 +42,11 @@ urlpatterns = [
 
     # Email broadcast campaigns
     path('broadcast/email/', BroadcastEmailView.as_view(), name='admin_broadcast_email'),
+
+    # Agent application management
+    path('agent-applications/', application_views.application_list, name='admin-application-list'),
+    path('agent-applications/export/', application_views.export_applications_csv, name='admin-application-export'),
+    path('agent-applications/<int:pk>/', application_views.application_detail, name='admin-application-detail'),
+    path('agent-applications/<int:pk>/status/', application_views.update_application_status, name='admin-application-status'),
+    path('agent-applications/<int:pk>/activate/', application_views.activate_agent, name='admin-application-activate'),
 ]

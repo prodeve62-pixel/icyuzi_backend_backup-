@@ -1,4 +1,5 @@
 from django.urls import path
+from . import application_views
 from .views import (
     territories, today_territories, vendors, agent_dashboard, agent_earnings, sign_contract,
     TerritoryListView, TerritoryDetailView,
@@ -32,4 +33,8 @@ urlpatterns = [
     # Shop visits (agent logs + status tracking).
     path('shop-visits/', ShopVisitListView.as_view(), name='shop_visit_list'),
     path('shop-visits/<int:pk>/', ShopVisitDetailView.as_view(), name='shop_visit_detail'),
+
+    # Field agent recruitment: public application submit + agent referral dashboard.
+    path('apply/', application_views.submit_application, name='agent-apply'),
+    path('referral/dashboard/', application_views.agent_referral_dashboard, name='agent-referral-dashboard'),
 ]
