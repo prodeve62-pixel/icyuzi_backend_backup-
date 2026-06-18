@@ -136,10 +136,10 @@ def send_status_update_email(order, new_status):
 
 
 class AllowAnyUnauthenticatedCreatePermission(permissions.BasePermission):
-    """Allow unauthenticated users to create orders (guest checkout), but authenticate for other operations"""
+    """Allow unauthenticated users to create orders (guest checkout) or retrieve a single order by ID."""
 
     def has_permission(self, request, view):
-        if view.action == 'create' and request.method == 'POST':
+        if view.action in ('create', 'retrieve'):
             return True
         return request.user and request.user.is_authenticated
 
@@ -202,7 +202,10 @@ class OrderViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if not user.is_authenticated:
-            return Order.objects.none()
+            return Order.objects.select_related('customer').prefetch_related(
+                'order_items__product__images',
+                'order_items__product__vendor__vendor_profile',
+            )
 
         if user.is_superuser or user.role == 'ADMIN':
             qs = Order.objects.all()
