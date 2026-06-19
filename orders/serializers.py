@@ -596,16 +596,15 @@ class OrderSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
 
     def validate(self, attrs):
-        # Surface a clean field-level error when the client forgot the cart
-        # entirely. DRF's default 'This field is required' is fine but the
-        # message hides under `items_write` — surface it on `items` too so
-        # mobile/web clients that look up the friendlier key still see it.
-        items_w = attrs.get('items_write')
-        if not items_w:
-            raise serializers.ValidationError({
-                'items': 'At least one item is required.',
-                'items_write': 'At least one item is required.',
-            })
+        # Only enforce the items requirement on CREATE (self.instance is None).
+        # PATCH requests (status updates, etc.) must not be blocked here.
+        if self.instance is None:
+            items_w = attrs.get('items_write')
+            if not items_w:
+                raise serializers.ValidationError({
+                    'items': 'At least one item is required.',
+                    'items_write': 'At least one item is required.',
+                })
         return attrs
 
     def create(self, validated_data):
