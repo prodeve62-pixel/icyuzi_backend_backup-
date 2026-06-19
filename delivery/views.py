@@ -545,9 +545,19 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
     """
     ViewSet for managing delivery drivers
     """
-    queryset = DeliveryDriver.objects.filter(is_active=True)
     serializer_class = DeliveryDriverSerializer
     permission_classes = [IsDeliveryDriver]
+
+    def get_queryset(self):
+        qs = DeliveryDriver.objects.filter(is_active=True)
+        params = self.request.query_params
+        if 'available' in params:
+            flag = params['available'].lower() in ('true', '1', 'yes')
+            qs = qs.filter(is_available=flag)
+        if 'is_online' in params:
+            flag = params['is_online'].lower() in ('true', '1', 'yes')
+            qs = qs.filter(is_online=flag)
+        return qs
 
     @action(detail=False, methods=['post'])
     def update_location(self, request):
@@ -649,6 +659,47 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
         serializer = DeliverySerializer(delivery)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @action(detail=False, methods=['post'], url_path='decline-delivery')
+    def decline_delivery(self, request):
+        """
+        Driver declines a delivery.
+
+        POST /api/delivery/drivers/decline-delivery/
+        Body: { "delivery_id": <int> }
+
+        If the delivery is still REQUESTED, the driver simply walks away (no
+        state change needed).  If it was ASSIGNED to this driver, the delivery
+        is reset to REQUESTED so another driver can be dispatched, and the
+        driver's status returns to AVAILABLE.
+        """
+        delivery_id = request.data.get('delivery_id')
+        if not delivery_id:
+            return Response(
+                {'error': 'delivery_id required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        delivery = get_object_or_404(
+            Delivery, id=delivery_id, status__in=['REQUESTED', 'ASSIGNED']
+        )
+        driver = request.user.delivery_driver
+
+        if delivery.status == 'ASSIGNED':
+            if delivery.driver_id != driver.id:
+                return Response(
+                    {'error': 'You are not the assigned driver for this delivery'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+            delivery.driver = None
+            delivery.status = 'REQUESTED'
+            delivery.assigned_at = None
+            delivery.save(update_fields=['driver', 'status', 'assigned_at', 'updated_at'])
+            driver.current_status = 'AVAILABLE'
+            driver.is_available = True
+            driver.save(update_fields=['current_status', 'is_available', 'updated_at'])
+
+        return Response({'message': 'Delivery declined', 'delivery_id': delivery.id})
+
 
 class DeliveryViewSet(viewsets.ModelViewSet):
     """
@@ -660,6 +711,12 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     # NOT gated behind a paid subscription tier — every vendor can request,
     # track, and rate deliveries regardless of plan.
     permission_classes = [IsAuthenticated, IsVendor]
+
+    def get_permissions(self):
+        # tracking_details is also used by customers polling their order's live status.
+        if self.action == 'tracking_details':
+            return [IsAuthenticated()]
+        return super().get_permissions()
 
     def get_queryset(self):
         """
@@ -813,35 +870,67 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def tracking_details(self, request, pk=None):
         """
-        Get detailed tracking information for a delivery
+        Get detailed tracking information for a delivery.
+
+        Access: vendor who owns the delivery, customer who placed the order,
+        or admin.  Customers use this to poll live driver location (every 5 s).
         """
-        delivery = self.get_object()
+        user = request.user
+        is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
+        is_vendor = hasattr(user, 'vendor_profile')
+
+        qs = Delivery.objects.select_related('driver__user', 'order__customer')
+        if is_admin:
+            delivery = get_object_or_404(qs, pk=pk)
+        elif is_vendor:
+            delivery = get_object_or_404(qs, pk=pk, vendor=user.vendor_profile)
+        else:
+            # Customer: must own the order
+            delivery = get_object_or_404(qs, pk=pk, order__customer=user)
+
+        order = delivery.order
+        if order.customer:
+            customer_name = order.customer.get_full_name() or order.customer.username
+            customer_phone = order.customer.phone_number or ''
+        else:
+            customer_name = order.guest_name
+            customer_phone = order.guest_phone
 
         tracking_data = {
             'delivery_id': delivery.id,
+            'order': order.id,
             'status': delivery.status,
+            'delivery_address': delivery.delivery_address,
+            'delivery_latitude': float(delivery.delivery_latitude) if delivery.delivery_latitude else None,
+            'delivery_longitude': float(delivery.delivery_longitude) if delivery.delivery_longitude else None,
+            'delivery_cost': str(delivery.delivery_cost),
+            'delivered_at': delivery.delivered_at,
+            'customer_name': customer_name,
+            'customer_phone': customer_phone,
             'driver': None,
             'estimated_pickup': delivery.estimated_pickup_time,
             'estimated_delivery': delivery.estimated_delivery_time,
             'current_distance_to_driver': None,
-            'location_history': []
+            'location_history': [],
         }
 
         if delivery.driver:
+            drv = delivery.driver
             tracking_data['driver'] = {
-                'id': delivery.driver.id,
-                'name': delivery.driver.user.get_full_name(),
-                'phone': delivery.driver.phone_number,
-                'latitude': float(delivery.driver.latitude) if delivery.driver.latitude else None,
-                'longitude': float(delivery.driver.longitude) if delivery.driver.longitude else None,
-                'vehicle': delivery.driver.vehicle_type,
-                'rating': float(delivery.driver.average_rating)
+                'id': drv.id,
+                'name': drv.user.get_full_name(),
+                'phone': drv.phone_number,
+                'profile_picture': None,  # no profile_picture field on DeliveryDriver yet
+                'vehicle_type': drv.vehicle_type,
+                'vehicle_plate': drv.vehicle_plate,
+                'latitude': float(drv.latitude) if drv.latitude else None,
+                'longitude': float(drv.longitude) if drv.longitude else None,
+                'rating': float(drv.average_rating),
             }
             tracking_data['current_distance_to_driver'] = delivery.get_distance_to_driver()
 
-            # Get location history for last 30 minutes
             history = DriverLocation.objects.filter(
-                driver=delivery.driver,
+                driver=drv,
                 timestamp__gte=timezone.now() - timedelta(minutes=30)
             ).order_by('timestamp')
 
@@ -849,7 +938,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
                 {
                     'latitude': float(loc.latitude),
                     'longitude': float(loc.longitude),
-                    'timestamp': loc.timestamp.isoformat()
+                    'timestamp': loc.timestamp.isoformat(),
                 }
                 for loc in history
             ]
