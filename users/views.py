@@ -1078,20 +1078,13 @@ def get_all_users(request):
         users = User.objects.all().order_by('-date_joined')
         user_list = []
         for u in users:
-            # Determine role
-            role = 'CUSTOMER'
-            if u.is_superuser:
-                role = 'ADMIN'
-            elif hasattr(u, 'vendor_profile'):
-                role = 'VENDOR'
-            
             user_list.append({
                 'id': u.id,
                 'username': u.username,
                 'email': u.email,
                 'first_name': u.first_name,
                 'last_name': u.last_name,
-                'role': role,
+                'role': u.role or 'CUSTOMER',
                 'is_active': u.is_active,
                 'is_verified': getattr(u, 'is_verified', False),
                 'date_joined': u.date_joined.isoformat() if u.date_joined else None,
