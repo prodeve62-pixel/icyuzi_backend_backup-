@@ -848,7 +848,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         # Drivers (even unapproved) must be able to see their own delivery list.
         if self.action in ('list', 'retrieve'):
             return [IsAuthenticated()]
-        if self.action == 'tracking_details':
+        if self.action in ('tracking_details', 'confirm'):
             return [IsAuthenticated()]
         if self.action in self._VENDOR_ONLY_ACTIONS:
             return [IsAuthenticated(), IsVendor()]
@@ -1130,6 +1130,43 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             'Order delivered',
             'Your order has been delivered. Thank you for shopping on Icyuzi!',
             f'/orders/{delivery.order_id}',
+        )
+        return Response(DeliverySerializer(delivery, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def confirm(self, request, pk=None):
+        """
+        POST /api/delivery/deliveries/{id}/confirm/
+
+        Customer confirms they received the package.  Access is restricted to
+        the customer who placed the order (checked via order__customer lookup —
+        not the viewset queryset, which doesn't include customer scope).
+
+        Allowed from any in-progress status (ASSIGNED, PICKED_UP, ON_THE_WAY)
+        as well as DELIVERED (idempotent — re-confirming is fine).  Sets status
+        to DELIVERED if not already there.
+
+        No `CONFIRMED` status is added to avoid a migration; `DELIVERED` is the
+        terminal state for successful deliveries.
+        """
+        delivery = get_object_or_404(
+            Delivery.objects.select_related('order__customer', 'driver__user', 'vendor__user'),
+            pk=pk,
+            order__customer=request.user,
+        )
+        confirmable = ('ASSIGNED', 'PICKED_UP', 'ON_THE_WAY', 'DELIVERED')
+        if delivery.status not in confirmable:
+            return Response(
+                {'error': f'Cannot confirm a delivery with status {delivery.status}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if delivery.status != 'DELIVERED':
+            delivery.update_status('DELIVERED')
+        self._notify(
+            delivery.vendor.user if delivery.vendor else None,
+            'Customer confirmed receipt',
+            f'Customer confirmed receipt for order #{delivery.order_id}.',
+            f'/dashboard/vendor/orders/{delivery.order_id}',
         )
         return Response(DeliverySerializer(delivery, context={'request': request}).data)
 
