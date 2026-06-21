@@ -838,8 +838,12 @@ class DeliveryViewSet(viewsets.ModelViewSet):
                             'update_status', 'dashboard'}
     # Actions that only drivers may call
     _DRIVER_ONLY_ACTIONS = {'accept', 'decline', 'pickup', 'complete'}
+    # Actions that only admins may call
+    _ADMIN_ONLY_ACTIONS = {'destroy'}
 
     def get_permissions(self):
+        if self.action in self._ADMIN_ONLY_ACTIONS:
+            return [IsAuthenticated(), IsAdminRole()]
         if self.action == 'tracking_details':
             return [IsAuthenticated()]
         if self.action in self._VENDOR_ONLY_ACTIONS:
@@ -851,14 +855,19 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
-        is_driver = getattr(user, 'role', '') == 'DRIVER'
+        is_driver = getattr(user, 'role', '').upper() == 'DRIVER'
 
         if is_admin:
             qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').all()
-        elif is_driver and hasattr(user, 'delivery_driver'):
-            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
-                driver=user.delivery_driver
-            )
+        elif is_driver:
+            # Scope to only this driver's assigned deliveries.
+            # ?driver=me is accepted as a no-op hint — the JWT already scopes the result.
+            try:
+                qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
+                    driver=user.delivery_driver
+                )
+            except Exception:
+                qs = Delivery.objects.none()
         elif hasattr(user, 'vendor_profile'):
             qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
                 vendor=user.vendor_profile
@@ -868,7 +877,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         order_id = self.request.query_params.get('order')
         if order_id:
-            qs = qs.filter(order_id=order_id)
+            try:
+                qs = qs.filter(order_id=int(order_id))
+            except (ValueError, TypeError):
+                qs = Delivery.objects.none()
         return qs
 
     @action(detail=False, methods=['post'])
@@ -955,7 +967,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         response_data = []
         for item in nearby_drivers:
-            driver_data = DeliveryDriverSerializer(item['driver']).data
+            driver_data = DeliveryDriverSerializer(item['driver'], context={'request': request}).data
             driver_data['distance'] = item['distance']
             response_data.append(driver_data)
 
@@ -1022,7 +1034,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         delivery = get_object_or_404(Delivery, pk=pk)
         if delivery.status != 'REQUESTED':
             return Response({'error': 'Delivery is not available for acceptance.'}, status=status.HTTP_400_BAD_REQUEST)
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         delivery.assign_driver(driver)
         if delivery.estimated_distance:
             pickup_min = max(10, int(float(delivery.estimated_distance) * 2))
@@ -1055,7 +1070,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def decline(self, request, pk=None):
         """POST /api/delivery/deliveries/{id}/decline/ — driver declines."""
         delivery = get_object_or_404(Delivery, pk=pk, status__in=['REQUESTED', 'ASSIGNED'])
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status == 'ASSIGNED':
             if delivery.driver_id != driver.id:
                 return Response({'error': 'You are not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
@@ -1072,10 +1090,13 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def pickup(self, request, pk=None):
         """POST /api/delivery/deliveries/{id}/pickup/ — driver has collected the package."""
         delivery = get_object_or_404(Delivery, pk=pk)
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.driver_id != driver.id:
             return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
-        if delivery.status not in ('ASSIGNED', 'REQUESTED'):
+        if delivery.status != 'ASSIGNED':
             return Response({'error': f'Cannot transition from {delivery.status} to PICKED_UP.'}, status=status.HTTP_400_BAD_REQUEST)
         delivery.update_status('PICKED_UP')
         customer = delivery.order.customer
@@ -1091,7 +1112,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def complete(self, request, pk=None):
         """POST /api/delivery/deliveries/{id}/complete/ — driver marks delivered."""
         delivery = get_object_or_404(Delivery, pk=pk)
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.driver_id != driver.id:
             return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status not in ('PICKED_UP', 'ON_THE_WAY', 'ASSIGNED'):
