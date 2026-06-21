@@ -12,6 +12,7 @@ from django.db.models import Q
 from datetime import timedelta
 
 from .models import DeliveryDriver, Delivery, DriverLocation, DeliveryRating
+from notifications.models import Notification
 from .serializers import (
     DeliveryDriverSerializer, DeliverySerializer, DeliveryRequestSerializer,
     NearbyDriversSerializer, UpdateDriverLocationSerializer,
@@ -407,6 +408,67 @@ class ToggleStatusView(views.APIView):
         })
 
 
+class DriverMeView(views.APIView):
+    """
+    GET  /api/delivery/drivers/me/   — driver fetches their own full profile
+    PATCH /api/delivery/drivers/me/  — driver updates availability / online status
+    Body: { "is_available": bool, "is_online": bool }  (either or both)
+    """
+    permission_classes = [IsAuthenticated, IsDriverRole]
+
+    def _get_driver(self, user):
+        try:
+            return DeliveryDriver.objects.select_related('user').get(user=user)
+        except DeliveryDriver.DoesNotExist:
+            return None
+
+    def get(self, request):
+        driver = self._get_driver(request.user)
+        if driver is None:
+            return Response({'error': 'No driver profile found.'}, status=status.HTTP_404_NOT_FOUND)
+        return Response(DeliveryDriverSerializer(driver, context={'request': request}).data)
+
+    def patch(self, request):
+        driver = self._get_driver(request.user)
+        if driver is None:
+            return Response({'error': 'No driver profile found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        update_fields = ['updated_at']
+        data = request.data
+
+        if 'is_online' in data:
+            driver.is_online = bool(data['is_online'])
+            update_fields.append('is_online')
+            if not driver.is_online:
+                driver.is_available = False
+                driver.current_status = 'OFFLINE'
+                update_fields += ['is_available', 'current_status']
+            elif 'is_available' not in data:
+                driver.is_available = True
+                driver.current_status = 'AVAILABLE'
+                update_fields += ['is_available', 'current_status']
+
+        if 'is_available' in data:
+            driver.is_available = bool(data['is_available'])
+            if 'is_available' not in update_fields:
+                update_fields.append('is_available')
+            if 'current_status' not in update_fields:
+                if driver.is_available:
+                    driver.is_online = True
+                    driver.current_status = 'AVAILABLE'
+                    update_fields += ['is_online', 'current_status']
+                else:
+                    driver.current_status = 'OFFLINE'
+                    update_fields.append('current_status')
+
+        driver.save(update_fields=list(set(update_fields)))
+        return Response({
+            'is_online': driver.is_online,
+            'is_available': driver.is_available,
+            'current_status': driver.current_status,
+        })
+
+
 # ---------------------------------------------------------------------------
 # Admin driver management endpoints
 # ---------------------------------------------------------------------------
@@ -563,23 +625,45 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
     def update_location(self, request):
         """
         Update driver's current location
+        POST /api/delivery/drivers/update_location/
         """
         serializer = UpdateDriverLocationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        
+
         driver = request.user.delivery_driver
         driver.update_location(
             latitude=serializer.validated_data['latitude'],
             longitude=serializer.validated_data['longitude']
         )
-        
-        # Create location history record
         DriverLocation.objects.create(
             driver=driver,
             latitude=serializer.validated_data['latitude'],
             longitude=serializer.validated_data['longitude']
         )
-        
+        return Response({'message': 'Location updated successfully'})
+
+    @action(detail=True, methods=['post'], url_path='location')
+    def publish_location(self, request, pk=None):
+        """
+        POST /api/delivery/drivers/{id}/location/
+        Path-based GPS publish — the driver must own the profile (pk must match auth token).
+        Body: { "latitude": float, "longitude": float }
+        """
+        driver = get_object_or_404(DeliveryDriver, pk=pk)
+        if driver.user_id != request.user.pk:
+            return Response({'error': 'Not authorized.'}, status=status.HTTP_403_FORBIDDEN)
+
+        serializer = UpdateDriverLocationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        driver.update_location(
+            latitude=serializer.validated_data['latitude'],
+            longitude=serializer.validated_data['longitude'],
+        )
+        DriverLocation.objects.create(
+            driver=driver,
+            latitude=serializer.validated_data['latitude'],
+            longitude=serializer.validated_data['longitude'],
+        )
         return Response({'message': 'Location updated successfully'})
 
     @action(detail=False, methods=['get'])
@@ -712,10 +796,13 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     # track, and rate deliveries regardless of plan.
     permission_classes = [IsAuthenticated, IsVendor]
 
+    _DRIVER_ACTIONS = {'accept', 'decline', 'pickup', 'complete'}
+
     def get_permissions(self):
-        # tracking_details is also used by customers polling their order's live status.
         if self.action == 'tracking_details':
             return [IsAuthenticated()]
+        if self.action in self._DRIVER_ACTIONS:
+            return [IsAuthenticated(), IsDriverRole()]
         return super().get_permissions()
 
     def get_queryset(self):
@@ -738,12 +825,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         order = get_object_or_404(Order, id=serializer.validated_data['order_id'])
         vendor = request.user.vendor_profile
 
-        # Check if delivery already exists for this order
-        if Delivery.objects.filter(order=order).exists():
-            return Response(
-                {'error': 'Delivery already requested for this order'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        # Idempotent: return existing delivery if already requested for this order
+        existing = Delivery.objects.filter(order=order).first()
+        if existing:
+            return Response(DeliverySerializer(existing).data, status=status.HTTP_200_OK)
 
         # Get vendor's location
         vendor_location = VendorProfile.objects.filter(id=vendor.id).first()
@@ -836,11 +921,12 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         delivery isn't paywalled behind a VIP / Premium subscription.
         """
         delivery = self.get_object()
-        driver_id = request.data.get('driver_id')
+        # Accept both 'driver_id' and 'driver' keys (Flutter sends 'driver')
+        driver_id = request.data.get('driver_id') or request.data.get('driver')
 
         if not driver_id:
             return Response(
-                {'error': 'driver_id required'},
+                {'error': 'driver_id (or driver) required'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -866,6 +952,95 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         serializer = DeliverySerializer(delivery)
         return Response(serializer.data)
+
+    def _notify(self, recipient, title, message, link=''):
+        if recipient:
+            Notification.objects.create(
+                recipient=recipient,
+                notification_type='ORDER_UPDATE',
+                title=title,
+                message=message,
+                link=link,
+            )
+
+    @action(detail=True, methods=['post'])
+    def accept(self, request, pk=None):
+        """POST /api/delivery/deliveries/{id}/accept/ — driver self-assigns."""
+        delivery = get_object_or_404(Delivery, pk=pk)
+        if delivery.status != 'REQUESTED':
+            return Response({'error': 'Delivery is not available for acceptance.'}, status=status.HTTP_400_BAD_REQUEST)
+        driver = request.user.delivery_driver
+        delivery.assign_driver(driver)
+        if delivery.estimated_distance:
+            pickup_min = max(10, int(float(delivery.estimated_distance) * 2))
+        else:
+            pickup_min = 15
+        delivery.estimated_pickup_time = timezone.now() + timedelta(minutes=pickup_min)
+        delivery.estimated_delivery_time = delivery.estimated_pickup_time + timedelta(minutes=20)
+        delivery.save(update_fields=['estimated_pickup_time', 'estimated_delivery_time'])
+        customer = delivery.order.customer
+        self._notify(
+            customer,
+            'Driver assigned',
+            f'{driver.user.get_full_name()} is on the way to pick up your order.',
+            f'/orders/{delivery.order_id}',
+        )
+        return Response(DeliverySerializer(delivery).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def decline(self, request, pk=None):
+        """POST /api/delivery/deliveries/{id}/decline/ — driver declines."""
+        delivery = get_object_or_404(Delivery, pk=pk, status__in=['REQUESTED', 'ASSIGNED'])
+        driver = request.user.delivery_driver
+        if delivery.status == 'ASSIGNED':
+            if delivery.driver_id != driver.id:
+                return Response({'error': 'You are not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
+            delivery.driver = None
+            delivery.status = 'REQUESTED'
+            delivery.assigned_at = None
+            delivery.save(update_fields=['driver', 'status', 'assigned_at', 'updated_at'])
+            driver.current_status = 'AVAILABLE'
+            driver.is_available = True
+            driver.save(update_fields=['current_status', 'is_available', 'updated_at'])
+        return Response({'message': 'Delivery declined.', 'delivery_id': delivery.id})
+
+    @action(detail=True, methods=['post'])
+    def pickup(self, request, pk=None):
+        """POST /api/delivery/deliveries/{id}/pickup/ — driver has collected the package."""
+        delivery = get_object_or_404(Delivery, pk=pk)
+        driver = request.user.delivery_driver
+        if delivery.driver_id != driver.id:
+            return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
+        if delivery.status not in ('ASSIGNED', 'REQUESTED'):
+            return Response({'error': f'Cannot transition from {delivery.status} to PICKED_UP.'}, status=status.HTTP_400_BAD_REQUEST)
+        delivery.update_status('PICKED_UP')
+        customer = delivery.order.customer
+        self._notify(
+            customer,
+            'Package picked up',
+            f'Your order is on the way! Driver: {driver.user.get_full_name()}.',
+            f'/orders/{delivery.order_id}',
+        )
+        return Response(DeliverySerializer(delivery).data)
+
+    @action(detail=True, methods=['post'])
+    def complete(self, request, pk=None):
+        """POST /api/delivery/deliveries/{id}/complete/ — driver marks delivered."""
+        delivery = get_object_or_404(Delivery, pk=pk)
+        driver = request.user.delivery_driver
+        if delivery.driver_id != driver.id:
+            return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
+        if delivery.status not in ('PICKED_UP', 'ON_THE_WAY', 'ASSIGNED'):
+            return Response({'error': f'Cannot complete a delivery with status {delivery.status}.'}, status=status.HTTP_400_BAD_REQUEST)
+        delivery.update_status('DELIVERED')
+        customer = delivery.order.customer
+        self._notify(
+            customer,
+            'Order delivered',
+            'Your order has been delivered. Thank you for shopping on Icyuzi!',
+            f'/orders/{delivery.order_id}',
+        )
+        return Response(DeliverySerializer(delivery).data)
 
     @action(detail=True, methods=['get'])
     def tracking_details(self, request, pk=None):
@@ -896,18 +1071,23 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             customer_name = order.guest_name
             customer_phone = order.guest_phone
 
+        delivery_cost_str = str(delivery.delivery_cost)
         tracking_data = {
+            'id': delivery.id,
             'delivery_id': delivery.id,
             'order': order.id,
             'status': delivery.status,
             'delivery_address': delivery.delivery_address,
             'delivery_latitude': float(delivery.delivery_latitude) if delivery.delivery_latitude else None,
             'delivery_longitude': float(delivery.delivery_longitude) if delivery.delivery_longitude else None,
-            'delivery_cost': str(delivery.delivery_cost),
+            'delivery_cost': delivery_cost_str,
+            'fee': delivery_cost_str,
             'delivered_at': delivery.delivered_at,
             'customer_name': customer_name,
             'customer_phone': customer_phone,
             'driver': None,
+            'driver_latitude': None,
+            'driver_longitude': None,
             'estimated_pickup': delivery.estimated_pickup_time,
             'estimated_delivery': delivery.estimated_delivery_time,
             'current_distance_to_driver': None,
@@ -916,17 +1096,23 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         if delivery.driver:
             drv = delivery.driver
+            drv_lat = float(drv.latitude) if drv.latitude else None
+            drv_lng = float(drv.longitude) if drv.longitude else None
             tracking_data['driver'] = {
                 'id': drv.id,
                 'name': drv.user.get_full_name(),
                 'phone': drv.phone_number,
-                'profile_picture': None,  # no profile_picture field on DeliveryDriver yet
+                'phone_number': drv.phone_number,
+                'profile_picture': None,
                 'vehicle_type': drv.vehicle_type,
+                'vehicle': drv.vehicle_type,
                 'vehicle_plate': drv.vehicle_plate,
-                'latitude': float(drv.latitude) if drv.latitude else None,
-                'longitude': float(drv.longitude) if drv.longitude else None,
+                'latitude': drv_lat,
+                'longitude': drv_lng,
                 'rating': float(drv.average_rating),
             }
+            tracking_data['driver_latitude'] = drv_lat
+            tracking_data['driver_longitude'] = drv_lng
             tracking_data['current_distance_to_driver'] = delivery.get_distance_to_driver()
 
             history = DriverLocation.objects.filter(
