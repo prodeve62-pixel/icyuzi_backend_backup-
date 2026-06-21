@@ -22,7 +22,7 @@ from .serializers import (
 )
 from .permissions import (
     IsVendor, IsDeliveryDriver,
-    IsDriverRole, IsVendorOrDriverOrAdmin, get_vip_tier, get_search_radius
+    IsDriverRole, IsDriverUser, IsVendorOrDriverOrAdmin, get_vip_tier, get_search_radius
 )
 from users.permissions import IsAdminRole
 from orders.models import Order
@@ -414,7 +414,7 @@ class DriverMeView(views.APIView):
     PATCH /api/delivery/drivers/me/  — driver updates availability / online status
     Body: { "is_available": bool, "is_online": bool }  (either or both)
     """
-    permission_classes = [IsAuthenticated, IsDriverRole]
+    permission_classes = [IsAuthenticated, IsDriverUser]
 
     def _get_driver(self, user):
         try:
@@ -844,6 +844,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in self._ADMIN_ONLY_ACTIONS:
             return [IsAuthenticated(), IsAdminRole()]
+        # list/retrieve: open to any authenticated user — get_queryset() scopes by role.
+        # Drivers (even unapproved) must be able to see their own delivery list.
+        if self.action in ('list', 'retrieve'):
+            return [IsAuthenticated()]
         if self.action == 'tracking_details':
             return [IsAuthenticated()]
         if self.action in self._VENDOR_ONLY_ACTIONS:
@@ -860,14 +864,13 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         if is_admin:
             qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').all()
         elif is_driver:
-            # Scope to only this driver's assigned deliveries.
-            # ?driver=me is accepted as a no-op hint — the JWT already scopes the result.
-            try:
-                qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
-                    driver=user.delivery_driver
-                )
-            except Exception:
-                qs = Delivery.objects.none()
+            # Join through driver__user so we never touch request.user.delivery_driver
+            # (avoids RelatedObjectDoesNotExist if the profile row is missing).
+            # ?driver=me / ?mine=true are accepted as no-op hints — the JWT already
+            # scopes the result via this filter.
+            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
+                driver__user=user
+            )
         elif hasattr(user, 'vendor_profile'):
             qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
                 vendor=user.vendor_profile
