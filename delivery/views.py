@@ -806,13 +806,18 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         return super().get_permissions()
 
     def get_queryset(self):
-        """
-        Return deliveries for the current vendor
-        """
         user = self.request.user
-        if hasattr(user, 'vendor_profile'):
-            return Delivery.objects.filter(vendor=user.vendor_profile)
-        return Delivery.objects.none()
+        is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
+        if is_admin:
+            qs = Delivery.objects.all()
+        elif hasattr(user, 'vendor_profile'):
+            qs = Delivery.objects.filter(vendor=user.vendor_profile)
+        else:
+            qs = Delivery.objects.none()
+        order_id = self.request.query_params.get('order')
+        if order_id:
+            qs = qs.filter(order_id=order_id)
+        return qs
 
     @action(detail=False, methods=['post'])
     def request_delivery(self, request):
@@ -826,44 +831,31 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         vendor = request.user.vendor_profile
 
         # Idempotent: return existing delivery if already requested for this order
-        existing = Delivery.objects.filter(order=order).first()
+        existing = Delivery.objects.select_related('driver__user').filter(order=order).first()
         if existing:
             return Response(DeliverySerializer(existing).data, status=status.HTTP_200_OK)
 
-        # Get vendor's location
-        vendor_location = VendorProfile.objects.filter(id=vendor.id).first()
-        
-        # Get VIP tier and search radius
         vip_tier = get_vip_tier(request.user)
         search_radius = get_search_radius(vip_tier)
 
-        # Create delivery record
+        delivery_lat = serializer.validated_data.get('delivery_latitude') or 0
+        delivery_lng = serializer.validated_data.get('delivery_longitude') or 0
+
         delivery = Delivery.objects.create(
             order=order,
             vendor=vendor,
-            pickup_address=vendor.address,
-            delivery_address=order.shipping_address,
-            delivery_latitude=serializer.validated_data['delivery_latitude'],
-            delivery_longitude=serializer.validated_data['delivery_longitude'],
-            pickup_latitude=vendor.province.district.sector.code,  # Will be improved with actual coordinates
-            pickup_longitude=vendor.district.code,  # Will be improved with actual coordinates
+            pickup_address=vendor.address or '',
+            delivery_address=order.shipping_address or '',
+            delivery_latitude=delivery_lat,
+            delivery_longitude=delivery_lng,
+            pickup_latitude=None,
+            pickup_longitude=None,
             status='REQUESTED',
             search_radius_km=search_radius,
-            delivery_cost=1000  # Default in RWF
+            delivery_cost=1000,
         )
 
-        # Calculate estimated distance (using Haversine if we have coordinates)
-        if delivery.pickup_latitude and delivery.delivery_latitude:
-            delivery.estimated_distance = DeliveryDriver.haversine(
-                float(delivery.pickup_latitude),
-                float(delivery.pickup_longitude),
-                float(delivery.delivery_latitude),
-                float(delivery.delivery_longitude)
-            )
-            delivery.save()
-
-        serializer = DeliverySerializer(delivery)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(DeliverySerializer(delivery).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
     def find_nearby_drivers(self, request):
@@ -932,11 +924,17 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         driver = get_object_or_404(DeliveryDriver, id=driver_id, is_active=True)
 
-        # Assign driver
         delivery.assign_driver(driver)
 
-        serializer = DeliverySerializer(delivery)
-        return Response(serializer.data)
+        # Notify driver
+        self._notify(
+            driver.user,
+            'New delivery assigned',
+            f'You have been assigned a delivery for order #{delivery.order_id}.',
+            f'/driver/deliveries/{delivery.id}',
+        )
+
+        return Response(DeliverySerializer(delivery).data)
 
     @action(detail=True, methods=['post'])
     def update_status(self, request, pk=None):
@@ -978,12 +976,20 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         delivery.estimated_pickup_time = timezone.now() + timedelta(minutes=pickup_min)
         delivery.estimated_delivery_time = delivery.estimated_pickup_time + timedelta(minutes=20)
         delivery.save(update_fields=['estimated_pickup_time', 'estimated_delivery_time'])
-        customer = delivery.order.customer
+        driver_name = driver.user.get_full_name() or driver.user.username
+        # Notify customer
         self._notify(
-            customer,
+            delivery.order.customer,
             'Driver assigned',
-            f'{driver.user.get_full_name()} is on the way to pick up your order.',
+            f'{driver_name} is on the way to pick up your order.',
             f'/orders/{delivery.order_id}',
+        )
+        # Notify vendor
+        self._notify(
+            delivery.vendor.user if delivery.vendor else None,
+            'Driver accepted',
+            f'{driver_name} accepted delivery for order #{delivery.order_id}.',
+            f'/dashboard/vendor/orders/{delivery.order_id}',
         )
         return Response(DeliverySerializer(delivery).data, status=status.HTTP_201_CREATED)
 
