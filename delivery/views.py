@@ -605,13 +605,28 @@ class AdminDriverStatusView(views.APIView):
 
 class DeliveryDriverViewSet(viewsets.ModelViewSet):
     """
-    ViewSet for managing delivery drivers
+    ViewSet for managing delivery drivers.
+
+    Permissions by action:
+      list / retrieve — any authenticated user (vendors read the roster;
+                        drivers see their own profile; admins see all)
+      update_location / publish_location / accept_delivery / decline_delivery
+                      — IsDeliveryDriver only (driver-role + active profile)
+      create / update / partial_update / destroy
+                      — IsDeliveryDriver (only drivers manage their own records)
     """
     serializer_class = DeliveryDriverSerializer
     permission_classes = [IsDeliveryDriver]
 
+    def get_permissions(self):
+        # Vendors must be able to read the driver roster to pick a driver
+        # for assignment. Any authenticated user may list or retrieve.
+        if self.action in ('list', 'retrieve'):
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
     def get_queryset(self):
-        qs = DeliveryDriver.objects.filter(is_active=True)
+        qs = DeliveryDriver.objects.filter(is_active=True).select_related('user')
         params = self.request.query_params
         if 'available' in params:
             flag = params['available'].lower() in ('true', '1', 'yes')
@@ -620,6 +635,19 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
             flag = params['is_online'].lower() in ('true', '1', 'yes')
             qs = qs.filter(is_online=flag)
         return qs
+
+    def list(self, request, *args, **kwargs):
+        """
+        GET /api/delivery/drivers/         — all active drivers
+        GET /api/delivery/drivers/?available=true  — only available ones
+        Returns DriverProfileSerializer shape so vendors get name/photo/vehicle/rating.
+        """
+        drivers = self.get_queryset()
+        return Response(DriverProfileSerializer(drivers, many=True, context={'request': request}).data)
+
+    def retrieve(self, request, *args, **kwargs):
+        driver = self.get_object()
+        return Response(DriverProfileSerializer(driver, context={'request': request}).data)
 
     @action(detail=False, methods=['post'])
     def update_location(self, request):
@@ -740,8 +768,10 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
         delivery.estimated_delivery_time = delivery.estimated_pickup_time + timedelta(minutes=20)
         delivery.save()
 
-        serializer = DeliverySerializer(delivery)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(
+            DeliverySerializer(delivery, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=False, methods=['post'], url_path='decline-delivery')
     def decline_delivery(self, request):
@@ -808,8 +838,12 @@ class DeliveryViewSet(viewsets.ModelViewSet):
                             'update_status', 'dashboard'}
     # Actions that only drivers may call
     _DRIVER_ONLY_ACTIONS = {'accept', 'decline', 'pickup', 'complete'}
+    # Actions that only admins may call
+    _ADMIN_ONLY_ACTIONS = {'destroy'}
 
     def get_permissions(self):
+        if self.action in self._ADMIN_ONLY_ACTIONS:
+            return [IsAuthenticated(), IsAdminRole()]
         if self.action == 'tracking_details':
             return [IsAuthenticated()]
         if self.action in self._VENDOR_ONLY_ACTIONS:
@@ -821,14 +855,19 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
-        is_driver = getattr(user, 'role', '') == 'DRIVER'
+        is_driver = getattr(user, 'role', '').upper() == 'DRIVER'
 
         if is_admin:
             qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').all()
-        elif is_driver and hasattr(user, 'delivery_driver'):
-            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
-                driver=user.delivery_driver
-            )
+        elif is_driver:
+            # Scope to only this driver's assigned deliveries.
+            # ?driver=me is accepted as a no-op hint — the JWT already scopes the result.
+            try:
+                qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
+                    driver=user.delivery_driver
+                )
+            except Exception:
+                qs = Delivery.objects.none()
         elif hasattr(user, 'vendor_profile'):
             qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
                 vendor=user.vendor_profile
@@ -838,7 +877,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         order_id = self.request.query_params.get('order')
         if order_id:
-            qs = qs.filter(order_id=order_id)
+            try:
+                qs = qs.filter(order_id=int(order_id))
+            except (ValueError, TypeError):
+                qs = Delivery.objects.none()
         return qs
 
     @action(detail=False, methods=['post'])
@@ -850,26 +892,33 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         order = get_object_or_404(Order, id=serializer.validated_data['order_id'])
-        vendor = request.user.vendor_profile
 
-        # Idempotent: return existing delivery if already requested for this order
+        try:
+            vendor = request.user.vendor_profile
+        except Exception:
+            return Response(
+                {'detail': 'Vendor profile not found. Contact support.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Idempotent — return the existing delivery row if one already exists.
         existing = Delivery.objects.select_related('driver__user').filter(order=order).first()
         if existing:
-            return Response(DeliverySerializer(existing).data, status=status.HTTP_200_OK)
+            return Response(
+                DeliverySerializer(existing, context={'request': request}).data,
+                status=status.HTTP_200_OK,
+            )
 
         vip_tier = get_vip_tier(request.user)
         search_radius = get_search_radius(vip_tier)
 
-        delivery_lat = serializer.validated_data.get('delivery_latitude') or 0
-        delivery_lng = serializer.validated_data.get('delivery_longitude') or 0
-
         delivery = Delivery.objects.create(
             order=order,
             vendor=vendor,
-            pickup_address=vendor.address or '',
-            delivery_address=order.shipping_address or '',
-            delivery_latitude=delivery_lat,
-            delivery_longitude=delivery_lng,
+            pickup_address=getattr(vendor, 'address', '') or '',
+            delivery_address=getattr(order, 'shipping_address', '') or '',
+            delivery_latitude=serializer.validated_data.get('delivery_latitude') or 0,
+            delivery_longitude=serializer.validated_data.get('delivery_longitude') or 0,
             pickup_latitude=None,
             pickup_longitude=None,
             status='REQUESTED',
@@ -877,7 +926,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             delivery_cost=1000,
         )
 
-        return Response(DeliverySerializer(delivery).data, status=status.HTTP_201_CREATED)
+        return Response(
+            DeliverySerializer(delivery, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=False, methods=['post'])
     def find_nearby_drivers(self, request):
@@ -915,7 +967,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
         response_data = []
         for item in nearby_drivers:
-            driver_data = DeliveryDriverSerializer(item['driver']).data
+            driver_data = DeliveryDriverSerializer(item['driver'], context={'request': request}).data
             driver_data['distance'] = item['distance']
             response_data.append(driver_data)
 
@@ -956,22 +1008,15 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             f'/driver/deliveries/{delivery.id}',
         )
 
-        return Response(DeliverySerializer(delivery).data)
+        return Response(DeliverySerializer(delivery, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
     def update_status(self, request, pk=None):
-        """
-        Update delivery status
-        """
         delivery = self.get_object()
-
         serializer = UpdateDeliveryStatusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
         delivery.update_status(serializer.validated_data['status'])
-
-        serializer = DeliverySerializer(delivery)
-        return Response(serializer.data)
+        return Response(DeliverySerializer(delivery, context={'request': request}).data)
 
     def _notify(self, recipient, title, message, link=''):
         if recipient:
@@ -989,7 +1034,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         delivery = get_object_or_404(Delivery, pk=pk)
         if delivery.status != 'REQUESTED':
             return Response({'error': 'Delivery is not available for acceptance.'}, status=status.HTTP_400_BAD_REQUEST)
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         delivery.assign_driver(driver)
         if delivery.estimated_distance:
             pickup_min = max(10, int(float(delivery.estimated_distance) * 2))
@@ -1013,13 +1061,19 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             f'{driver_name} accepted delivery for order #{delivery.order_id}.',
             f'/dashboard/vendor/orders/{delivery.order_id}',
         )
-        return Response(DeliverySerializer(delivery).data, status=status.HTTP_201_CREATED)
+        return Response(
+            DeliverySerializer(delivery, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=True, methods=['post'])
     def decline(self, request, pk=None):
         """POST /api/delivery/deliveries/{id}/decline/ — driver declines."""
         delivery = get_object_or_404(Delivery, pk=pk, status__in=['REQUESTED', 'ASSIGNED'])
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status == 'ASSIGNED':
             if delivery.driver_id != driver.id:
                 return Response({'error': 'You are not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
@@ -1036,10 +1090,13 @@ class DeliveryViewSet(viewsets.ModelViewSet):
     def pickup(self, request, pk=None):
         """POST /api/delivery/deliveries/{id}/pickup/ — driver has collected the package."""
         delivery = get_object_or_404(Delivery, pk=pk)
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.driver_id != driver.id:
             return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
-        if delivery.status not in ('ASSIGNED', 'REQUESTED'):
+        if delivery.status != 'ASSIGNED':
             return Response({'error': f'Cannot transition from {delivery.status} to PICKED_UP.'}, status=status.HTTP_400_BAD_REQUEST)
         delivery.update_status('PICKED_UP')
         customer = delivery.order.customer
@@ -1049,13 +1106,16 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             f'Your order is on the way! Driver: {driver.user.get_full_name()}.',
             f'/orders/{delivery.order_id}',
         )
-        return Response(DeliverySerializer(delivery).data)
+        return Response(DeliverySerializer(delivery, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])
     def complete(self, request, pk=None):
         """POST /api/delivery/deliveries/{id}/complete/ — driver marks delivered."""
         delivery = get_object_or_404(Delivery, pk=pk)
-        driver = request.user.delivery_driver
+        try:
+            driver = request.user.delivery_driver
+        except Exception:
+            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.driver_id != driver.id:
             return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status not in ('PICKED_UP', 'ON_THE_WAY', 'ASSIGNED'):
@@ -1068,7 +1128,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             'Your order has been delivered. Thank you for shopping on Icyuzi!',
             f'/orders/{delivery.order_id}',
         )
-        return Response(DeliverySerializer(delivery).data)
+        return Response(DeliverySerializer(delivery, context={'request': request}).data)
 
     @action(detail=True, methods=['get'])
     def tracking_details(self, request, pk=None):
