@@ -3,8 +3,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     DeliveryDriverViewSet, DeliveryViewSet, DeliveryRatingViewSet,
     DeliveryDashboardView,
-    AvailableDriversView, MyTasksView, ToggleStatusView, VendorDriverRosterView,
-    NearbyDriversView,
+    AvailableDriversView, MyTasksView, ToggleStatusView, DriverMeView,
+    VendorDriverRosterView, NearbyDriversView,
     register_driver, my_driver_profile, delivery_by_order,
 )
 
@@ -18,6 +18,8 @@ urlpatterns = [
     # Public driver self-registration. MUST come before the router's
     # /drivers/ routes so DefaultRouter doesn't shadow this URL.
     path('drivers/register/',  register_driver,                 name='driver-register'),
+    # Driver self-profile and availability toggle.
+    path('drivers/me/',        DriverMeView.as_view(),          name='driver-me'),
     # Logged-in driver fetches their own profile (is_approved + documents).
     path('my-driver/',         my_driver_profile,               name='my-driver'),
     # Customer fetches the delivery row attached to one of their orders.

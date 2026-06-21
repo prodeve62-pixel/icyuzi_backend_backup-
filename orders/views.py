@@ -453,6 +453,39 @@ class OrderViewSet(viewsets.ModelViewSet):
     # ------------------------------------------------------------------
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def confirm_payment(self, request, pk=None):
+        """
+        POST /api/orders/{id}/confirm_payment/
+
+        Vendor marks a pay-on-delivery order as PAID after the customer
+        has handed over cash.  Only the order's vendor (or an admin) may
+        call this.  Returns the updated OrderSerializer payload so the
+        frontend can refresh in place.
+        """
+        order = self.get_object()
+        user = request.user
+        is_admin = user.is_superuser or getattr(user, 'role', '') == 'ADMIN'
+        is_vendor = OrderItem.objects.filter(order=order, product__vendor=user).exists()
+
+        if not (is_admin or is_vendor):
+            raise PermissionDenied("Only the order's vendor can confirm payment.")
+
+        if order.payment_status == 'PAID':
+            return Response({'detail': 'Payment already confirmed.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if order.payment_method not in ('pay_on_delivery', 'cash', 'cash_on_delivery'):
+            return Response(
+                {'detail': 'Payment confirmation is only for pay-on-delivery orders.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        order.payment_status = 'PAID'
+        order.save(update_fields=['payment_status'])
+        self._record_status_change(order, order.status, 'Payment confirmed by vendor')
+
+        return Response(OrderSerializer(order, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def send_message(self, request, pk=None):
         """Send a message to customer about an order"""
         try:
