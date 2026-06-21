@@ -8,32 +8,36 @@ from datetime import timedelta
 
 class DriverProfileSerializer(serializers.ModelSerializer):
     """
-    Lightweight serializer for the three new driver endpoints.
-    Exposes the boolean availability flags alongside the core profile fields.
+    Lightweight serializer used by vendor-facing driver-listing endpoints.
+    Includes every field the Flutter app needs: name, phone, photo (null),
+    vehicle alias, rating, availability, and last-known GPS coords.
     """
     name = serializers.SerializerMethodField()
+    phone = serializers.CharField(source='phone_number')
+    photo = serializers.SerializerMethodField()
+    vehicle = serializers.CharField(source='vehicle_type')
     license_plate = serializers.CharField(source='vehicle_plate')
-    # Distance to the requester (km) — populated by the nearby-drivers
-    # endpoint after computing haversine vs the vendor's coords. Renders
-    # as null for endpoints that don't compute distance.
+    rating = serializers.DecimalField(source='average_rating', max_digits=3, decimal_places=2)
     distance_km = serializers.SerializerMethodField()
 
     class Meta:
         model = DeliveryDriver
         fields = [
-            'id', 'name', 'phone_number', 'vehicle_type', 'license_plate',
+            'id', 'name', 'phone', 'phone_number', 'photo',
+            'vehicle', 'vehicle_type', 'license_plate',
             'is_online', 'is_available', 'current_status',
-            'latitude', 'longitude', 'average_rating', 'total_deliveries',
-            'distance_km',
+            'latitude', 'longitude', 'average_rating', 'rating',
+            'total_deliveries', 'distance_km',
         ]
         read_only_fields = fields
 
     def get_name(self, obj):
         return obj.user.get_full_name() or obj.user.username
 
+    def get_photo(self, obj):
+        return None  # No profile_picture field on DeliveryDriver yet
+
     def get_distance_km(self, obj):
-        # Pre-computed by the view and attached as an instance attribute so we
-        # don't recompute or carry a side-channel mapping through the context.
         return getattr(obj, '_distance_km', None)
 
 
@@ -334,19 +338,27 @@ class DeliverySerializer(serializers.ModelSerializer):
 
 class DeliveryRequestSerializer(serializers.Serializer):
     """
-    Serializer for requesting delivery for an order
-    """
-    order_id = serializers.IntegerField()
-    delivery_latitude = serializers.DecimalField(max_digits=9, decimal_places=6)
-    delivery_longitude = serializers.DecimalField(max_digits=9, decimal_places=6)
+    Request delivery for an order.
 
-    def validate_order_id(self, value):
-        """Validate that order exists"""
+    Accepts both 'order_id' (legacy web) and 'order' (Flutter app).
+    Delivery coordinates are optional — when omitted they default to 0
+    and can be updated later via the tracking endpoint.
+    """
+    order_id = serializers.IntegerField(required=False)
+    order = serializers.IntegerField(required=False)
+    delivery_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, default=0)
+    delivery_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, default=0)
+
+    def validate(self, attrs):
+        order_id = attrs.get('order_id') or attrs.get('order')
+        if not order_id:
+            raise serializers.ValidationError({'order': 'order or order_id is required.'})
         try:
-            Order.objects.get(id=value)
+            Order.objects.get(id=order_id)
         except Order.DoesNotExist:
-            raise serializers.ValidationError("Order not found")
-        return value
+            raise serializers.ValidationError({'order': 'Order not found.'})
+        attrs['order_id'] = order_id
+        return attrs
 
 
 class NearbyDriversSerializer(serializers.Serializer):
