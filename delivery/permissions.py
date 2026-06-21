@@ -26,6 +26,30 @@ class IsDriverRole(permissions.BasePermission):
         ) and hasattr(user, 'delivery_driver') and user.delivery_driver.is_active
 
 
+class IsVendorOrDriverOrAdmin(permissions.BasePermission):
+    """
+    Gate for the DeliveryViewSet list/retrieve actions — passes for any caller
+    that has a legitimate role in the delivery system:
+      - approved vendors (and trial vendors)
+      - active drivers (role=DRIVER with a linked DeliveryDriver profile)
+      - admins / superusers
+    get_queryset() then scopes the returned rows to that caller's role so
+    each party only ever sees their own records.
+    """
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        if user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN':
+            return True
+        if hasattr(user, 'vendor_profile'):
+            vp = user.vendor_profile
+            return vp.is_approved or _is_on_trial(vp)
+        if getattr(user, 'role', '') == 'DRIVER':
+            return hasattr(user, 'delivery_driver') and user.delivery_driver.is_active
+        return False
+
+
 class IsVendor(permissions.BasePermission):
     """Allows access to approved vendors AND vendors currently on their free trial."""
     def has_permission(self, request, view):
