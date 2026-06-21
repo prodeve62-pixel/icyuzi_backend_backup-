@@ -22,7 +22,7 @@ from .serializers import (
 )
 from .permissions import (
     IsVendor, IsDeliveryDriver,
-    IsDriverRole, get_vip_tier, get_search_radius
+    IsDriverRole, IsVendorOrDriverOrAdmin, get_vip_tier, get_search_radius
 )
 from users.permissions import IsAdminRole
 from orders.models import Order
@@ -787,33 +787,55 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
 
 class DeliveryViewSet(viewsets.ModelViewSet):
     """
-    ViewSet for managing deliveries
+    ViewSet for managing deliveries.
+
+    Role routing (permission + queryset):
+      DRIVER  → IsVendorOrDriverOrAdmin passes; get_queryset returns only
+                deliveries assigned to that driver (200 [] when none)
+      VENDOR  → same permission gate; get_queryset returns vendor's deliveries
+      ADMIN   → all deliveries
+      other   → 403
+
+    Vendor-only write actions (request_delivery, assign_driver, etc.) are
+    further gated by IsVendor so drivers can't create or assign deliveries.
+    Driver-only actions (accept/decline/pickup/complete) are gated by IsDriverRole.
     """
     serializer_class = DeliverySerializer
-    # Delivery is available to every approved vendor (and to new vendors
-    # inside the 24-hour free-trial window via IsVendor). It is intentionally
-    # NOT gated behind a paid subscription tier — every vendor can request,
-    # track, and rate deliveries regardless of plan.
-    permission_classes = [IsAuthenticated, IsVendor]
+    permission_classes = [IsAuthenticated, IsVendorOrDriverOrAdmin]
 
-    _DRIVER_ACTIONS = {'accept', 'decline', 'pickup', 'complete'}
+    # Actions that only vendors may call
+    _VENDOR_ONLY_ACTIONS = {'request_delivery', 'find_nearby_drivers', 'assign_driver',
+                            'update_status', 'dashboard'}
+    # Actions that only drivers may call
+    _DRIVER_ONLY_ACTIONS = {'accept', 'decline', 'pickup', 'complete'}
 
     def get_permissions(self):
         if self.action == 'tracking_details':
             return [IsAuthenticated()]
-        if self.action in self._DRIVER_ACTIONS:
+        if self.action in self._VENDOR_ONLY_ACTIONS:
+            return [IsAuthenticated(), IsVendor()]
+        if self.action in self._DRIVER_ONLY_ACTIONS:
             return [IsAuthenticated(), IsDriverRole()]
         return super().get_permissions()
 
     def get_queryset(self):
         user = self.request.user
         is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
+        is_driver = getattr(user, 'role', '') == 'DRIVER'
+
         if is_admin:
-            qs = Delivery.objects.all()
+            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').all()
+        elif is_driver and hasattr(user, 'delivery_driver'):
+            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
+                driver=user.delivery_driver
+            )
         elif hasattr(user, 'vendor_profile'):
-            qs = Delivery.objects.filter(vendor=user.vendor_profile)
+            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
+                vendor=user.vendor_profile
+            )
         else:
             qs = Delivery.objects.none()
+
         order_id = self.request.query_params.get('order')
         if order_id:
             qs = qs.filter(order_id=order_id)
