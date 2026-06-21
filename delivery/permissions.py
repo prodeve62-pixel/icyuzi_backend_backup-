@@ -26,6 +26,24 @@ class IsDriverRole(permissions.BasePermission):
         ) and hasattr(user, 'delivery_driver') and user.delivery_driver.is_active
 
 
+class IsDriverUser(permissions.BasePermission):
+    """
+    Passes for any user with role=DRIVER (or superuser), regardless of whether
+    their DeliveryDriver profile exists or is_active.
+
+    Use for list/retrieve and self-management endpoints (PATCH /drivers/me/) so
+    that newly-registered or temporarily-deactivated drivers are never locked out
+    of their own dashboard.  For write actions that require an active driver
+    profile (accept/pickup/complete) keep using IsDriverRole instead.
+    """
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user and user.is_authenticated
+            and (getattr(user, 'role', '').upper() == 'DRIVER' or user.is_superuser)
+        )
+
+
 class IsVendorOrDriverOrAdmin(permissions.BasePermission):
     """
     Gate for the DeliveryViewSet list/retrieve actions — passes for any caller
