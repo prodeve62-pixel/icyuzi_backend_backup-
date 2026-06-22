@@ -920,8 +920,16 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             vendor=vendor,
             pickup_address=getattr(vendor, 'address', '') or '',
             delivery_address=getattr(order, 'shipping_address', '') or '',
-            delivery_latitude=serializer.validated_data.get('delivery_latitude') or 0,
-            delivery_longitude=serializer.validated_data.get('delivery_longitude') or 0,
+            delivery_latitude=(
+                serializer.validated_data.get('delivery_latitude')
+                or getattr(order, 'destination_latitude', None)
+                or 0
+            ),
+            delivery_longitude=(
+                serializer.validated_data.get('delivery_longitude')
+                or getattr(order, 'destination_longitude', None)
+                or 0
+            ),
             pickup_latitude=None,
             pickup_longitude=None,
             status='REQUESTED',
@@ -1208,6 +1216,8 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             'delivery_address': delivery.delivery_address,
             'delivery_latitude': float(delivery.delivery_latitude) if delivery.delivery_latitude else None,
             'delivery_longitude': float(delivery.delivery_longitude) if delivery.delivery_longitude else None,
+            'destination_latitude': float(delivery.delivery_latitude) if delivery.delivery_latitude else None,
+            'destination_longitude': float(delivery.delivery_longitude) if delivery.delivery_longitude else None,
             'delivery_cost': delivery_cost_str,
             'fee': delivery_cost_str,
             'delivered_at': delivery.delivered_at,
