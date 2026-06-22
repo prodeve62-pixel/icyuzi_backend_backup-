@@ -222,6 +222,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'guest_name', 'guest_email', 'guest_phone',
             'momo_pay',
             'is_locked', 'lock_reason',
+            'destination_latitude', 'destination_longitude',
         ]
         read_only_fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
@@ -588,6 +589,12 @@ class OrderSerializer(serializers.ModelSerializer):
                 if province:
                     parts.append(province)
                 data['shipping_address'] = ', '.join([p for p in parts if p]).strip(', ')
+
+            # Accept latitude/longitude as aliases for destination_*
+            if 'latitude' in data and 'destination_latitude' not in data:
+                data['destination_latitude'] = data.pop('latitude')
+            if 'longitude' in data and 'destination_longitude' not in data:
+                data['destination_longitude'] = data.pop('longitude')
 
             # Drop client-supplied total — server recomputes.
             data.pop('total', None)

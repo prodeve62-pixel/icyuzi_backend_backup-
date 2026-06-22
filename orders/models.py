@@ -63,6 +63,10 @@ class Order(models.Model):
 
     whatsapp_notified = models.BooleanField(default=False)
 
+    # Customer's delivery destination coordinates (captured at checkout)
+    destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+
     def __str__(self):
         if self.customer:
             return f"Order {self.id} by {self.customer.username}"
