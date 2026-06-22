@@ -1,29 +1,48 @@
-from django.db import migrations, models
+from django.db import migrations, models, connection
 import django.db.models.deletion
 
 
-def _add_column_if_missing(schema_editor, table, column, col_ddl):
-    """Add a column only if it doesn't already exist, MySQL-friendly.
+def _set_innodb_lock_timeout(apps, schema_editor):
+    # MySQL/MariaDB only — SQLite ignores this entirely.
+    if connection.vendor == 'mysql':
+        schema_editor.execute("SET SESSION innodb_lock_wait_timeout = 5")
 
-    MySQL has no ADD COLUMN IF NOT EXISTS (that's MariaDB-only), so we
-    check information_schema first. Uses ALGORITHM=COPY because the
-    products_product table has a FULLTEXT index (from migration 0010),
-    and MySQL forbids ALGORITHM=INSTANT/INPLACE on ADD COLUMN when a
-    FULLTEXT index is present on the table. COPY rebuilds the table once
-    per column added — slower than INSTANT, but acceptable for products
-    on the typical small/medium row count and survives the FULLTEXT
-    restriction.
+
+def _add_column_if_missing(schema_editor, table, column, col_ddl):
+    """Add a column only if it doesn't already exist.
+
+    MySQL: queries information_schema; uses ALGORITHM=COPY to satisfy the
+    restriction that ADD COLUMN on a table with a FULLTEXT index cannot use
+    INSTANT/INPLACE.
+
+    SQLite: uses PRAGMA table_info() for the existence check; the plain
+    ALTER TABLE … ADD COLUMN form (no ALGORITHM hint) is used instead.
     """
+    vendor = schema_editor.connection.vendor
     with schema_editor.connection.cursor() as cur:
-        cur.execute(
-            "SELECT 1 FROM information_schema.COLUMNS "
-            "WHERE TABLE_SCHEMA = DATABASE() "
-            "  AND TABLE_NAME = %s AND COLUMN_NAME = %s",
-            [table, column],
-        )
-        if cur.fetchone() is None:
+        if vendor == 'mysql':
+            cur.execute(
+                "SELECT 1 FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "  AND TABLE_NAME = %s AND COLUMN_NAME = %s",
+                [table, column],
+            )
+            exists = cur.fetchone() is not None
+        else:
+            # SQLite: PRAGMA table_info returns one row per column
+            cur.execute("PRAGMA table_info(%s)" % table)
+            exists = any(row[1] == column for row in cur.fetchall())
+
+    if not exists:
+        if vendor == 'mysql':
             schema_editor.execute(
                 "ALTER TABLE `%s` ADD COLUMN `%s` %s, ALGORITHM=COPY"
+                % (table, column, col_ddl)
+            )
+        else:
+            # SQLite plain ADD COLUMN (no algorithm hint, double-quote identifiers)
+            schema_editor.execute(
+                'ALTER TABLE "%s" ADD COLUMN "%s" %s'
                 % (table, column, col_ddl)
             )
 
@@ -76,9 +95,9 @@ class Migration(migrations.Migration):
 
     operations = [
         # Fail fast if something else holds a metadata lock.
-        migrations.RunSQL(
-            "SET SESSION innodb_lock_wait_timeout = 5",
-            migrations.RunSQL.noop,
+        migrations.RunPython(
+            _set_innodb_lock_timeout,
+            migrations.RunPython.noop,
         ),
 
         # SeparateDatabaseAndState: the Python function handles the actual DDL
