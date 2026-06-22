@@ -67,6 +67,9 @@ class Order(models.Model):
     destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
 
+    # Payment screenshot uploaded by the customer after MoMo transfer
+    payment_proof = models.ImageField(upload_to='orders/payment_proofs/', blank=True, null=True)
+
     def __str__(self):
         if self.customer:
             return f"Order {self.id} by {self.customer.username}"
