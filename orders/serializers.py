@@ -223,6 +223,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'momo_pay',
             'is_locked', 'lock_reason',
             'destination_latitude', 'destination_longitude',
+            'payment_proof',
         ]
         read_only_fields = [
             'id', 'customer_name', 'customer_email', 'customer_phone',
