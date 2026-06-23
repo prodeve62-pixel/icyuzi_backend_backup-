@@ -121,7 +121,8 @@ class DeliveryDriverAssignmentTests(TestCase):
         """
         vendor_client = _client(self.vendor_user)
         url = f'/api/delivery/deliveries/{self.delivery.id}/assign_driver/'
-        resp = vendor_client.post(url, {'driver_id': self.delivery_driver.id}, format='json')
+        # assign_driver now accepts User.id (consistent with DriverProfileSerializer.id)
+        resp = vendor_client.post(url, {'driver': self.driver_user.pk}, format='json')
 
         self.assertEqual(resp.status_code, 200, msg=f'assign_driver failed: {resp.data}')
 
@@ -221,10 +222,10 @@ class DeliveryDriverAssignmentTests(TestCase):
         resp = driver_client.get('/api/delivery/drivers/me/')
 
         self.assertEqual(resp.status_code, 200, msg=f'drivers/me/ GET failed: {resp.data}')
-        # id in the response is DeliveryDriver.pk, not User.pk
-        self.assertEqual(resp.data['id'], self.delivery_driver.pk,
-                         'drivers/me/ id must be DeliveryDriver.pk')
-        # user field must be User.pk
+        # id in the response is User.pk (consistent with DriverProfileSerializer)
+        self.assertEqual(resp.data['id'], self.driver_user.pk,
+                         'drivers/me/ id must be User.pk')
+        # user field must also be User.pk
         self.assertEqual(resp.data['user'], self.driver_user.pk,
                          'drivers/me/ user field must be User.pk')
 
