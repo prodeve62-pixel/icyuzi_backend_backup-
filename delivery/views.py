@@ -6,6 +6,7 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth import get_user_model
 from django.db import transaction, IntegrityError
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Q
@@ -425,48 +426,78 @@ class DriverMeView(views.APIView):
     def get(self, request):
         driver = self._get_driver(request.user)
         if driver is None:
-            return Response({'error': 'No driver profile found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'detail': 'No driver profile found.'}, status=status.HTTP_404_NOT_FOUND)
         return Response(DeliveryDriverSerializer(driver, context={'request': request}).data)
 
     def patch(self, request):
         driver = self._get_driver(request.user)
         if driver is None:
-            return Response({'error': 'No driver profile found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'detail': 'No driver profile found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        update_fields = ['updated_at']
         data = request.data
+        driver_fields = ['updated_at']
+        user_fields = []
 
+        # ── Availability / online toggle ──────────────────────────────
         if 'is_online' in data:
             driver.is_online = bool(data['is_online'])
-            update_fields.append('is_online')
+            driver_fields.append('is_online')
             if not driver.is_online:
                 driver.is_available = False
                 driver.current_status = 'OFFLINE'
-                update_fields += ['is_available', 'current_status']
+                driver_fields += ['is_available', 'current_status']
             elif 'is_available' not in data:
                 driver.is_available = True
                 driver.current_status = 'AVAILABLE'
-                update_fields += ['is_available', 'current_status']
+                driver_fields += ['is_available', 'current_status']
 
         if 'is_available' in data:
             driver.is_available = bool(data['is_available'])
-            if 'is_available' not in update_fields:
-                update_fields.append('is_available')
-            if 'current_status' not in update_fields:
+            if 'is_available' not in driver_fields:
+                driver_fields.append('is_available')
+            if 'current_status' not in driver_fields:
                 if driver.is_available:
                     driver.is_online = True
                     driver.current_status = 'AVAILABLE'
-                    update_fields += ['is_online', 'current_status']
+                    driver_fields += ['is_online', 'current_status']
                 else:
                     driver.current_status = 'OFFLINE'
-                    update_fields.append('current_status')
+                    driver_fields.append('current_status')
 
-        driver.save(update_fields=list(set(update_fields)))
-        return Response({
-            'is_online': driver.is_online,
-            'is_available': driver.is_available,
-            'current_status': driver.current_status,
-        })
+        # ── Profile fields ────────────────────────────────────────────
+        if 'phone_number' in data:
+            driver.phone_number = data['phone_number']
+            driver_fields.append('phone_number')
+
+        if 'vehicle_type' in data:
+            driver.vehicle_type = data['vehicle_type']
+            driver_fields.append('vehicle_type')
+
+        if 'vehicle_plate' in data:
+            driver.vehicle_plate = data['vehicle_plate']
+            driver_fields.append('vehicle_plate')
+
+        if 'name' in data:
+            parts = str(data['name']).strip().split(None, 1)
+            driver.user.first_name = parts[0]
+            driver.user.last_name = parts[1] if len(parts) > 1 else ''
+            user_fields += ['first_name', 'last_name']
+
+        if 'first_name' in data:
+            driver.user.first_name = data['first_name']
+            if 'first_name' not in user_fields:
+                user_fields.append('first_name')
+
+        if 'last_name' in data:
+            driver.user.last_name = data['last_name']
+            if 'last_name' not in user_fields:
+                user_fields.append('last_name')
+
+        driver.save(update_fields=list(set(driver_fields)))
+        if user_fields:
+            driver.user.save(update_fields=list(set(user_fields)))
+
+        return Response(DeliveryDriverSerializer(driver, context={'request': request}).data)
 
 
 # ---------------------------------------------------------------------------
@@ -636,6 +667,17 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
             qs = qs.filter(is_online=flag)
         return qs
 
+    def get_object(self):
+        """Look up drivers by User.id (DriverProfileSerializer exposes user.id as `id`)."""
+        queryset = self.get_queryset()
+        try:
+            user_pk = int(self.kwargs['pk'])
+        except (ValueError, KeyError):
+            raise Http404
+        obj = get_object_or_404(queryset, user_id=user_pk)
+        self.check_object_permissions(self.request, obj)
+        return obj
+
     def list(self, request, *args, **kwargs):
         """
         GET /api/delivery/drivers/         — all active drivers
@@ -674,12 +716,15 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
     def publish_location(self, request, pk=None):
         """
         POST /api/delivery/drivers/{id}/location/
-        Path-based GPS publish — the driver must own the profile (pk must match auth token).
+        {id} is the driver's User.id (consistent with DriverProfileSerializer).
         Body: { "latitude": float, "longitude": float }
         """
-        driver = get_object_or_404(DeliveryDriver, pk=pk)
+        try:
+            driver = DeliveryDriver.objects.get(user_id=pk)
+        except DeliveryDriver.DoesNotExist:
+            return Response({'detail': 'Driver not found.'}, status=status.HTTP_404_NOT_FOUND)
         if driver.user_id != request.user.pk:
-            return Response({'error': 'Not authorized.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Not authorized.'}, status=status.HTTP_403_FORBIDDEN)
 
         serializer = UpdateDriverLocationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -861,20 +906,17 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
         is_driver = getattr(user, 'role', '').upper() == 'DRIVER'
 
+        _base = Delivery.objects.select_related(
+            'driver__user', 'vendor', 'order'
+        ).prefetch_related(
+            'order__order_items__product__images'
+        )
         if is_admin:
-            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').all()
+            qs = _base.all()
         elif is_driver:
-            # Join through driver__user so we never touch request.user.delivery_driver
-            # (avoids RelatedObjectDoesNotExist if the profile row is missing).
-            # ?driver=me / ?mine=true are accepted as no-op hints — the JWT already
-            # scopes the result via this filter.
-            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
-                driver__user=user
-            )
+            qs = _base.filter(driver__user=user)
         elif hasattr(user, 'vendor_profile'):
-            qs = Delivery.objects.select_related('driver__user', 'vendor', 'order').filter(
-                vendor=user.vendor_profile
-            )
+            qs = _base.filter(vendor=user.vendor_profile)
         else:
             qs = Delivery.objects.none()
 
@@ -998,16 +1040,17 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         delivery isn't paywalled behind a VIP / Premium subscription.
         """
         delivery = self.get_object()
-        # Accept both 'driver_id' and 'driver' keys (Flutter sends 'driver')
-        driver_id = request.data.get('driver_id') or request.data.get('driver')
+        # Accept both 'driver_id' and 'driver' keys (Flutter sends 'driver' = User.id)
+        driver_user_id = request.data.get('driver') or request.data.get('driver_id')
 
-        if not driver_id:
+        if not driver_user_id:
             return Response(
-                {'error': 'driver_id (or driver) required'},
+                {'detail': 'driver (User.id) is required'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        driver = get_object_or_404(DeliveryDriver, id=driver_id, is_active=True)
+        # Look up DeliveryDriver by the driver's User.id (consistent with roster `id`)
+        driver = get_object_or_404(DeliveryDriver, user_id=driver_user_id, is_active=True)
 
         delivery.assign_driver(driver)
 
@@ -1041,14 +1084,38 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def accept(self, request, pk=None):
-        """POST /api/delivery/deliveries/{id}/accept/ — driver self-assigns."""
+        """
+        POST /api/delivery/deliveries/{id}/accept/ — driver accepts a delivery.
+
+        Handles two cases:
+          REQUESTED  → driver self-assigns (normal flow)
+          ASSIGNED   → vendor pre-assigned this driver; accept is idempotent
+                       (returns 200 with current delivery, no state change)
+        """
         delivery = get_object_or_404(Delivery, pk=pk)
-        if delivery.status != 'REQUESTED':
-            return Response({'error': 'Delivery is not available for acceptance.'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             driver = request.user.delivery_driver
         except Exception:
-            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
+
+        if delivery.status == 'ASSIGNED':
+            if delivery.driver_id != driver.id:
+                return Response(
+                    {'detail': 'This delivery was pre-assigned to a different driver.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            # Already assigned to this driver — idempotent accept
+            return Response(
+                DeliverySerializer(delivery, context={'request': request}).data,
+                status=status.HTTP_200_OK,
+            )
+
+        if delivery.status != 'REQUESTED':
+            return Response(
+                {'detail': f'Cannot accept a delivery with status {delivery.status}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         delivery.assign_driver(driver)
         if delivery.estimated_distance:
             pickup_min = max(10, int(float(delivery.estimated_distance) * 2))
@@ -1058,14 +1125,12 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         delivery.estimated_delivery_time = delivery.estimated_pickup_time + timedelta(minutes=20)
         delivery.save(update_fields=['estimated_pickup_time', 'estimated_delivery_time'])
         driver_name = driver.user.get_full_name() or driver.user.username
-        # Notify customer
         self._notify(
             delivery.order.customer,
             'Driver assigned',
             f'{driver_name} is on the way to pick up your order.',
             f'/orders/{delivery.order_id}',
         )
-        # Notify vendor
         self._notify(
             delivery.vendor.user if delivery.vendor else None,
             'Driver accepted',
@@ -1074,7 +1139,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         )
         return Response(
             DeliverySerializer(delivery, context={'request': request}).data,
-            status=status.HTTP_201_CREATED,
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=['post'])
@@ -1084,10 +1149,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         try:
             driver = request.user.delivery_driver
         except Exception:
-            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status == 'ASSIGNED':
             if delivery.driver_id != driver.id:
-                return Response({'error': 'You are not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
+                return Response({'detail': 'You are not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
             delivery.driver = None
             delivery.status = 'REQUESTED'
             delivery.assigned_at = None
@@ -1104,11 +1169,11 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         try:
             driver = request.user.delivery_driver
         except Exception:
-            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.driver_id != driver.id:
-            return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status != 'ASSIGNED':
-            return Response({'error': f'Cannot transition from {delivery.status} to PICKED_UP.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': f'Cannot transition from {delivery.status} to PICKED_UP.'}, status=status.HTTP_400_BAD_REQUEST)
         delivery.update_status('PICKED_UP')
         customer = delivery.order.customer
         self._notify(
@@ -1126,11 +1191,11 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         try:
             driver = request.user.delivery_driver
         except Exception:
-            return Response({'error': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Driver profile not found.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.driver_id != driver.id:
-            return Response({'error': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'Not the assigned driver.'}, status=status.HTTP_403_FORBIDDEN)
         if delivery.status not in ('PICKED_UP', 'ON_THE_WAY', 'ASSIGNED'):
-            return Response({'error': f'Cannot complete a delivery with status {delivery.status}.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': f'Cannot complete a delivery with status {delivery.status}.'}, status=status.HTTP_400_BAD_REQUEST)
         delivery.update_status('DELIVERED')
         customer = delivery.order.customer
         self._notify(
@@ -1165,7 +1230,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         confirmable = ('ASSIGNED', 'PICKED_UP', 'ON_THE_WAY', 'DELIVERED')
         if delivery.status not in confirmable:
             return Response(
-                {'error': f'Cannot confirm a delivery with status {delivery.status}.'},
+                {'detail': f'Cannot confirm a delivery with status {delivery.status}.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if delivery.status != 'DELIVERED':
@@ -1207,22 +1272,33 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             customer_name = order.guest_name
             customer_phone = order.guest_phone
 
+        from .serializers import DeliveryItemSerializer
+
         delivery_cost_str = str(delivery.delivery_cost)
+        dest_lat = float(delivery.delivery_latitude) if delivery.delivery_latitude else None
+        dest_lng = float(delivery.delivery_longitude) if delivery.delivery_longitude else None
+
+        order_items = order.order_items.select_related('product').prefetch_related('product__images')
+        items_data = DeliveryItemSerializer(
+            order_items, many=True, context={'request': request}
+        ).data
+
         tracking_data = {
             'id': delivery.id,
             'delivery_id': delivery.id,
             'order': order.id,
             'status': delivery.status,
             'delivery_address': delivery.delivery_address,
-            'delivery_latitude': float(delivery.delivery_latitude) if delivery.delivery_latitude else None,
-            'delivery_longitude': float(delivery.delivery_longitude) if delivery.delivery_longitude else None,
-            'destination_latitude': float(delivery.delivery_latitude) if delivery.delivery_latitude else None,
-            'destination_longitude': float(delivery.delivery_longitude) if delivery.delivery_longitude else None,
+            'delivery_latitude': dest_lat,
+            'delivery_longitude': dest_lng,
+            'destination_latitude': dest_lat,
+            'destination_longitude': dest_lng,
             'delivery_cost': delivery_cost_str,
             'fee': delivery_cost_str,
             'delivered_at': delivery.delivered_at,
             'customer_name': customer_name,
             'customer_phone': customer_phone,
+            'items': items_data,
             'driver': None,
             'driver_latitude': None,
             'driver_longitude': None,
@@ -1237,11 +1313,11 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             drv_lat = float(drv.latitude) if drv.latitude else None
             drv_lng = float(drv.longitude) if drv.longitude else None
             tracking_data['driver'] = {
-                'id': drv.id,
+                'id': drv.user_id,      # User.id — consistent with roster
                 'name': drv.user.get_full_name(),
                 'phone': drv.phone_number,
                 'phone_number': drv.phone_number,
-                'profile_picture': None,
+                'photo': None,
                 'vehicle_type': drv.vehicle_type,
                 'vehicle': drv.vehicle_type,
                 'vehicle_plate': drv.vehicle_plate,

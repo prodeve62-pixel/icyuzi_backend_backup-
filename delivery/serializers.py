@@ -6,16 +6,40 @@ from django.utils import timezone
 from datetime import timedelta
 
 
+class DeliveryItemSerializer(serializers.Serializer):
+    """Minimal order item for the driver's manifest and customer tracking card."""
+    product_name = serializers.SerializerMethodField()
+    product_image = serializers.SerializerMethodField()
+    quantity = serializers.IntegerField()
+
+    def get_product_name(self, obj):
+        p = obj.product
+        return getattr(p, 'name_en', None) or getattr(p, 'name_rw', None) or ''
+
+    def get_product_image(self, obj):
+        request = self.context.get('request')
+        first_img = obj.product.images.first()
+        if first_img and first_img.image:
+            url = first_img.image.url
+            return request.build_absolute_uri(url) if request else url
+        return None
+
+
 class DriverProfileSerializer(serializers.ModelSerializer):
     """
-    Lightweight serializer used by vendor-facing driver-listing endpoints.
-    Includes every field the Flutter app needs: name, phone, photo (null),
-    vehicle alias, rating, availability, and last-known GPS coords.
+    Lightweight serializer used by vendor-facing driver-listing endpoints
+    and the driver's own /me/ responses.
+
+    `id` is the driver's **User.id** so callers can use it consistently
+    as the path param in /drivers/{id}/location/ and as the `driver` payload
+    in assign_driver without needing to track two different PKs.
     """
+    id = serializers.SerializerMethodField()
     name = serializers.SerializerMethodField()
     phone = serializers.CharField(source='phone_number')
     photo = serializers.SerializerMethodField()
     vehicle = serializers.CharField(source='vehicle_type')
+    vehicle_plate = serializers.CharField(read_only=True)
     license_plate = serializers.CharField(source='vehicle_plate')
     rating = serializers.DecimalField(source='average_rating', max_digits=3, decimal_places=2)
     distance_km = serializers.SerializerMethodField()
@@ -24,12 +48,15 @@ class DriverProfileSerializer(serializers.ModelSerializer):
         model = DeliveryDriver
         fields = [
             'id', 'name', 'phone', 'phone_number', 'photo',
-            'vehicle', 'vehicle_type', 'license_plate',
+            'vehicle', 'vehicle_type', 'vehicle_plate', 'license_plate',
             'is_online', 'is_available', 'current_status',
             'latitude', 'longitude', 'average_rating', 'rating',
             'total_deliveries', 'distance_km',
         ]
         read_only_fields = fields
+
+    def get_id(self, obj):
+        return obj.user_id
 
     def get_name(self, obj):
         return obj.user.get_full_name() or obj.user.username
@@ -236,6 +263,13 @@ class DriverLocationSerializer(serializers.ModelSerializer):
 
 
 class DeliveryDriverSerializer(serializers.ModelSerializer):
+    """Full driver serializer — used for /me/ and nested inside DeliverySerializer.
+    `id` is User.id for consistency with DriverProfileSerializer."""
+    id = serializers.SerializerMethodField()
+    name = serializers.SerializerMethodField()
+    phone = serializers.CharField(source='phone_number', read_only=True)
+    photo = serializers.SerializerMethodField()
+    rating = serializers.DecimalField(source='average_rating', max_digits=3, decimal_places=2, read_only=True)
     distance_to_location = serializers.SerializerMethodField()
     national_id_image = serializers.SerializerMethodField()
     vehicle_paper = serializers.SerializerMethodField()
@@ -243,16 +277,28 @@ class DeliveryDriverSerializer(serializers.ModelSerializer):
     class Meta:
         model = DeliveryDriver
         fields = [
-            'id', 'user', 'phone_number', 'vehicle_type', 'vehicle_plate',
+            'id', 'user', 'name', 'phone', 'phone_number', 'photo',
+            'vehicle_type', 'vehicle_plate',
             'address', 'national_id_image', 'vehicle_paper',
-            'current_status', 'latitude', 'longitude', 'last_location_update',
-            'total_deliveries', 'average_rating', 'is_active', 'is_approved',
+            'current_status', 'is_online', 'is_available',
+            'latitude', 'longitude', 'last_location_update',
+            'total_deliveries', 'average_rating', 'rating',
+            'is_active', 'is_approved',
             'distance_to_location',
         ]
         read_only_fields = [
-            'id', 'total_deliveries', 'average_rating', 'last_location_update',
-            'is_approved',
+            'id', 'total_deliveries', 'average_rating', 'rating',
+            'last_location_update', 'is_approved',
         ]
+
+    def get_id(self, obj):
+        return obj.user_id
+
+    def get_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+    def get_photo(self, obj):
+        return None
 
     def _absolute(self, file_field):
         if not file_field:
@@ -288,14 +334,15 @@ class DeliveryRatingSerializer(serializers.ModelSerializer):
 class DeliverySerializer(serializers.ModelSerializer):
     driver = DeliveryDriverSerializer(read_only=True)
     order_details = serializers.SerializerMethodField()
+    items = serializers.SerializerMethodField()
     distance_to_driver = serializers.SerializerMethodField()
     estimated_pickup_time_display = serializers.SerializerMethodField()
     estimated_delivery_time_display = serializers.SerializerMethodField()
-    
+
     class Meta:
         model = Delivery
         fields = [
-            'id', 'order', 'order_details', 'vendor', 'driver', 'status',
+            'id', 'order', 'order_details', 'items', 'vendor', 'driver', 'status',
             'pickup_address', 'delivery_address',
             'pickup_latitude', 'pickup_longitude',
             'delivery_latitude', 'delivery_longitude',
@@ -311,12 +358,15 @@ class DeliverySerializer(serializers.ModelSerializer):
         ]
 
     def get_order_details(self, obj):
-        """Return order summary"""
         return {
             'id': obj.order.id,
             'total_amount': str(obj.order.total_amount),
             'items_count': obj.order.order_items.count(),
         }
+
+    def get_items(self, obj):
+        items = obj.order.order_items.select_related('product').prefetch_related('product__images')
+        return DeliveryItemSerializer(items, many=True, context=self.context).data
 
     def get_distance_to_driver(self, obj):
         """Get current distance from driver to pickup location"""
