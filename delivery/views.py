@@ -918,7 +918,8 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         elif hasattr(user, 'vendor_profile'):
             qs = _base.filter(vendor=user.vendor_profile)
         else:
-            qs = Delivery.objects.none()
+            # Customers see deliveries for their own orders
+            qs = _base.filter(order__customer=user)
 
         order_id = self.request.query_params.get('order')
         if order_id:
