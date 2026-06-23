@@ -700,17 +700,17 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
         serializer = UpdateDriverLocationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
+        lat = serializer.validated_data['latitude']
+        lng = serializer.validated_data['longitude']
         driver = request.user.delivery_driver
-        driver.update_location(
-            latitude=serializer.validated_data['latitude'],
-            longitude=serializer.validated_data['longitude']
-        )
-        DriverLocation.objects.create(
-            driver=driver,
-            latitude=serializer.validated_data['latitude'],
-            longitude=serializer.validated_data['longitude']
-        )
-        return Response({'message': 'Location updated successfully'})
+        driver.update_location(latitude=lat, longitude=lng)
+        DriverLocation.objects.create(driver=driver, latitude=lat, longitude=lng)
+        return Response({
+            'message': 'Location updated successfully',
+            'latitude': float(lat),
+            'longitude': float(lng),
+            'last_location_update': driver.last_location_update,
+        })
 
     @action(detail=True, methods=['post'], url_path='location')
     def publish_location(self, request, pk=None):
@@ -728,16 +728,16 @@ class DeliveryDriverViewSet(viewsets.ModelViewSet):
 
         serializer = UpdateDriverLocationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        driver.update_location(
-            latitude=serializer.validated_data['latitude'],
-            longitude=serializer.validated_data['longitude'],
-        )
-        DriverLocation.objects.create(
-            driver=driver,
-            latitude=serializer.validated_data['latitude'],
-            longitude=serializer.validated_data['longitude'],
-        )
-        return Response({'message': 'Location updated successfully'})
+        lat = serializer.validated_data['latitude']
+        lng = serializer.validated_data['longitude']
+        driver.update_location(latitude=lat, longitude=lng)
+        DriverLocation.objects.create(driver=driver, latitude=lat, longitude=lng)
+        return Response({
+            'message': 'Location updated successfully',
+            'latitude': float(lat),
+            'longitude': float(lng),
+            'last_location_update': driver.last_location_update,
+        })
 
     @action(detail=False, methods=['get'])
     def available_drivers(self, request):
@@ -907,7 +907,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         is_driver = getattr(user, 'role', '').upper() == 'DRIVER'
 
         _base = Delivery.objects.select_related(
-            'driver__user', 'vendor', 'order'
+            'driver__user', 'vendor__district', 'vendor__sector', 'order', 'order__customer'
         ).prefetch_related(
             'order__order_items__product__images'
         )
@@ -1256,7 +1256,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
         is_vendor = hasattr(user, 'vendor_profile')
 
-        qs = Delivery.objects.select_related('driver__user', 'order__customer')
+        qs = Delivery.objects.select_related('driver__user', 'order__customer', 'vendor__district', 'vendor__sector')
         if is_admin:
             delivery = get_object_or_404(qs, pk=pk)
         elif is_vendor:

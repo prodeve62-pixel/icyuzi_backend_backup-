@@ -338,6 +338,8 @@ class DeliverySerializer(serializers.ModelSerializer):
     distance_to_driver = serializers.SerializerMethodField()
     estimated_pickup_time_display = serializers.SerializerMethodField()
     estimated_delivery_time_display = serializers.SerializerMethodField()
+    shop = serializers.SerializerMethodField()
+    customer_phone = serializers.SerializerMethodField()
 
     class Meta:
         model = Delivery
@@ -350,7 +352,8 @@ class DeliverySerializer(serializers.ModelSerializer):
             'estimated_pickup_time', 'estimated_pickup_time_display',
             'estimated_delivery_time', 'estimated_delivery_time_display',
             'picked_up_at', 'delivered_at', 'delivery_cost',
-            'search_radius_km', 'assigned_at', 'created_at', 'updated_at'
+            'search_radius_km', 'assigned_at', 'created_at', 'updated_at',
+            'shop', 'customer_phone',
         ]
         read_only_fields = [
             'id', 'driver', 'assigned_at', 'picked_up_at', 'delivered_at',
@@ -369,21 +372,38 @@ class DeliverySerializer(serializers.ModelSerializer):
         return DeliveryItemSerializer(items, many=True, context=self.context).data
 
     def get_distance_to_driver(self, obj):
-        """Get current distance from driver to pickup location"""
         distance = obj.get_distance_to_driver()
         return round(distance, 2) if distance else None
 
     def get_estimated_pickup_time_display(self, obj):
-        """Return estimated pickup time in a readable format"""
         if obj.estimated_pickup_time:
             return obj.estimated_pickup_time.isoformat()
         return None
 
     def get_estimated_delivery_time_display(self, obj):
-        """Return estimated delivery time in a readable format"""
         if obj.estimated_delivery_time:
             return obj.estimated_delivery_time.isoformat()
         return None
+
+    def get_shop(self, obj):
+        v = obj.vendor
+        if not v:
+            return None
+        return {
+            'shop_name': v.shop_name,
+            'shop_phone': v.phone_number or v.whatsapp_number or '',
+            'pickup_address': obj.pickup_address,
+            'district': v.district.name_en if v.district_id else '',
+            'sector': v.sector.name_en if v.sector_id else '',
+            'shop_latitude': float(obj.pickup_latitude) if obj.pickup_latitude else None,
+            'shop_longitude': float(obj.pickup_longitude) if obj.pickup_longitude else None,
+        }
+
+    def get_customer_phone(self, obj):
+        order = obj.order
+        if order.customer_id:
+            return getattr(order.customer, 'phone_number', '') or ''
+        return order.guest_phone or ''
 
 
 class DeliveryRequestSerializer(serializers.Serializer):
