@@ -680,12 +680,21 @@ class ProductSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         uploaded_images = validated_data.pop('uploaded_images', [])
         delete_image_ids = validated_data.pop('delete_images', [])
+        admin_vendor_id = validated_data.pop('admin_vendor_id', None)
         user = self.context['request'].user
 
         # Ensure user is the vendor, admin, or catalog manager
         is_privileged = user.is_superuser or getattr(user, 'role', '') in {'ADMIN', 'CATALOG_MANAGER'}
         if instance.vendor != user and not is_privileged:
             raise serializers.ValidationError({'detail': 'You can only edit your own products'})
+
+        # Privileged users can reassign the product to a different vendor.
+        if is_privileged and admin_vendor_id:
+            try:
+                new_vendor = User.objects.get(pk=admin_vendor_id)
+            except User.DoesNotExist:
+                raise serializers.ValidationError({'admin_vendor_id': 'Vendor user not found'})
+            instance.vendor = new_vendor
 
         # Pull nested writes off so the scalar-field setattr loop below
         # doesn't try to setattr a list onto a relation manager.
