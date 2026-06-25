@@ -21,6 +21,16 @@ class ProductFilter(django_filters.FilterSet):
     price__gte   = django_filters.NumberFilter(field_name='price', lookup_expr='gte')
     price__lte   = django_filters.NumberFilter(field_name='price', lookup_expr='lte')
 
+    # ── Shop type (retail vs wholesale) ────────────────────────────────────
+    # Filter products by the owning shop's type.
+    #   ?shop_type=WHOLESALE | RETAIL
+    #   ?is_wholesale=true | false   (convenience boolean alias)
+    shop_type = django_filters.ChoiceFilter(
+        field_name='vendor__vendor_profile__shop_type',
+        choices=[('RETAIL', 'Retail'), ('WHOLESALE', 'Wholesale')],
+    )
+    is_wholesale = django_filters.BooleanFilter(method='filter_is_wholesale')
+
     # ── Active status ──────────────────────────────────────────────────────
     # Boolean form:  ?is_active=true | false
     is_active = django_filters.BooleanFilter()
@@ -51,6 +61,12 @@ class ProductFilter(django_filters.FilterSet):
         # Unrecognised value — return nothing rather than silently ignoring it
         return queryset.none()
 
+    def filter_is_wholesale(self, queryset, name, value):
+        if value is None:
+            return queryset
+        st = 'WHOLESALE' if value else 'RETAIL'
+        return queryset.filter(vendor__vendor_profile__shop_type=st)
+
     def filter_status(self, queryset, name, value):
         if value == 'active':
             return queryset.filter(is_active=True)
@@ -63,6 +79,7 @@ class ProductFilter(django_filters.FilterSet):
         fields = [
             'category',
             'shop', 'vendor', 'handle',
+            'shop_type', 'is_wholesale',
             'min_price', 'max_price', 'price__gte', 'price__lte',
             'is_active', 'status',
         ]
