@@ -181,16 +181,29 @@ class Delivery(models.Model):
         return f"Delivery for Order {self.order.id} - {self.status}"
 
     def assign_driver(self, driver):
-        """Assign a driver to this delivery"""
+        """Assign a driver to this delivery.
+
+        Marks the chosen driver busy (ON_DELIVERY / not available) so the
+        vendor roster won't offer them for another order until this one is
+        delivered. If this delivery already had a *different* driver (a
+        reassignment), the previous driver is released back to AVAILABLE so
+        they aren't stuck busy on a job they no longer hold.
+        """
+        previous = self.driver
+        if previous and previous.pk != driver.pk:
+            previous.current_status = 'AVAILABLE'
+            previous.is_available = True
+            previous.save(update_fields=['current_status', 'is_available'])
+
         self.driver = driver
         self.status = 'ASSIGNED'
         self.assigned_at = timezone.now()
-        
+
         # Update driver status
         driver.current_status = 'ON_DELIVERY'
         driver.is_available = False
         driver.save()
-        
+
         self.save()
 
     def update_status(self, new_status):
@@ -204,12 +217,20 @@ class Delivery(models.Model):
             self.picked_up_at = timezone.now()
         elif new_status == 'DELIVERED':
             self.delivered_at = timezone.now()
-            # Set driver back to available
+            # Free the driver so they can take another order again.
             if self.driver:
                 self.driver.current_status = 'AVAILABLE'
+                self.driver.is_available = True
                 self.driver.total_deliveries += 1
                 self.driver.save()
-        
+        elif new_status == 'CANCELLED':
+            # Releasing a cancelled job frees the driver without counting it
+            # as a completed delivery.
+            if self.driver:
+                self.driver.current_status = 'AVAILABLE'
+                self.driver.is_available = True
+                self.driver.save()
+
         self.save()
 
     def get_distance_to_driver(self):
