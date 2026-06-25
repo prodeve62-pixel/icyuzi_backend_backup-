@@ -1067,6 +1067,24 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         # Look up DeliveryDriver by the driver's User.id (consistent with roster `id`)
         driver = get_object_or_404(DeliveryDriver, user_id=driver_user_id, is_active=True)
 
+        # A driver may only hold one active delivery at a time. Reject the
+        # assignment if they're already busy on a *different* order that hasn't
+        # been delivered/cancelled yet — they stay taken until it completes.
+        ACTIVE = ['ASSIGNED', 'PICKED_UP', 'ON_THE_WAY']
+        busy_on = (
+            Delivery.objects
+            .filter(driver=driver, status__in=ACTIVE)
+            .exclude(pk=delivery.pk)
+            .first()
+        )
+        if busy_on:
+            return Response(
+                {'detail': f'{driver.user.get_full_name() or driver.user.username} '
+                           f'is already on delivery for order #{busy_on.order_id}. '
+                           f'Pick another driver or wait until it is delivered.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
         delivery.assign_driver(driver)
 
         # Notify driver
