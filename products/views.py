@@ -334,6 +334,19 @@ class ShopViewSet(viewsets.ModelViewSet):
             if user_val:
                 queryset = queryset.filter(user_id=int(user_val))
 
+            # Retail vs wholesale shop listing.
+            #   ?shop_type=WHOLESALE | RETAIL   (case-insensitive)
+            #   ?is_wholesale=true | false      (convenience boolean)
+            shop_type_val = self.request.query_params.get('shop_type')
+            if shop_type_val:
+                queryset = queryset.filter(shop_type=shop_type_val.upper())
+            is_wholesale_val = self.request.query_params.get('is_wholesale')
+            if is_wholesale_val is not None:
+                wants = str(is_wholesale_val).lower() in ('1', 'true', 'yes')
+                queryset = queryset.filter(
+                    shop_type='WHOLESALE' if wants else 'RETAIL'
+                )
+
         except (ValueError, TypeError) as exc:
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': f'Invalid filter parameter: {exc}'})
