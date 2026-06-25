@@ -958,6 +958,20 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         vip_tier = get_vip_tier(request.user)
         search_radius = get_search_radius(vip_tier)
 
+        # Pickup (store) coordinates — the point the driver navigates to first.
+        # Priority: the vendor's saved shop pin (authoritative) → the live GPS
+        # override sent in the request body (fallback when no pin) → None.
+        # Stored so both the driver and the customer can plot the store on the
+        # live tracking map.
+        pickup_lat = (
+            getattr(vendor, 'latitude', None)
+            or serializer.validated_data.get('pickup_latitude')
+        )
+        pickup_lng = (
+            getattr(vendor, 'longitude', None)
+            or serializer.validated_data.get('pickup_longitude')
+        )
+
         delivery = Delivery.objects.create(
             order=order,
             vendor=vendor,
@@ -973,8 +987,8 @@ class DeliveryViewSet(viewsets.ModelViewSet):
                 or getattr(order, 'destination_longitude', None)
                 or 0
             ),
-            pickup_latitude=None,
-            pickup_longitude=None,
+            pickup_latitude=pickup_lat,
+            pickup_longitude=pickup_lng,
             status='REQUESTED',
             search_radius_km=search_radius,
             delivery_cost=1000,
@@ -1249,16 +1263,22 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         """
         Get detailed tracking information for a delivery.
 
-        Access: vendor who owns the delivery, customer who placed the order,
-        or admin.  Customers use this to poll live driver location (every 5 s).
+        Access: the assigned driver, vendor who owns the delivery, customer who
+        placed the order, or admin. Customers poll this for the live driver
+        location (every 5 s); the assigned driver polls it to keep the store +
+        customer pins on their navigation map fresh.
         """
         user = request.user
         is_admin = user.is_superuser or getattr(user, 'role', '').upper() == 'ADMIN'
+        is_driver = getattr(user, 'role', '').upper() == 'DRIVER'
         is_vendor = hasattr(user, 'vendor_profile')
 
         qs = Delivery.objects.select_related('driver__user', 'order__customer', 'vendor__district', 'vendor__sector')
         if is_admin:
             delivery = get_object_or_404(qs, pk=pk)
+        elif is_driver:
+            # Driver: must be the one assigned to this delivery
+            delivery = get_object_or_404(qs, pk=pk, driver__user=user)
         elif is_vendor:
             delivery = get_object_or_404(qs, pk=pk, vendor=user.vendor_profile)
         else:
@@ -1279,6 +1299,14 @@ class DeliveryViewSet(viewsets.ModelViewSet):
         dest_lat = float(delivery.delivery_latitude) if delivery.delivery_latitude else None
         dest_lng = float(delivery.delivery_longitude) if delivery.delivery_longitude else None
 
+        # Pickup (store) point the driver collects items from. Fall back to the
+        # vendor's saved shop pin if this delivery row predates the pin being set.
+        vendor = delivery.vendor
+        pickup_lat = delivery.pickup_latitude or getattr(vendor, 'latitude', None)
+        pickup_lng = delivery.pickup_longitude or getattr(vendor, 'longitude', None)
+        pickup_lat = float(pickup_lat) if pickup_lat else None
+        pickup_lng = float(pickup_lng) if pickup_lng else None
+
         order_items = order.order_items.select_related('product').prefetch_related('product__images')
         items_data = DeliveryItemSerializer(
             order_items, many=True, context={'request': request}
@@ -1289,6 +1317,10 @@ class DeliveryViewSet(viewsets.ModelViewSet):
             'delivery_id': delivery.id,
             'order': order.id,
             'status': delivery.status,
+            'pickup_address': delivery.pickup_address,
+            'pickup_name': getattr(vendor, 'shop_name', '') or '',
+            'pickup_latitude': pickup_lat,
+            'pickup_longitude': pickup_lng,
             'delivery_address': delivery.delivery_address,
             'delivery_latitude': dest_lat,
             'delivery_longitude': dest_lng,

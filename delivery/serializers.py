@@ -418,6 +418,11 @@ class DeliveryRequestSerializer(serializers.Serializer):
     order = serializers.IntegerField(required=False)
     delivery_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, default=0)
     delivery_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, default=0)
+    # Optional store pickup coords. The vendor's saved shop pin is used by
+    # default; these let the client override it with the vendor's live GPS
+    # (captured in the browser/app at request time) when no pin is saved.
+    pickup_latitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, allow_null=True)
+    pickup_longitude = serializers.DecimalField(max_digits=9, decimal_places=6, required=False, allow_null=True)
 
     def validate(self, attrs):
         order_id = attrs.get('order_id') or attrs.get('order')
