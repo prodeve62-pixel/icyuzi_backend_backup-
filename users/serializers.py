@@ -314,6 +314,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'vendor_tier', 'top_products',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
+            # Exact shop pin — the pickup point drivers navigate to. Writable
+            # so the vendor can drop/update it from shop settings.
+            'latitude', 'longitude',
             'province_name_en', 'province_name_rw',
             'district_name_en', 'district_name_rw',
             'sector_name_en', 'sector_name_rw',

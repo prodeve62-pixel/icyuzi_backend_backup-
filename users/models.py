@@ -191,6 +191,14 @@ class VendorProfile(models.Model):
     district = models.ForeignKey('locations.District', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
     sector = models.ForeignKey('locations.Sector', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_shops')
 
+    # Exact shop coordinates — the pickup point a delivery driver navigates to.
+    # Province/district/sector only resolve to an administrative area, which is
+    # too coarse to route a motorcycle to the door. The vendor drops a pin on a
+    # map (dashboard → shop settings) to set these; when unset, delivery falls
+    # back to the vendor's live GPS at request time, then to Kigali centre.
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+
     class Meta:
         ordering = ['-id']
         indexes = [
