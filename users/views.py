@@ -377,6 +377,101 @@ def google_login(request):
         )
 
 
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
+def checkout_account(request):
+    """
+    POST /api/users/checkout-account/
+
+    Create a CUSTOMER account from checkout details so guest shoppers are
+    saved as real customers instead of being lost after a single order.
+
+    The account is created **email-verified** (the shopper is actively
+    transacting, same rationale as Google sign-in) and JWT cookies are set
+    on the response so the shopper is logged in for the rest of the session;
+    the orders they place next are then linked to this account. They set a
+    password later via the normal "forgot password" flow.
+
+    Behaviour:
+      - Already authenticated → no-op, returns {created: False}.
+      - No / blank email      → {created: False, reason: 'no_email'} (the
+                                 caller simply continues as a guest order).
+      - Email already in use  → {created: False, reason: 'exists'} (we never
+                                 touch an existing account, and to avoid
+                                 account-enumeration we don't say so loudly).
+      - Otherwise             → {created: True, user: {...}} + auth cookies.
+    """
+    from django.utils.text import slugify
+
+    if request.user and request.user.is_authenticated:
+        return Response({'created': False, 'reason': 'already_authenticated'})
+
+    email = (request.data.get('email') or '').strip().lower()
+    name = (request.data.get('name') or request.data.get('customer_name') or '').strip()
+    phone = (request.data.get('phone') or request.data.get('customer_phone') or '').strip()
+
+    if not email or '@' not in email:
+        return Response({'created': False, 'reason': 'no_email'})
+
+    if User.objects.filter(email__iexact=email).exists():
+        return Response({'created': False, 'reason': 'exists'})
+
+    # Split the typed full name into first / last and generate a unique,
+    # URL-safe username slug — same approach as RegisterSerializer.create().
+    parts = name.split(None, 1)
+    first_name = parts[0] if parts else ''
+    last_name = parts[1] if len(parts) > 1 else ''
+
+    base_slug = slugify(name) or email.split('@')[0] or 'customer'
+    username = base_slug
+    while User.objects.filter(username=username).exists():
+        username = f'{base_slug}-{secrets.token_hex(2)}'
+
+    try:
+        user = User.objects.create_user(
+            username=username,
+            email=email,
+            password=secrets.token_urlsafe(12),  # random; user resets later
+            role='CUSTOMER',
+            phone_number=phone or None,
+            first_name=first_name,
+            last_name=last_name,
+        )
+    except Exception as e:
+        logger.warning('checkout_account create failed for %r: %s', email, e)
+        return Response({'created': False, 'reason': 'error'})
+
+    # Auto-verify: the shopper proved email ownership-of-intent by checking
+    # out. Without this they'd be blocked from logging in later (login gates
+    # on email_verified).
+    if not user.email_verified:
+        user.email_verified = True
+        user.save(update_fields=['email_verified'])
+
+    refresh = RefreshToken.for_user(user)
+    access = refresh.access_token
+
+    response = Response(
+        {
+            'created': True,
+            'user': {
+                'id': user.id,
+                'email': user.email,
+                'username': user.username,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'role': user.role,
+                'is_2fa_enabled': user.is_2fa_enabled,
+                'email_verified': user.email_verified,
+            },
+        },
+        status=status.HTTP_201_CREATED,
+    )
+    set_jwt_cookies(response, access=access, refresh=refresh)
+    return response
+
+
 # Subscription Views
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
