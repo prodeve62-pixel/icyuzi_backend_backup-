@@ -21,7 +21,7 @@ class AgentApplicationAdmin(admin.ModelAdmin):
         ('Experience', {'fields': ('sales_experience', 'field_agent_experience', 'experience_description')}),
         ('Documents', {'fields': ('cv_link', 'photo_link', 'id_link')}),
         ('Knowledge Test', {'fields': ('q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'smartphone_owner', 'marketplace_experience', 'tech_skill_level')}),
-        ('Payment', {'fields': ('payment_transaction_id', 'payment_link')}),
+        ('Payment', {'fields': ('payment_phone', 'payment_transaction_id', 'payment_link')}),
         ('Timestamps', {'fields': ('submitted_at', 'updated_at')}),
     )
 
