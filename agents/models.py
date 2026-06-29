@@ -237,7 +237,9 @@ class AgentApplication(models.Model):
     tech_skill_level = models.CharField(max_length=20, choices=TECH_CHOICES, default=TECH_BEGINNER)
 
     # Payment
-    payment_transaction_id = models.CharField(max_length=100)
+    payment_phone = models.CharField(max_length=20, blank=True, default='')
+    # Legacy: kept for historical applications submitted before the switch to phone-based proof.
+    payment_transaction_id = models.CharField(max_length=100, blank=True, default='')
     payment_screenshot = models.ImageField(upload_to='agent_applications/payment/', null=True, blank=True)
 
     # Admin

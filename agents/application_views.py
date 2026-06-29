@@ -35,7 +35,7 @@ def submit_application(request):
     required = ['full_name', 'national_id', 'date_of_birth', 'gender', 'phone',
                 'whatsapp', 'email', 'district', 'sector', 'cell', 'village',
                 'education_level', 'school_name', 'q1', 'q2', 'q3', 'q4', 'q5',
-                'q6', 'q7', 'tech_skill_level', 'payment_transaction_id']
+                'q6', 'q7', 'tech_skill_level', 'payment_phone']
     missing = [f for f in required if not d.get(f)]
     if missing:
         return Response({'error': f'Missing required fields: {", ".join(missing)}'}, status=400)
@@ -71,7 +71,8 @@ def submit_application(request):
             smartphone_owner=_bool(d.get('smartphone_owner')),
             marketplace_experience=_bool(d.get('marketplace_experience')),
             tech_skill_level=d.get('tech_skill_level', 'BEGINNER'),
-            payment_transaction_id=d['payment_transaction_id'],
+            payment_phone=d['payment_phone'],
+            payment_transaction_id=d.get('payment_transaction_id', ''),
             payment_screenshot=request.FILES.get('payment_screenshot'),
         )
     except Exception as e:
@@ -125,6 +126,7 @@ def application_list(request):
         'education_level': a.education_level,
         'sales_experience': a.sales_experience,
         'tech_skill_level': a.tech_skill_level,
+        'payment_phone': a.payment_phone,
         'payment_transaction_id': a.payment_transaction_id,
         'application_status': a.application_status,
         'submitted_at': a.submitted_at.isoformat(),
@@ -180,6 +182,7 @@ def application_detail(request, pk):
         'smartphone_owner': app.smartphone_owner,
         'marketplace_experience': app.marketplace_experience,
         'tech_skill_level': app.tech_skill_level,
+        'payment_phone': app.payment_phone,
         'payment_transaction_id': app.payment_transaction_id,
         'payment_screenshot': file_url(app.payment_screenshot),
         'application_status': app.application_status,
@@ -316,12 +319,12 @@ def export_applications_csv(request):
     writer.writerow(['ID', 'Application ID', 'Full Name', 'Email', 'Phone', 'WhatsApp',
                      'National ID', 'DOB', 'Gender', 'District', 'Sector', 'Cell', 'Village',
                      'Education', 'School', 'Sales Exp', 'Field Agent Exp', 'Smartphone',
-                     'Tech Skill', 'Payment Ref', 'Status', 'Submitted'])
+                     'Tech Skill', 'Payment Phone', 'Payment Ref', 'Status', 'Submitted'])
     for a in qs:
         writer.writerow([a.id, str(a.application_id), a.full_name, a.email, a.phone, a.whatsapp,
                          a.national_id, a.date_of_birth, a.gender, a.district, a.sector, a.cell, a.village,
                          a.education_level, a.school_name, a.sales_experience, a.field_agent_experience,
-                         a.smartphone_owner, a.tech_skill_level, a.payment_transaction_id,
+                         a.smartphone_owner, a.tech_skill_level, a.payment_phone, a.payment_transaction_id,
                          a.application_status, a.submitted_at.strftime('%Y-%m-%d %H:%M')])
     return response
 
