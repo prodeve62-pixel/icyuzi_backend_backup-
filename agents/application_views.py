@@ -1,4 +1,6 @@
 import csv
+import datetime
+import re
 import threading
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
@@ -39,6 +41,43 @@ def submit_application(request):
     missing = [f for f in required if not d.get(f)]
     if missing:
         return Response({'error': f'Missing required fields: {", ".join(missing)}'}, status=400)
+
+    # ── Data validation (mirrors the frontend checks; enforced here too) ──
+    phone_re = re.compile(r'^07[2389]\d{7}$')          # 10 digits, 072/073/078/079
+    email_re = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    errors = []
+
+    for label, key in (('Phone number', 'phone'), ('WhatsApp number', 'whatsapp'),
+                       ('Payment phone', 'payment_phone')):
+        if not phone_re.match(str(d.get(key, '')).strip()):
+            errors.append(f'{label} must be 10 digits starting with 078, 079, 072 or 073.')
+
+    if not re.fullmatch(r'\d{16}', str(d.get('national_id', '')).strip()):
+        errors.append('National ID must be exactly 16 digits.')
+
+    if not email_re.match(str(d.get('email', '')).strip()):
+        errors.append('Please enter a valid email address.')
+
+    try:
+        dob = datetime.date.fromisoformat(str(d.get('date_of_birth')).strip())
+        today = datetime.date.today()
+        age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+        if dob > today or age < 18:
+            errors.append('Applicant must be at least 18 years old.')
+    except (ValueError, TypeError):
+        errors.append('Please enter a valid date of birth.')
+
+    grad_year = d.get('graduation_year')
+    if grad_year:
+        try:
+            gy = int(grad_year)
+            if gy < 1990 or gy > 2030:
+                errors.append('Graduation year must be between 1990 and 2030.')
+        except (ValueError, TypeError):
+            errors.append('Please enter a valid graduation year.')
+
+    if errors:
+        return Response({'error': ' '.join(errors)}, status=400)
 
     def _bool(val):
         return val in ('true', 'True', True, '1', 1, 'yes', 'Yes')
