@@ -16,7 +16,7 @@ class AgentApplicationAdmin(admin.ModelAdmin):
     fieldsets = (
         ('Status', {'fields': ('application_status', 'admin_notes', 'reviewed_by', 'agent_user')}),
         ('Personal Info', {'fields': ('application_id', 'full_name', 'national_id', 'date_of_birth', 'gender', 'phone', 'whatsapp', 'email')}),
-        ('Location', {'fields': ('district', 'sector', 'cell', 'village')}),
+        ('Location', {'fields': ('province', 'district', 'sector', 'cell', 'village')}),
         ('Education', {'fields': ('education_level', 'school_name', 'course', 'graduation_year')}),
         ('Experience', {'fields': ('sales_experience', 'field_agent_experience', 'experience_description')}),
         ('Documents', {'fields': ('cv_link', 'photo_link', 'id_link')}),

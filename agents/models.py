@@ -203,6 +203,7 @@ class AgentApplication(models.Model):
     phone = models.CharField(max_length=20)
     whatsapp = models.CharField(max_length=20)
     email = models.EmailField()
+    province = models.CharField(max_length=100, blank=True, default='')
     district = models.CharField(max_length=100)
     sector = models.CharField(max_length=100)
     cell = models.CharField(max_length=100)
