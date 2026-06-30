@@ -11,7 +11,7 @@ from config.image_utils import safe_image_url
 from users.serializers import VendorProfileSerializer
 
 from .models import (
-    Category, Product, ProductImage, ProductComment, Review,
+    Category, Product, ProductImage, ProductComment, Review, VendorReview,
     ProductSpec, ProductHighlight, ProductLanguage, ProductVariant,
     ServicePackage, ServicePackageFeature,
     ServiceFaq, ServicePortfolioItem,
@@ -745,6 +745,21 @@ class ReviewSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Review
+        fields = ['id', 'user', 'reviewer_name', 'rating', 'comment', 'created_at']
+        read_only_fields = ['id', 'user', 'created_at']
+
+    def validate_rating(self, value):
+        if not 1 <= value <= 5:
+            raise serializers.ValidationError('Rating must be between 1 and 5.')
+        return value
+
+
+class VendorReviewSerializer(serializers.ModelSerializer):
+    """Read/write representation of a shop (vendor) review."""
+    reviewer_name = serializers.CharField(source='user.username', read_only=True)
+
+    class Meta:
+        model = VendorReview
         fields = ['id', 'user', 'reviewer_name', 'rating', 'comment', 'created_at']
         read_only_fields = ['id', 'user', 'created_at']
 

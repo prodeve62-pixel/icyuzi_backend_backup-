@@ -1,6 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import ProductViewSet, CategoryViewSet, PublicCategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, sitemap_data, bulk_upload_products
+from .views import ProductViewSet, CategoryViewSet, PublicCategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, VendorReviewListCreateView, sitemap_data, bulk_upload_products
 
 router = DefaultRouter()
 router.register(r'shops', ShopViewSet, basename='shop')
@@ -30,6 +30,10 @@ urlpatterns = [
     path('vendors/<int:pk>/track-brand-visit/', ShopViewSet.as_view({'post': 'track_brand_visit'}), name='vendor-track-brand-visit'),
     # Underscore alias so the frontend can use either form.
     path('vendors/<int:pk>/track_brand_visit/', ShopViewSet.as_view({'post': 'track_brand_visit'}), name='vendor-track-brand-visit-us'),
+    # Shop (vendor) reviews — <pk> is the VendorProfile id. Exposed under both
+    # /shops/ (canonical) and /vendors/ (alias) so either namespace works.
+    path('shops/<int:pk>/reviews/', VendorReviewListCreateView.as_view(), name='shop-reviews'),
+    path('vendors/<int:pk>/reviews/', VendorReviewListCreateView.as_view(), name='vendor-reviews'),
     # /api/vendors/<username>/ — case-insensitive lookup by User.username (e.g. /@4bsolution → 4bsolution)
     path('vendors/<str:username>/', ShopViewSet.as_view({'get': 'by_username'}), name='vendor-by-username'),
     path('', include(router.urls)),

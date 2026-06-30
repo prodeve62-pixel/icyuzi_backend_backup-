@@ -153,6 +153,27 @@ class Review(models.Model):
         return f'Review by {self.user_id} on product {self.product_id} ({self.rating}★)'
 
 
+class VendorReview(models.Model):
+    """A customer's review of a *shop* (the VendorProfile), as opposed to the
+    product-scoped `Review` above. One review per user per shop. Powers the
+    "review this store" UI in the mobile app and web storefront.
+    """
+    vendor = models.ForeignKey(
+        'users.VendorProfile', on_delete=models.CASCADE, related_name='shop_reviews')
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='vendor_reviews')
+    rating = models.PositiveSmallIntegerField()  # 1–5
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        unique_together = [('vendor', 'user')]
+
+    def __str__(self):
+        return f'ShopReview by {self.user_id} on vendor {self.vendor_id} ({self.rating}★)'
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Structured product/service detail rows
 # ─────────────────────────────────────────────────────────────────────────────
