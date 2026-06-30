@@ -91,6 +91,7 @@ def submit_application(request):
             phone=d['phone'],
             whatsapp=d['whatsapp'],
             email=d['email'],
+            province=d.get('province', ''),
             district=d['district'],
             sector=d['sector'],
             cell=d['cell'],
@@ -202,6 +203,7 @@ def application_detail(request, pk):
         'phone': app.phone,
         'whatsapp': app.whatsapp,
         'email': app.email,
+        'province': app.province,
         'district': app.district,
         'sector': app.sector,
         'cell': app.cell,
@@ -356,12 +358,12 @@ def export_applications_csv(request):
     response['Content-Disposition'] = 'attachment; filename="agent_applications.csv"'
     writer = csv.writer(response)
     writer.writerow(['ID', 'Application ID', 'Full Name', 'Email', 'Phone', 'WhatsApp',
-                     'National ID', 'DOB', 'Gender', 'District', 'Sector', 'Cell', 'Village',
+                     'National ID', 'DOB', 'Gender', 'Province', 'District', 'Sector', 'Cell', 'Village',
                      'Education', 'School', 'Sales Exp', 'Field Agent Exp', 'Smartphone',
                      'Tech Skill', 'Payment Phone', 'Payment Ref', 'Status', 'Submitted'])
     for a in qs:
         writer.writerow([a.id, str(a.application_id), a.full_name, a.email, a.phone, a.whatsapp,
-                         a.national_id, a.date_of_birth, a.gender, a.district, a.sector, a.cell, a.village,
+                         a.national_id, a.date_of_birth, a.gender, a.province, a.district, a.sector, a.cell, a.village,
                          a.education_level, a.school_name, a.sales_experience, a.field_agent_experience,
                          a.smartphone_owner, a.tech_skill_level, a.payment_phone, a.payment_transaction_id,
                          a.application_status, a.submitted_at.strftime('%Y-%m-%d %H:%M')])
