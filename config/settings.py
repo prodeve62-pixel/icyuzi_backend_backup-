@@ -385,11 +385,22 @@ REST_FRAMEWORK = {
 # Simple JWT — long-lived refresh so mobile users stay logged in until
 # they explicitly log out. Access tokens stay short (60 min) so revocation
 # is effective; the client refreshes silently in the background.
+#
+# Refresh-token rotation is intentionally DISABLED. The mobile app supports
+# Instagram-style multi-account switching, which keeps a stored refresh token
+# per remembered account and reuses it to resume that session. With rotation +
+# blacklist-after-rotation enabled, the first silent refresh on any account
+# rotated its refresh token and blacklisted the original — so the stored token
+# died and switching back into that account failed. Keeping refresh tokens
+# stable (and reusable for their full 180-day lifetime) makes both multi-account
+# switching and ordinary background refresh reliable. Explicit logout still
+# blacklists the refresh token (see users.views.LogoutView), and the
+# token_blacklist app stays installed so that revocation path keeps working.
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=60),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=180),
-    'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': True,
+    'ROTATE_REFRESH_TOKENS': False,
+    'BLACKLIST_AFTER_ROTATION': False,
 }
 
 # Google OAuth
