@@ -11,12 +11,15 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import (
-    Product, Category, ProductComment, Review,
+    Product, Category, ProductComment, Review, VendorReview,
     ProductSpec, ProductHighlight, ProductLanguage, ProductVariant,
     ServicePackage, ServicePackageFeature,
     ServiceFaq, ServicePortfolioItem,
 )
-from .serializers import ProductSerializer, CategorySerializer, ProductCommentSerializer, ReviewSerializer
+from .serializers import (
+    ProductSerializer, CategorySerializer, ProductCommentSerializer,
+    ReviewSerializer, VendorReviewSerializer,
+)
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models, OperationalError
 from django.db.models import F, Q, Count, Sum, Case, When, IntegerField, Subquery, OuterRef
@@ -1417,6 +1420,70 @@ class ReviewListCreateView(generics.ListCreateAPIView):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'detail': 'You have already reviewed this product.'})
         serializer.save(product=product, user=self.request.user)
+
+
+class VendorReviewListCreateView(generics.ListCreateAPIView):
+    """GET/POST /api/shops/<pk>/reviews/ — reviews of a *shop* (VendorProfile).
+
+    `pk` is the VendorProfile id (the same shop id used by /api/shops/<pk>/ and
+    the reports endpoint) — NOT the vendor's User id. GET is public and returns
+    a rating summary + the review list; POST requires auth and allows one review
+    per user per shop. A vendor cannot review their own shop.
+    """
+    serializer_class = VendorReviewSerializer
+
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
+    def get_queryset(self):
+        return (VendorReview.objects
+                .filter(vendor_id=self.kwargs['pk'])
+                .select_related('user')
+                .order_by('-created_at'))
+
+    def list(self, request, *args, **kwargs):
+        from django.db.models import Avg, Count
+        qs = self.get_queryset()
+
+        agg = qs.aggregate(
+            average=Avg('rating'),
+            total=Count('id'),
+            star5=Count('id', filter=Q(rating=5)),
+            star4=Count('id', filter=Q(rating=4)),
+            star3=Count('id', filter=Q(rating=3)),
+            star2=Count('id', filter=Q(rating=2)),
+            star1=Count('id', filter=Q(rating=1)),
+        )
+        total = agg['total'] or 0
+
+        def pct(n):
+            return round(n / total * 100) if total else 0
+
+        summary = {
+            'average_rating': round(agg['average'], 1) if agg['average'] else 0,
+            'total_reviews': total,
+            'distribution': {
+                5: {'count': agg['star5'], 'percentage': pct(agg['star5'])},
+                4: {'count': agg['star4'], 'percentage': pct(agg['star4'])},
+                3: {'count': agg['star3'], 'percentage': pct(agg['star3'])},
+                2: {'count': agg['star2'], 'percentage': pct(agg['star2'])},
+                1: {'count': agg['star1'], 'percentage': pct(agg['star1'])},
+            },
+        }
+
+        serializer = self.get_serializer(qs, many=True)
+        return Response({'summary': summary, 'reviews': serializer.data})
+
+    def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
+        vendor = get_object_or_404(VendorProfile, pk=self.kwargs['pk'])
+        if vendor.user_id == self.request.user.id:
+            raise ValidationError({'detail': 'You cannot review your own shop.'})
+        if VendorReview.objects.filter(vendor=vendor, user=self.request.user).exists():
+            raise ValidationError({'detail': 'You have already reviewed this shop.'})
+        serializer.save(vendor=vendor, user=self.request.user)
 
 
 from rest_framework.decorators import api_view, authentication_classes, permission_classes as drf_permission_classes
