@@ -26,7 +26,7 @@ from delivery.models import DeliveryDriver
 from orders.models import Order, OrderItem
 from users.models import VendorProfile, VendorSubscription
 from users.permissions import IsAdminRole
-from analytics.models import SiteVisit
+from analytics.models import SiteVisit, AppDownloadRecord
 
 User = get_user_model()
 
@@ -137,6 +137,13 @@ def _visits_in(start, end):
     ).count()
 
 
+def _downloads_in(start, end):
+    """AppDownloadRecord count (Android APK downloads) in the window."""
+    return AppDownloadRecord.objects.filter(
+        timestamp__gte=start, timestamp__lte=end,
+    ).count()
+
+
 def _whatsapp_clicks_total():
     """
     Lifetime WhatsApp engagement across all vendors.
@@ -196,6 +203,10 @@ def dashboard_overview(request):
         curr_visits = _visits_in(curr_start, curr_end)
         prev_visits = _visits_in(prev_start, prev_end)
 
+        # App downloads — date-filtered AppDownloadRecord count.
+        curr_downloads = _downloads_in(curr_start, curr_end)
+        prev_downloads = _downloads_in(prev_start, prev_end)
+
         new_vendors_curr = VendorProfile.objects.filter(
             created_at__gte=curr_start, created_at__lte=curr_end).count()
         new_vendors_prev = VendorProfile.objects.filter(
@@ -230,6 +241,9 @@ def dashboard_overview(request):
 
             'web_visitors': curr_visits,
             'web_visitors_change': _pct_change(curr_visits, prev_visits),
+
+            'app_downloads': curr_downloads,
+            'app_downloads_change': _pct_change(curr_downloads, prev_downloads),
 
             'active_vendors': active_vendors,
             'active_vendors_change': None,
