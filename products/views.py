@@ -114,6 +114,42 @@ def _public_shop_q():
     )
 
 
+def _approved_only_shop_q():
+    """
+    Stricter sibling of `_public_shop_q()` — admin-APPROVED vendors only.
+
+    Same as `_public_shop_q()` but WITHOUT the 24-hour free-trial window that
+    surfaces brand-new, not-yet-approved shops. Clients that must never show
+    unapproved vendors' shops or products (e.g. the mobile app) opt in with
+    `?approved_only=true`; see `_visible_shop_q()`.
+    """
+    return Q(is_approved=True)
+
+
+def _wants_approved_only(request):
+    """True when the caller passed ?approved_only=true|1|yes."""
+    if request is None:
+        return False
+    try:
+        val = (request.query_params.get('approved_only') or '').strip().lower()
+    except Exception:
+        return False
+    return val in ('1', 'true', 'yes')
+
+
+def _visible_shop_q(request):
+    """
+    Public shop-visibility filter for a given request.
+
+    Defaults to `_public_shop_q()` (approved shops + 24h-trial shops). When the
+    request opts in with `?approved_only=true`, the trial window is dropped so
+    only admin-approved vendors — and their products — are returned.
+    """
+    if _wants_approved_only(request):
+        return _approved_only_shop_q()
+    return _public_shop_q()
+
+
 # Build the per-shop "total views" annotation as a correlated subquery
 # instead of a plain Sum() over the user__products join. A direct Sum on
 # the outer queryset's join is inflated by every other join the same
@@ -306,11 +342,12 @@ class ShopViewSet(viewsets.ModelViewSet):
             # Authenticated vendors see publicly-visible shops PLUS their own shop
             # (so they can access their dashboard even with an expired subscription).
             queryset = queryset.filter(
-                _public_shop_q() | Q(user=user)
+                _visible_shop_q(self.request) | Q(user=user)
             ).distinct()
         else:
             # Public / unauthenticated: strict visibility only.
-            queryset = queryset.filter(_public_shop_q()).distinct()
+            # ?approved_only=true (mobile app) hides unapproved 24h-trial shops.
+            queryset = queryset.filter(_visible_shop_q(self.request)).distinct()
 
         try:
             province_val = self.request.query_params.get('province')
@@ -892,7 +929,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             # cookie-auth glitch can never accidentally hide a vendor's own
             # imageless products from their dashboard.
             if user and user.is_authenticated and user.role == 'VENDOR':
-                visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
+                visible_vendor_ids = VendorProfile.objects.filter(_visible_shop_q(self.request)).values('user_id')
                 queryset = queryset.filter(
                     models.Q(vendor=user)
                     | models.Q(is_active=True, vendor_id__in=visible_vendor_ids)
@@ -905,7 +942,9 @@ class ProductViewSet(viewsets.ModelViewSet):
 
             # Filter products to only show those from vendors with a publicly visible shop.
             # Uses a SQL subquery (not a Python list) to avoid a second round-trip.
-            visible_vendor_ids = VendorProfile.objects.filter(_public_shop_q()).values('user_id')
+            # ?approved_only=true (mobile app) drops the 24h-trial vendors, leaving
+            # only admin-approved vendors' products.
+            visible_vendor_ids = VendorProfile.objects.filter(_visible_shop_q(self.request)).values('user_id')
             queryset = queryset.filter(vendor_id__in=visible_vendor_ids)
 
             queryset = self._maybe_filter_imageless(queryset)
@@ -1073,7 +1112,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         the result for 5 minutes, and fall back to an empty list on
         any unexpected exception so the homepage never breaks.
         """
-        _CACHE_KEY = 'products_popular_v1'
+        approved_only = _wants_approved_only(request)
+        _CACHE_KEY = 'products_popular_v1' + ('_approved' if approved_only else '')
         _CACHE_TTL = 300  # 5 minutes
 
         cached = cache.get(_CACHE_KEY)
@@ -1082,7 +1122,7 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         try:
             visible_vendor_ids = VendorProfile.objects.filter(
-                _public_shop_q()
+                _approved_only_shop_q() if approved_only else _public_shop_q()
             ).values('user_id')
             top_ids = list(
                 Product.objects
@@ -1132,7 +1172,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         select_related fetch) to avoid the heavy DISTINCT + multi-join +
         ORDER BY query that times out under gunicorn on the production DB.
         """
-        _CACHE_KEY = 'products_home_categories_v4'
+        approved_only = _wants_approved_only(request)
+        _CACHE_KEY = 'products_home_categories_v4' + ('_approved' if approved_only else '')
         _CACHE_TTL = 300
         _MIN_PRODUCTS = 5   # a category needs at least this many items to appear
         _ROW_SIZE = 8       # products shown per category row
@@ -1146,8 +1187,9 @@ class ProductViewSet(viewsets.ModelViewSet):
 
             # VendorProfile subquery (not a Python list) so the heavy work
             # touches Product alone — same lesson as the `popular` action.
+            # ?approved_only=true (mobile app) excludes 24h-trial vendors.
             visible_vendor_ids = VendorProfile.objects.filter(
-                _public_shop_q()
+                _approved_only_shop_q() if approved_only else _public_shop_q()
             ).values('user_id')
 
             # ── Step 1: find eligible categories (lightweight GROUP BY) ──────
