@@ -665,7 +665,12 @@ class ShopVisitListView(generics.ListCreateAPIView):
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(agent=self.request.user)
+        # scheduled_date is optional on the wire (the mobile client omits it
+        # when the agent doesn't pick a date); default it to today.
+        extra = {'agent': self.request.user}
+        if not serializer.validated_data.get('scheduled_date'):
+            extra['scheduled_date'] = timezone.now().date()
+        serializer.save(**extra)
 
 
 class ShopVisitDetailView(generics.RetrieveUpdateDestroyAPIView):
