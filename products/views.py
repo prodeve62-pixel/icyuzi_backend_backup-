@@ -683,6 +683,22 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response(data)
 
     @action(detail=False, methods=['get'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='total-count', url_name='total-count')
+    def total_count(self, request):
+        """
+        GET /api/shops/total-count/
+
+        Grand total of EVERY shop we have — approved, expired and unapproved
+        alike. This is deliberately unfiltered by `_public_shop_q()`: the
+        public shop list still hides expired / unapproved shops, but the
+        shops-page header stat should reflect the whole marketplace, not just
+        the currently-visible page count.
+
+        Returns `{ "total_shops": N }`.
+        """
+        return Response({'total_shops': VendorProfile.objects.count()})
+
+    @action(detail=False, methods=['get'], permission_classes=[AllowAny],
             url_path='by-shop', url_name='by-shop')
     def get_by_shop_paginated(self, request):
         """
