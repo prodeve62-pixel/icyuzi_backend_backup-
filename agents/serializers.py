@@ -32,6 +32,10 @@ class TerritorySerializer(serializers.ModelSerializer):
 class ShopVisitSerializer(serializers.ModelSerializer):
     agent_name = serializers.SerializerMethodField()
     territory_name = serializers.CharField(source='territory.name', read_only=True)
+    # Optional on the wire: the mobile client's createShopVisit() only sends
+    # scheduled_date when the agent explicitly picks one. When omitted we
+    # default to today in the view (a claimed shop is a visit for "today").
+    scheduled_date = serializers.DateField(required=False)
 
     class Meta:
         model = ShopVisit
