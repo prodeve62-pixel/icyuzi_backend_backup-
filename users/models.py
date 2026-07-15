@@ -120,17 +120,22 @@ class VendorProfile(models.Model):
     vendor_tier = models.CharField(max_length=10, choices=TIER_CHOICES, default='REGULAR')
 
     # ── Shop type ─────────────────────────────────────────────────────
-    # RETAIL  — sells single units (standard storefront behaviour).
+    # RETAIL    — sells single units (standard storefront behaviour).
     # WHOLESALE — sells in bulk; each product carries a minimum_order_
-    #            quantity that customers must meet before checkout.
+    #             quantity that customers must meet before checkout.
+    # BOTH      — the shop sells in both modes. Wholesale-ness is then
+    #             decided per product by its minimum_order_quantity
+    #             (>1 = wholesale item), not shop-wide.
     # The frontend reads `shop_type` to swap CTAs and badges; the
-    # serializer also returns an `is_wholesale` boolean alias for
-    # readability.
+    # serializer also returns `does_retail` / `does_wholesale` boolean
+    # aliases (and a legacy `is_wholesale` for pure-wholesale shops).
     SHOP_TYPE_RETAIL = 'RETAIL'
     SHOP_TYPE_WHOLESALE = 'WHOLESALE'
+    SHOP_TYPE_BOTH = 'BOTH'
     SHOP_TYPE_CHOICES = (
         (SHOP_TYPE_RETAIL, 'Retail'),
         (SHOP_TYPE_WHOLESALE, 'Wholesale'),
+        (SHOP_TYPE_BOTH, 'Retail & Wholesale'),
     )
     shop_type = models.CharField(
         max_length=20,

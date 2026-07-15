@@ -280,8 +280,9 @@ class ProductSerializer(serializers.ModelSerializer):
     admin_vendor_id = serializers.IntegerField(write_only=True, required=False)
     like_count = serializers.SerializerMethodField()
     is_liked = serializers.SerializerMethodField()
-    # Computed from the owning shop's shop_type so any product card
-    # can flip into wholesale styling without re-fetching the vendor.
+    # True when this specific product is sold wholesale — driven by its own
+    # minimum_order_quantity (>1). Lets a "both" shop mix retail and
+    # wholesale items in one catalogue and still flip each card correctly.
     is_wholesale = serializers.SerializerMethodField()
     discount_percentage = serializers.SerializerMethodField()
     rating = serializers.SerializerMethodField()
@@ -397,6 +398,11 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def get_is_wholesale(self, obj):
         try:
+            if (getattr(obj, 'minimum_order_quantity', 1) or 1) > 1:
+                return True
+            # Legacy: a pure-wholesale shop marks every product wholesale even
+            # when no explicit per-product MOQ was set. BOTH shops do NOT get
+            # this shop-wide override — their items go by MOQ alone.
             return getattr(obj.vendor.vendor_profile, 'shop_type', None) == 'WHOLESALE'
         except Exception:
             return False
