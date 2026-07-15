@@ -11,7 +11,7 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import (
-    Product, Category, ProductComment, Review, VendorReview,
+    Product, ProductImage, Category, ProductComment, Review, VendorReview,
     ProductSpec, ProductHighlight, ProductLanguage, ProductVariant,
     ServicePackage, ServicePackageFeature,
     ServiceFaq, ServicePortfolioItem,
@@ -21,7 +21,7 @@ from .serializers import (
     ReviewSerializer, VendorReviewSerializer,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
-from django.db import models, OperationalError
+from django.db import models, transaction, OperationalError
 from django.db.models import F, Q, Count, Sum, Case, When, IntegerField, Subquery, OuterRef
 from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
@@ -1093,6 +1093,153 @@ class ProductViewSet(viewsets.ModelViewSet):
                 return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
             return Response({'detail': 'View recorded.'}, status=status.HTTP_200_OK)
         return Response({'detail': 'View recorded (counter skipped).'}, status=status.HTTP_200_OK)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        permission_classes=[IsAuthenticated, IsAdminOrCatalogManager],
+        url_path='bulk-action',
+    )
+    def bulk_action(self, request):
+        """
+        POST /api/products/bulk-action/  (ADMIN / CATALOG_MANAGER only)
+
+        Batch operations over a set of product ids. Body:
+            {
+              "action": "delete|activate|deactivate|move|copy|
+                         set_wholesale|set_retail|set_min_order|set_category",
+              "ids": [1, 2, 3],
+              "target_vendor_id": <User.id>,    # move / copy
+              "minimum_order_quantity": <int>,  # set_min_order / set_wholesale
+              "category": <slug|id>             # set_category
+            }
+
+        Returns { "action", "affected": <int>, "detail": <str> }.
+        """
+        action_name = (request.data.get('action') or '').strip().lower()
+        ids = request.data.get('ids') or []
+        if not isinstance(ids, list) or not ids:
+            return Response({'detail': 'No product ids provided.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            ids = [int(i) for i in ids]
+        except (TypeError, ValueError):
+            return Response({'detail': 'ids must be integers.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        qs = Product.objects.filter(id__in=ids)
+        found = qs.count()
+        if not found:
+            return Response({'detail': 'No matching products found.'},
+                            status=status.HTTP_404_NOT_FOUND)
+
+        User = get_user_model()
+
+        def _resolve_target_vendor():
+            """Returns (vendor_user, error_response). Only one is non-None."""
+            tid = request.data.get('target_vendor_id')
+            if not tid:
+                return None, Response({'detail': 'target_vendor_id is required.'},
+                                      status=status.HTTP_400_BAD_REQUEST)
+            try:
+                vendor_user = User.objects.get(id=int(tid))
+            except (User.DoesNotExist, TypeError, ValueError):
+                return None, Response({'detail': 'Target store not found.'},
+                                      status=status.HTTP_404_NOT_FOUND)
+            if not VendorProfile.objects.filter(user_id=vendor_user.id).exists():
+                return None, Response({'detail': 'Target user has no shop.'},
+                                      status=status.HTTP_400_BAD_REQUEST)
+            return vendor_user, None
+
+        try:
+            with transaction.atomic():
+                if action_name == 'delete':
+                    qs.delete()
+                    affected, detail = found, f'{found} product(s) deleted.'
+
+                elif action_name == 'activate':
+                    affected = qs.update(is_active=True)
+                    detail = f'{affected} product(s) activated.'
+
+                elif action_name == 'deactivate':
+                    affected = qs.update(is_active=False)
+                    detail = f'{affected} product(s) deactivated.'
+
+                elif action_name == 'set_retail':
+                    affected = qs.update(minimum_order_quantity=1)
+                    detail = f'{affected} product(s) set to retail.'
+
+                elif action_name in ('set_wholesale', 'set_min_order'):
+                    raw = request.data.get('minimum_order_quantity')
+                    default = 2 if action_name == 'set_wholesale' else 1
+                    try:
+                        moq = int(raw) if raw not in (None, '') else default
+                    except (TypeError, ValueError):
+                        return Response({'detail': 'minimum_order_quantity must be an integer.'},
+                                        status=status.HTTP_400_BAD_REQUEST)
+                    if moq < 1:
+                        return Response({'detail': 'minimum_order_quantity must be >= 1.'},
+                                        status=status.HTTP_400_BAD_REQUEST)
+                    if action_name == 'set_wholesale':
+                        moq = max(2, moq)  # wholesale must be a bulk quantity
+                    affected = qs.update(minimum_order_quantity=moq)
+                    detail = f'{affected} product(s) updated (min order = {moq}).'
+
+                elif action_name == 'set_category':
+                    cat_val = request.data.get('category')
+                    category = None
+                    if cat_val not in (None, '', 'ALL'):
+                        if str(cat_val).isdigit():
+                            category = Category.objects.filter(id=int(cat_val)).first()
+                        else:
+                            category = Category.objects.filter(slug=cat_val).first()
+                    if category is None:
+                        return Response({'detail': 'Category not found.'},
+                                        status=status.HTTP_404_NOT_FOUND)
+                    affected = qs.update(category=category)
+                    detail = f'{affected} product(s) moved to {category.name_en}.'
+
+                elif action_name == 'move':
+                    vendor_user, err = _resolve_target_vendor()
+                    if err:
+                        return err
+                    affected = qs.update(vendor=vendor_user)
+                    detail = f'{affected} product(s) moved to another store.'
+
+                elif action_name == 'copy':
+                    vendor_user, err = _resolve_target_vendor()
+                    if err:
+                        return err
+                    copied = 0
+                    for orig in qs.prefetch_related('images'):
+                        images = list(orig.images.all())
+                        orig.pk = None
+                        orig.id = None
+                        orig._state.adding = True
+                        orig.vendor = vendor_user
+                        orig.view_count = 0
+                        orig.like_count = 0
+                        orig.embedding = None
+                        orig.embedding_updated_at = None
+                        orig.save()
+                        # Re-point the same stored files at the new rows — no
+                        # re-upload; both products reference the same media key.
+                        ProductImage.objects.bulk_create([
+                            ProductImage(product=orig, image=img.image, is_main=img.is_main)
+                            for img in images
+                        ])
+                        copied += 1
+                    affected = copied
+                    detail = f'{copied} product(s) copied to another store.'
+
+                else:
+                    return Response({'detail': f'Unknown action: {action_name}'},
+                                    status=status.HTTP_400_BAD_REQUEST)
+        except Exception as exc:
+            return Response({'detail': f'Bulk action failed: {exc}'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({'action': action_name, 'affected': affected, 'detail': detail})
 
     @action(
         detail=True,
