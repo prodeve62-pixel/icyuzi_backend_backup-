@@ -253,9 +253,14 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     # strip even when its subscription tier wouldn't normally qualify.
     # Read-only here; toggled only via the admin /toggle-featured/ endpoint.
     is_featured = serializers.BooleanField(read_only=True)
-    # Wholesale-shop alias for shop_type — saves the frontend from
-    # repeatedly comparing strings. True when shop_type == WHOLESALE.
+    # shop_type aliases — save the frontend from repeatedly comparing
+    # strings. `is_wholesale` stays true ONLY for pure-wholesale shops
+    # (legacy meaning). A shop that does BOTH exposes does_retail AND
+    # does_wholesale so the UI can show a combined badge and decide
+    # wholesale styling per product instead of shop-wide.
     is_wholesale = serializers.SerializerMethodField()
+    does_retail = serializers.SerializerMethodField()
+    does_wholesale = serializers.SerializerMethodField()
     is_verified = serializers.BooleanField(source='user.is_verified', read_only=True)
     # Kinyarwanda Agreement fields — SerializerMethodField so a missing DB
     # column (pre-migration) returns null instead of crashing the request.
@@ -307,7 +312,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
             'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
             'is_approved', 'is_featured', 'is_verified', 'subscription_expiry', 'vendor_tier',
-            'shop_type', 'is_wholesale',
+            'shop_type', 'is_wholesale', 'does_retail', 'does_wholesale',
             'handle', 'view_count', 'product_count', 'total_views',
             'total_visits', 'visit_breakdown',
             'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
@@ -792,7 +797,15 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return None
 
     def get_is_wholesale(self, obj):
+        # Legacy pure-wholesale flag — stays false for BOTH shops so they
+        # don't get the shop-wide wholesale-only treatment.
         return getattr(obj, 'shop_type', None) == 'WHOLESALE'
+
+    def get_does_retail(self, obj):
+        return getattr(obj, 'shop_type', None) in ('RETAIL', 'BOTH')
+
+    def get_does_wholesale(self, obj):
+        return getattr(obj, 'shop_type', None) in ('WHOLESALE', 'BOTH')
 
     def get_owner_name(self, obj):
         user = obj.user

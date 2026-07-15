@@ -1,4 +1,5 @@
 import django_filters
+from django.db.models import Q
 from .models import Product
 
 
@@ -23,11 +24,11 @@ class ProductFilter(django_filters.FilterSet):
 
     # ── Shop type (retail vs wholesale) ────────────────────────────────────
     # Filter products by the owning shop's type.
-    #   ?shop_type=WHOLESALE | RETAIL
-    #   ?is_wholesale=true | false   (convenience boolean alias)
+    #   ?shop_type=WHOLESALE | RETAIL | BOTH
+    #   ?is_wholesale=true | false   (per-product convenience boolean)
     shop_type = django_filters.ChoiceFilter(
         field_name='vendor__vendor_profile__shop_type',
-        choices=[('RETAIL', 'Retail'), ('WHOLESALE', 'Wholesale')],
+        choices=[('RETAIL', 'Retail'), ('WHOLESALE', 'Wholesale'), ('BOTH', 'Retail & Wholesale')],
     )
     is_wholesale = django_filters.BooleanFilter(method='filter_is_wholesale')
 
@@ -64,8 +65,13 @@ class ProductFilter(django_filters.FilterSet):
     def filter_is_wholesale(self, queryset, name, value):
         if value is None:
             return queryset
-        st = 'WHOLESALE' if value else 'RETAIL'
-        return queryset.filter(vendor__vendor_profile__shop_type=st)
+        # A product is wholesale when its own MOQ > 1, OR the owning shop is
+        # pure-wholesale (legacy shops whose items may have no explicit MOQ).
+        wholesale_q = (
+            Q(minimum_order_quantity__gt=1)
+            | Q(vendor__vendor_profile__shop_type='WHOLESALE')
+        )
+        return queryset.filter(wholesale_q) if value else queryset.exclude(wholesale_q)
 
     def filter_status(self, queryset, name, value):
         if value == 'active':

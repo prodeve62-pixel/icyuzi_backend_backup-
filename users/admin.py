@@ -122,7 +122,7 @@ class VendorProfileAdmin(admin.ModelAdmin):
     list_filter = ('is_approved', 'shop_type', 'vendor_tier', 'business_type')
     list_editable = ('is_approved',)
     search_fields = ('shop_name', 'user__username', 'user__email', 'website_url')
-    actions = ['approve_shops', 'unapprove_shops', 'mark_wholesale', 'mark_retail']
+    actions = ['approve_shops', 'unapprove_shops', 'mark_wholesale', 'mark_retail', 'mark_both']
     inlines = (VendorSocialLinkInline,)
     fieldsets = (
         ('Shop identity', {
@@ -176,6 +176,11 @@ class VendorProfileAdmin(admin.ModelAdmin):
         updated = queryset.update(shop_type=VendorProfile.SHOP_TYPE_RETAIL)
         self.message_user(request, f'{updated} shop(s) marked as RETAIL.')
     mark_retail.short_description = 'Convert selected shops to Retail'
+
+    def mark_both(self, request, queryset):
+        updated = queryset.update(shop_type=VendorProfile.SHOP_TYPE_BOTH)
+        self.message_user(request, f'{updated} shop(s) marked as RETAIL & WHOLESALE.')
+    mark_both.short_description = 'Convert selected shops to Retail & Wholesale'
 
 
 admin.site.register(User, CustomUserAdmin)
