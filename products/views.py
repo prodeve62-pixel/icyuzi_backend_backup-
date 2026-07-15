@@ -334,25 +334,22 @@ class ShopViewSet(viewsets.ModelViewSet):
         )
         user = getattr(self.request, 'user', None)
 
-        # Opt-in: return closed (non-approved / never-approved-past-grace) shops
-        # too so the mobile shops page can render them LOCKED as "Closed". Only
-        # honoured on the list action — retrieving a specific closed shop stays
-        # gated so the app still blocks opening it, and its products stay hidden
-        # (ProductViewSet is untouched). Without the flag, behaviour is unchanged
-        # so the website is unaffected.
-        include_closed = (
-            self.action == 'list'
-            and str(self.request.query_params.get('include_closed', '')).lower()
-            in ('1', 'true', 'yes')
-        )
+        # Opt-in: the mobile shops page passes ?include_closed=1 so it can list
+        # every store — open ones plus non-approved / expired ones rendered as
+        # "Closed". Only honoured for the `list` action, so a closed store's
+        # detail (and its products/storefront) stay gated. Without the flag,
+        # behaviour is unchanged and the website is unaffected.
+        include_closed = str(
+            self.request.query_params.get('include_closed', '')
+        ).lower() in ('1', 'true', 'yes') and getattr(self, 'action', None) == 'list'
 
         user_role = getattr(user, 'role', '') if user and user.is_authenticated else ''
         if user and (user.is_superuser or user_role in {'ADMIN', 'CATALOG_MANAGER'}):
             # Admins and catalog managers see every shop unfiltered.
             pass
         elif include_closed:
-            # Client asked for the full listing (open + closed). Location /
-            # category / search filters below still apply.
+            # Client opted in to closed stores: skip the visibility filter and
+            # let the location/category/search filters below still apply.
             pass
         elif user and user.is_authenticated and user_role == 'VENDOR':
             # Authenticated vendors see publicly-visible shops PLUS their own shop
