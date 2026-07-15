@@ -193,8 +193,20 @@ def _register_vendor(request):
       handle      – vanity URL handle (e.g. "infinitystore"); must be unique
       address     – physical address of the shop
 
-    Optional:
-      category    – category name string (e.g. "Fashion") or integer PK
+    Optional (full store profile — matches the customer "Become a vendor" flow;
+    the mobile client omits any field left blank, so the old minimal payload
+    keeps working):
+      category        – category name string (e.g. "Fashion") or integer PK
+      province        – Province PK
+      district        – District PK
+      sector          – Sector PK
+      description     – stored as description_en
+      description_rw  – Kinyarwanda description
+      payment_phone   – MoMo/Airtel payout number (defaults to `phone`)
+      payment_name    – payout account holder name
+      whatsapp_number – WhatsApp contact number
+      profile_image   – shop logo/avatar (multipart file)
+      cover_image     – shop banner (multipart file)
 
     On success:
       • User is created with role=VENDOR
@@ -214,6 +226,23 @@ def _register_vendor(request):
     handle      = (request.data.get('handle')       or '').strip().lower().lstrip('@')
     address     = (request.data.get('address')      or '').strip()
     category_raw = request.data.get('category')
+
+    # ── Full-profile optional fields (additive; blank when omitted) ─────────
+    description    = (request.data.get('description')     or '').strip()
+    description_rw = (request.data.get('description_rw')  or '').strip()
+    payment_phone  = (request.data.get('payment_phone')   or '').strip()
+    payment_name   = (request.data.get('payment_name')    or '').strip()
+    whatsapp_number = (request.data.get('whatsapp_number') or '').strip()
+
+    def _int(key):
+        """Parse an optional integer FK id; treat '', None, 'null' as absent."""
+        raw = request.data.get(key)
+        if raw in (None, '', 'null'):
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
 
     # ── Required-field validation ──────────────────────────────────────────
     errors = {}
@@ -312,10 +341,33 @@ def _register_vendor(request):
             handle=handle,
             address=address,
             phone_number=phone,
-            payment_phone=phone,
+            payment_phone=payment_phone or phone,
+            payment_name=payment_name,
+            whatsapp_number=whatsapp_number,
+            description_en=description,
+            description_rw=description_rw,
             category=category,
             onboarded_by=request.user,
         )
+
+        # ── Location FKs (set by id only when provided & valid) ────────────
+        prov_id = _int('province')
+        dist_id = _int('district')
+        sect_id = _int('sector')
+        if prov_id is not None:
+            vendor_profile.province_id = prov_id
+        if dist_id is not None:
+            vendor_profile.district_id = dist_id
+        if sect_id is not None:
+            vendor_profile.sector_id = sect_id
+
+        # ── Images (multipart uploads) ─────────────────────────────────────
+        if 'profile_image' in request.FILES:
+            vendor_profile.profile_image = request.FILES['profile_image']
+        if 'cover_image' in request.FILES:
+            vendor_profile.cover_image = request.FILES['cover_image']
+
+        vendor_profile.save()
 
     except Exception as exc:
         # Roll back the user row if profile creation failed
