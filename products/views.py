@@ -334,14 +334,19 @@ class ShopViewSet(viewsets.ModelViewSet):
         )
         user = getattr(self.request, 'user', None)
 
-        # Opt-in: the mobile shops page passes ?include_closed=1 so it can list
-        # every store — open ones plus non-approved / expired ones rendered as
-        # "Closed". Only honoured for the `list` action, so a closed store's
-        # detail (and its products/storefront) stay gated. Without the flag,
-        # behaviour is unchanged and the website is unaffected.
-        include_closed = str(
-            self.request.query_params.get('include_closed', '')
-        ).lower() in ('1', 'true', 'yes') and getattr(self, 'action', None) == 'list'
+        # Opt-in: the mobile shops page passes ?include_closed=1 so non-approved /
+        # expired stores can be rendered locked as "Closed". To keep the default
+        # listing clean, closed stores are only surfaced when the shopper is
+        # actively searching — i.e. ?include_closed=1 is honoured only alongside a
+        # ?search= query, and only for the `list` action so a closed store's
+        # detail (and its products/storefront) stay gated. Without the flag (or
+        # without a search) behaviour is unchanged and the website is unaffected.
+        include_closed = (
+            str(self.request.query_params.get('include_closed', '')).lower()
+            in ('1', 'true', 'yes')
+            and getattr(self, 'action', None) == 'list'
+            and bool(str(self.request.query_params.get('search', '')).strip())
+        )
 
         user_role = getattr(user, 'role', '') if user and user.is_authenticated else ''
         if user and (user.is_superuser or user_role in {'ADMIN', 'CATALOG_MANAGER'}):
