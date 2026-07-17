@@ -258,6 +258,12 @@ class IsVendorOrReadOnly(permissions.BasePermission):
             return True
         return obj.vendor == request.user or request.user.role == 'ADMIN'
 
+# Max number of closed / locked shops appended after the open ones when a
+# client opts in with ?include_closed=1. Keeps the shops page open-first and
+# stops closed stores from flooding the grid.
+_MAX_CLOSED_SHOPS = 12
+
+
 class ShopViewSet(viewsets.ModelViewSet):
     """
     List and retrieve shops (vendor profiles).
@@ -334,18 +340,16 @@ class ShopViewSet(viewsets.ModelViewSet):
         )
         user = getattr(self.request, 'user', None)
 
-        # Opt-in: the mobile shops page passes ?include_closed=1 so non-approved /
-        # expired stores can be rendered locked as "Closed". To keep the default
-        # listing clean, closed stores are only surfaced when the shopper is
-        # actively searching — i.e. ?include_closed=1 is honoured only alongside a
-        # ?search= query, and only for the `list` action so a closed store's
-        # detail (and its products/storefront) stay gated. Without the flag (or
-        # without a search) behaviour is unchanged and the website is unaffected.
+        # Opt-in: the shops page passes ?include_closed=1 so non-approved /
+        # expired stores can be rendered locked as "Closed". Honoured for the
+        # `list` action so a closed store's detail (and its products/storefront)
+        # stay gated. Below, open stores are ranked ahead of closed ones and the
+        # closed tail is capped (see _MAX_CLOSED_SHOPS) so the listing stays
+        # open-first and uncluttered.
         include_closed = (
             str(self.request.query_params.get('include_closed', '')).lower()
             in ('1', 'true', 'yes')
             and getattr(self, 'action', None) == 'list'
-            and bool(str(self.request.query_params.get('search', '')).strip())
         )
 
         user_role = getattr(user, 'role', '') if user and user.is_authenticated else ''
@@ -415,6 +419,32 @@ class ShopViewSet(viewsets.ModelViewSet):
         search_val = self.request.query_params.get('search')
         if search_val:
             queryset = _apply_shop_search(queryset, search_val)
+
+        # When closed stores are included, rank open (publicly-visible) stores
+        # ahead of the closed ones and cap how many closed ones are returned, so
+        # pagination lists every open store first and then at most
+        # _MAX_CLOSED_SHOPS locked stores as a tail.
+        if include_closed:
+            from django.db.models import Case, When, Value, IntegerField
+
+            visible_ids = list(
+                queryset.filter(_visible_shop_q(self.request))
+                .values_list('id', flat=True).distinct()
+            )
+            closed_ids = list(
+                queryset.exclude(id__in=visible_ids)
+                .order_by('?')
+                .values_list('id', flat=True)[:_MAX_CLOSED_SHOPS]
+            )
+            queryset = queryset.filter(id__in=visible_ids + closed_ids).annotate(
+                _closed_rank=Case(
+                    When(id__in=visible_ids, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            secondary = '-id' if search_val else '?'
+            return queryset.order_by('_closed_rank', secondary)
 
         if search_val:
             # Preserve insertion order so the most relevant shop_name matches
