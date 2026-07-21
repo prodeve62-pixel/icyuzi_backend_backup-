@@ -115,6 +115,23 @@ _COMPARE_RE = re.compile(
 # Words that make an extracted "product" keyword meaningless — used to detect
 # when we should fall back to the previous search context from history.
 _PRONOUN_WORDS = frozenset({'it', 'this', 'that', 'them', 'one', 'these', 'those', ''})
+
+# Refinement words that describe HOW to narrow the previous search rather than
+# naming a new product ("cheaper options", "different brand", "premium picks").
+# When the whole keyword is made of these (plus pronouns / bare numbers), the
+# message is a follow-up on the previous subject, so we inherit it from history.
+_REFINEMENT_WORDS = frozenset({
+    'cheap', 'cheaper', 'cheapest', 'affordable', 'budget', 'inexpensive',
+    'expensive', 'premium', 'luxury', 'pricey', 'costly', 'quality',
+    'option', 'options', 'pick', 'picks', 'choice', 'choices',
+    'different', 'other', 'another', 'alternative', 'alternatives',
+    'similar', 'instead', 'brand', 'brands', 'type', 'types', 'kind', 'kinds',
+    'version', 'more', 'less', 'better', 'best', 'top',
+    'around', 'about', 'approximately', 'approx', 'roughly', 'near',
+    'under', 'below', 'over', 'above', 'between', 'price', 'cost',
+    'rwf', 'frw', 'francs', 'amafaranga',
+})
+_PURE_NUM_RE = re.compile(r'^\d[\d,.\s]*[km]?$', re.I)
 _PRODUCT_SEARCH_RE = re.compile(
     r'\b(show|find|search|looking|need|want|buy|get|display|list|recommend|suggest|'
     r'available|have|stock|cheap|affordable|expensive|budget|best|popular|new|latest|'
@@ -135,7 +152,7 @@ _THANKS_RE = re.compile(
 )
 
 _IMPLICIT_PRICE_MAP = [
-    (re.compile(r'\b(cheap|affordable|budget|inexpensive|idahenge|rahisi|budget.friendly)\b', re.I), 'under 80000'),
+    (re.compile(r'\b(cheap(?:er|est)?|affordable|budget|inexpensive|idahenge|rahisi|budget.friendly)\b', re.I), 'under 80000'),
     (re.compile(r'\b(mid.?range|moderate|average|ordinary)\b', re.I), '50000-250000'),
     (re.compile(r'\b(expensive|premium|luxury|high.?end|byiza\s+cyane)\b', re.I), 'above 200000'),
 ]
@@ -200,6 +217,107 @@ def _extract_implicit_price(text_lower):
     return ''
 
 
+# ─── Explicit budget extraction ────────────────────────────────────────── #
+#
+# A follow-up like "I need it around 20k" or "under 50000 rwf" carries a real
+# budget. If the number is left inside the product keyword it both pollutes the
+# search ("around 20k" matches nothing sensible) AND blocks session-context
+# inheritance (the keyword looks non-empty, so "shoes" is never re-used). We
+# pull the budget out as a canonical price_range string and strip the price
+# words so the remaining keyword is a clean product noun (often empty → inherit).
+
+_PRICE_QUALIFIER_RE = re.compile(
+    r'\b(under|below|less\s+than|up\s+to|max|munsi|'
+    r'over|above|more\s+than|at\s+least|min|hejuru|'
+    r'around|about|approximately|approx|roughly|near|'
+    r'between|from)\b',
+    re.I,
+)
+# A number, optionally with thousands separators and a k / m magnitude suffix:
+# "20k", "20,000", "200000", "2.5m", "50 000".
+_PRICE_NUM_RE = re.compile(
+    r'\b(\d{1,3}(?:[,.\s]\d{3})+|\d+(?:\.\d+)?)\s*([km])?\b',
+    re.I,
+)
+_CURRENCY_RE = re.compile(r'\b(rwf|frw|francs?|amafaranga)\b', re.I)
+_UNDER_RE = re.compile(
+    r'\b(under|below|less\s+than|up\s+to|max|munsi|'
+    r'around|about|approximately|approx|roughly|near)\b',
+    re.I,
+)
+_OVER_RE = re.compile(r'\b(over|above|more\s+than|at\s+least|min|hejuru|from)\b', re.I)
+
+
+def _num_to_int(num_str, suffix):
+    """'20' + 'k' -> 20000, '2.5' + 'm' -> 2500000, '20,000' -> 20000."""
+    try:
+        n = float(num_str.replace(',', '').replace(' ', ''))
+    except (ValueError, TypeError):
+        return None
+    if suffix:
+        s = suffix.lower()
+        if s == 'k':
+            n *= 1_000
+        elif s == 'm':
+            n *= 1_000_000
+    return int(round(n))
+
+
+def _extract_explicit_price(text_lower):
+    """Return a canonical price_range string for an explicit budget, else ''.
+
+    The string is one `_parse_price_range()` already understands:
+    'under 20000', 'over 50000', or '20000-30000'. A bare model number with no
+    budget cue ("iphone 13") is deliberately ignored so it isn't read as money.
+    """
+    matches = list(_PRICE_NUM_RE.finditer(text_lower))
+    nums = [v for v in (_num_to_int(m.group(1), m.group(2)) for m in matches) if v]
+    if not nums:
+        return ''
+
+    has_suffix = any(m.group(2) for m in matches)
+    has_currency = bool(_CURRENCY_RE.search(text_lower))
+    has_qualifier = bool(_PRICE_QUALIFIER_RE.search(text_lower))
+    # Only treat the number(s) as a price when there's a magnitude/currency cue
+    # or an explicit budget qualifier — never on a lone unqualified integer.
+    if not (has_suffix or has_currency or has_qualifier):
+        return ''
+
+    if _UNDER_RE.search(text_lower):
+        return f'under {max(nums)}'
+    if _OVER_RE.search(text_lower):
+        return f'over {min(nums)}'
+    if len(nums) >= 2:
+        lo, hi = sorted(nums)[:2]
+        return f'{lo}-{hi}'
+    return f'under {nums[0]}'
+
+
+def _strip_price_tokens(text):
+    """Remove budget phrases (qualifiers, numbers, currency) from `text`.
+
+    Used only once a price has been detected, so what remains is the product
+    noun — e.g. 'shoes around 20k' -> 'shoes', 'it around 20k' -> 'it'.
+    """
+    out = _PRICE_QUALIFIER_RE.sub(' ', text)
+    out = _PRICE_NUM_RE.sub(' ', out)
+    out = _CURRENCY_RE.sub(' ', out)
+    return re.sub(r'\s+', ' ', out).strip()
+
+
+def _product_and_price(text, text_lower):
+    """Extract (product_keyword, price_range) for a product-search message,
+    keeping an explicit budget out of the product terms so it doesn't pollute
+    the search query."""
+    price_range = _extract_explicit_price(text_lower)
+    if price_range:
+        keyword = _extract_product_keyword(_strip_price_tokens(text))
+    else:
+        keyword = _extract_product_keyword(text)
+        price_range = _extract_implicit_price(text_lower)
+    return keyword, price_range
+
+
 def _heuristic_intent(message):
     """
     Gemini-free intent classifier using layered pattern matching.
@@ -246,26 +364,28 @@ def _heuristic_intent(message):
 
     # 6. Explicit product-search triggers
     if _PRODUCT_SEARCH_RE.search(text):
+        keyword, price_range = _product_and_price(text, text_lower)
         return {
             **_DEFAULT_INTENT,
             'intent': 'product_search',
-            'product': _extract_product_keyword(text),
-            'price_range': _extract_implicit_price(text_lower),
+            'product': keyword,
+            'price_range': price_range,
             'location': _extract_location_hint(text_lower),
         }
 
-    # 7. Multi-word phrases that don't start with a question word → product search,
-    #    but only when the extracted keyword contains at least one meaningful word
-    #    (prevents "where can I get it near me" from reaching here as product_search).
+    # 7. Multi-word phrases that don't start with a question word → product search.
+    #    Accept when a product keyword survives OR when only a budget remains
+    #    ("around 20k") — an empty keyword is later filled from session context,
+    #    so a price-only refinement keeps searching the previous subject.
     words = text.split()
     if len(words) >= 2 and not text_lower.startswith(_FAQ_START):
-        keyword = _extract_product_keyword(text)
-        if keyword:  # non-empty after stripping stop words
+        keyword, price_range = _product_and_price(text, text_lower)
+        if keyword or price_range:
             return {
                 **_DEFAULT_INTENT,
                 'intent': 'product_search',
                 'product': keyword,
-                'price_range': _extract_implicit_price(text_lower),
+                'price_range': price_range,
                 'location': _extract_location_hint(text_lower),
             }
 
@@ -785,6 +905,25 @@ def _recent_messages(session, limit=_HISTORY_TURNS):
     return list(reversed(list(qs)))
 
 
+def _is_context_reference(keyword):
+    """True when `keyword` names no real product — only pronouns, refinement
+    words, or bare numbers ('cheaper options', 'different brand', 'around 20k').
+
+    Such a message refines the PREVIOUS search, so the caller should inherit the
+    earlier product subject from session history instead of searching the
+    keyword literally.
+    """
+    toks = [t.strip('.,!?:;()[]"\'') for t in re.split(r'\s+', (keyword or '').strip().lower())]
+    toks = [t for t in toks if t]
+    if not toks:
+        return True
+    for t in toks:
+        if t in _PRONOUN_WORDS or t in _REFINEMENT_WORDS or _PURE_NUM_RE.match(t):
+            continue
+        return False  # a genuine product word survives → not a pure reference
+    return True
+
+
 def _inherit_product_from_history(history):
     """Return the most recent meaningful product keyword from assistant history.
 
@@ -935,13 +1074,15 @@ def ai_assistant(request):
     # the original input from the user.
     intent = classify_intent(corrected or cleaned, history_messages=history)
 
-    # Context carry-over: when the user says "it", "this", "one", "where can
-    # I get it" etc., the extracted product keyword is empty or pronoun-only.
-    # In that case, inherit the most recent product keyword from the session so
-    # the assistant keeps searching in context rather than returning garbage.
+    # Context carry-over: when the user says "it", "this", "one", "cheaper
+    # options", "around 20k", "where can I get it" etc., the extracted product
+    # keyword is empty, a bare pronoun, or a pure refinement/budget phrase with
+    # no real product noun. In that case, inherit the most recent product
+    # keyword from the session so the assistant keeps searching the same
+    # subject (e.g. "shoes") rather than returning unrelated items.
     if intent['intent'] in ('product_search', 'shop_search', 'product_compare'):
         current_product = (intent.get('product') or '').strip().lower()
-        if not current_product or current_product in _PRONOUN_WORDS:
+        if _is_context_reference(current_product):
             inherited = _inherit_product_from_history(history)
             if inherited:
                 intent = {**intent, 'product': inherited}
