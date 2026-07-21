@@ -7,7 +7,7 @@ from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import DatabaseError, OperationalError
-from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink, UserSettings
 from config.image_utils import safe_image_url
 
 User = get_user_model()
@@ -903,8 +903,32 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return []
 
 
+class UserSettingsSerializer(serializers.ModelSerializer):
+    """Read/write serializer for per-user app preferences (theme, language,
+    notifications, shopping filters). Shared by the mobile app and the website."""
+
+    class Meta:
+        model = UserSettings
+        fields = [
+            'theme', 'language', 'notifications',
+            'wholesale_only', 'shopping_location_label',
+            'shopping_location_districts', 'updated_at',
+        ]
+        read_only_fields = ['updated_at']
+
+    def validate_shopping_location_districts(self, value):
+        if value in (None, ''):
+            return []
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise serializers.ValidationError(
+                'shopping_location_districts must be a list of district names.'
+            )
+        return value
+
+
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()
+    settings = serializers.SerializerMethodField()
     has_signed_contract = serializers.BooleanField(read_only=True)
     # Single source of truth the frontend gate reads to decide whether to show
     # the vendor Partner Agreement modal. True when the contract has been
@@ -922,13 +946,19 @@ class UserSerializer(serializers.ModelSerializer):
             'phone_number', 'payment_number',
             'national_id', 'address', 'contract_signed_at', 'has_signed_contract',
             'has_accepted_contract',
-            'is_verified', 'is_superuser', 'vendor_profile',
+            'is_verified', 'is_superuser', 'vendor_profile', 'settings',
         ]
         read_only_fields = [
             'id', 'username', 'email',
             'role', 'is_verified', 'is_superuser', 'is_staff', 'is_active',
             'contract_signed_at', 'has_signed_contract',
         ]
+
+    def get_settings(self, obj):
+        try:
+            return UserSettingsSerializer(UserSettings.for_user(obj)).data
+        except Exception:
+            return None
 
     def get_has_accepted_contract(self, obj):
         if obj.contract_signed_at is not None:

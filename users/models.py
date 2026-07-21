@@ -558,3 +558,63 @@ class TargetedPremiumBrand(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class UserSettings(models.Model):
+    """Per-user app preferences, shared between the mobile app and the website.
+
+    These used to live only in the mobile app's local storage (SharedPreferences),
+    so they never followed the user to a new device or to the website. Persisting
+    them here makes theme, language, notification, and shopping-filter choices a
+    single source of truth across every client.
+
+    One row per user, auto-created on first read via `UserSettings.for_user()`.
+    """
+    THEME_SYSTEM = 'system'
+    THEME_LIGHT = 'light'
+    THEME_DARK = 'dark'
+    THEME_CHOICES = (
+        (THEME_SYSTEM, 'System'),
+        (THEME_LIGHT, 'Light'),
+        (THEME_DARK, 'Dark'),
+    )
+
+    LANG_EN = 'en'
+    LANG_RW = 'rw'
+    LANGUAGE_CHOICES = (
+        (LANG_EN, 'English'),
+        (LANG_RW, 'Kinyarwanda'),
+    )
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='settings')
+
+    # Display preferences
+    theme = models.CharField(max_length=10, choices=THEME_CHOICES, default=THEME_SYSTEM)
+    language = models.CharField(max_length=5, choices=LANGUAGE_CHOICES, default=LANG_EN)
+
+    # Notification preference (push / general opt-in)
+    notifications = models.BooleanField(default=True)
+
+    # Shopping filters (mirror the mobile "shopping location" + "wholesale only").
+    # wholesale_only restricts browsing to wholesale (kurangura) shops.
+    wholesale_only = models.BooleanField(default=False)
+    # Human label for the chosen shopping area (e.g. "Gasabo"). Null = All Rwanda.
+    shopping_location_label = models.CharField(max_length=120, blank=True, null=True)
+    # Vendor districts the shopper wants to see products from. Empty = all.
+    shopping_location_districts = models.JSONField(default=list, blank=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'User Settings'
+        verbose_name_plural = 'User Settings'
+
+    def __str__(self):
+        return f'Settings for {self.user}'
+
+    @classmethod
+    def for_user(cls, user):
+        """Return (creating if needed) the settings row for `user`."""
+        obj, _ = cls.objects.get_or_create(user=user)
+        return obj

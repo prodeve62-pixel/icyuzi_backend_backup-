@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink
+from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink, UserSettings
 
 
 class VendorSocialLinkInline(admin.TabularInline):
@@ -184,6 +184,14 @@ class VendorProfileAdmin(admin.ModelAdmin):
 
 
 admin.site.register(User, CustomUserAdmin)
+
+
+@admin.register(UserSettings)
+class UserSettingsAdmin(admin.ModelAdmin):
+    list_display = ('user', 'theme', 'language', 'notifications', 'wholesale_only', 'updated_at')
+    list_filter = ('theme', 'language', 'notifications', 'wholesale_only')
+    search_fields = ('user__username', 'user__email')
+    readonly_fields = ('created_at', 'updated_at')
 
 
 @admin.register(TargetedPremiumBrand)

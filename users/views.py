@@ -25,8 +25,8 @@ import secrets
 import hashlib
 
 logger = logging.getLogger(__name__)
-from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer
-from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
+from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer, UserSettingsSerializer
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, UserSettings
 from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, IsAdminOrCatalogManager, require_role
 from .throttles import AuthRateThrottle
@@ -1891,6 +1891,28 @@ def accept_vendor_contract(request):
         },
         status=status.HTTP_200_OK,
     )
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def user_settings(request):
+    """
+    GET   /api/users/settings/   — read the signed-in user's app preferences.
+    PATCH /api/users/settings/   — update any subset of them.
+
+    Persists theme, language, notifications, and shopping filters server-side so
+    they follow the user across the mobile app and the website. The row is
+    auto-created on first access.
+    """
+    settings_obj = UserSettings.for_user(request.user)
+
+    if request.method == 'GET':
+        return Response(UserSettingsSerializer(settings_obj).data)
+
+    serializer = UserSettingsSerializer(settings_obj, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response(serializer.data)
 
 
 @api_view(['GET', 'PATCH', 'PUT'])
