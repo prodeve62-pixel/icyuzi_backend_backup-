@@ -86,9 +86,24 @@ GOOGLE_CLIENT_ID=
 
 # Frontend URL (used in email templates)
 FRONTEND_URL=https://www.icyuzi.rw
+
+# AI assistant — DeepSeek (via the OpenAI SDK)
+# The shopping assistant and the product/service copy generators call DeepSeek.
+# Leave DEEPSEEK_API_KEY unset in local dev to run the assistant in its
+# rule-based fallback mode (no external calls, no LLM-generated replies).
+DEEPSEEK_API_KEY=                       # required to enable AI replies; never commit a real key
+DEEPSEEK_MODEL=deepseek-chat            # optional, default: deepseek-chat
+DEEPSEEK_BASE_URL=https://api.deepseek.com   # optional, default shown
+DEEPSEEK_TIMEOUT=20                     # optional, per-request timeout in seconds
+
+# Legacy AI (optional): Gemini still powers ONLY the semantic-search embedding
+# rerank in chat/search.py. Unset it and search falls back to keyword ranking.
+GEMINI_API_KEY=
 ```
 
 > **Production requirement**: `SECRET_KEY` must be set via env var. The app refuses to start in production (`DEBUG=False`) if the insecure fallback key is detected.
+
+> **AI assistant**: set `DEEPSEEK_API_KEY` in production (Railway) to enable natural-language shopping-assistant replies and AI copy generation. Without it the assistant degrades gracefully to deterministic rule-based responses — it never errors out.
 
 ### 3. Run migrations and start the server
 
@@ -258,7 +273,17 @@ R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_CUSTOM
 EMAIL_HOST_USER, EMAIL_HOST_PASSWORD, DEFAULT_FROM_EMAIL
 GOOGLE_CLIENT_ID
 FRONTEND_URL
+DEEPSEEK_API_KEY          # AI shopping assistant + AI copy generation
 DEBUG=False
+```
+
+**Optional Railway environment variables:**
+
+```
+DEEPSEEK_MODEL            # default: deepseek-chat
+DEEPSEEK_BASE_URL         # default: https://api.deepseek.com
+DEEPSEEK_TIMEOUT          # default: 20 (seconds)
+GEMINI_API_KEY            # only for chat/search.py embedding rerank
 ```
 
 > **Note**: Update `railway.toml` `healthcheckPath` — it still points to `/admin/login/` which now returns 404 after the admin URL was changed to `/icyuzi-secure-portal-77X/`.

@@ -20,6 +20,7 @@ boto3==1.35.99
 google-auth==2.29.0
 pyotp==2.9.0
 google-genai>=1.16
+openai>=1.55.0
 django-filter==24.3
 python-dateutil==2.9.0
 python-dotenv==1.0.1
