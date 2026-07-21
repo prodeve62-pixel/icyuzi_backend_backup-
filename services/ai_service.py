@@ -101,6 +101,26 @@ def _resolve_gemini_model() -> str:
 
 GEMINI_CHAT_MODEL = _resolve_gemini_model()
 
+# Ordered fallbacks tried when the configured model returns 404 (not available
+# to this key / region / SDK version). A specific model ID can be missing while
+# the flagship 'gemini-2.5-flash' is present, so we degrade through known GA
+# free-tier models rather than failing the whole reply on one bad name.
+_GEMINI_FALLBACK_MODELS = [
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+]
+
+
+def _gemini_model_candidates() -> list[str]:
+    """Configured model first, then GA fallbacks — de-duplicated, no retired IDs."""
+    out: list[str] = []
+    for m in [GEMINI_CHAT_MODEL, *_GEMINI_FALLBACK_MODELS]:
+        if m and m not in out and m not in _DEPRECATED_GEMINI_MODELS:
+            out.append(m)
+    return out
+
 
 def _provider() -> str:
     """Which LLM backend to use: 'gemini' or 'deepseek'.
@@ -515,6 +535,11 @@ def _gemini_generate(
 ) -> str:
     """Run one grounded generation against Gemini and return the text.
 
+    Tries the configured model, then GA fallbacks, advancing only on a 404
+    (model not available to this key/region/SDK). Other errors (429, auth)
+    propagate immediately — we never burn quota re-trying a rate-limited call
+    across models.
+
     Thinking is disabled on 2.5 models: the rewrite task is shallow, and leaving
     thinking on can silently consume the whole max_output_tokens budget and
     return empty text. Raises AIConfigError / AIUnavailableError on failure.
@@ -525,32 +550,55 @@ def _gemini_generate(
     contents = _gemini_history_contents(conversation_history)
     contents.append({"role": "user", "parts": [{"text": grounded_user_turn}]})
 
-    config_kwargs: dict[str, Any] = {
-        "system_instruction": system_prompt,
-        "temperature": temperature,
-        "max_output_tokens": max_tokens,
-    }
-    if response_json:
-        config_kwargs["response_mime_type"] = "application/json"
-    if "2.5" in GEMINI_CHAT_MODEL:
-        config_kwargs["thinking_config"] = gtypes.ThinkingConfig(thinking_budget=0)
+    candidates = _gemini_model_candidates()
+    last_404 = None
 
-    try:
-        resp = client.models.generate_content(
-            model=GEMINI_CHAT_MODEL,
-            contents=contents,
-            config=gtypes.GenerateContentConfig(**config_kwargs),
-        )
-    except AIServiceError:
-        raise
-    except Exception as exc:
-        logger.warning("Gemini generation failed: %s", exc)
-        raise _raise_from_gemini(exc) from exc
+    for model in candidates:
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": system_prompt,
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+        }
+        if response_json:
+            config_kwargs["response_mime_type"] = "application/json"
+        if "2.5" in model:
+            config_kwargs["thinking_config"] = gtypes.ThinkingConfig(thinking_budget=0)
 
-    text = (getattr(resp, "text", None) or "").strip()
-    if not text:
-        raise AIUnavailableError("Gemini returned an empty response.")
-    return text
+        try:
+            resp = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=gtypes.GenerateContentConfig(**config_kwargs),
+            )
+        except AIServiceError:
+            raise
+        except Exception as exc:
+            if getattr(exc, "code", None) == 404:
+                logger.warning(
+                    "Gemini model %s not available (404) — trying next candidate.",
+                    model,
+                )
+                last_404 = exc
+                continue
+            logger.warning("Gemini generation failed on %s: %s", model, exc)
+            raise _raise_from_gemini(exc) from exc
+
+        text = (getattr(resp, "text", None) or "").strip()
+        if not text:
+            raise AIUnavailableError("Gemini returned an empty response.")
+        if model != candidates[0]:
+            logger.info(
+                "Gemini used fallback model %s (configured %s was unavailable).",
+                model, candidates[0],
+            )
+        return text
+
+    # Every candidate 404'd — the key genuinely can't see any of these models.
+    raise AIConfigError(
+        "No available Gemini model for this API key (tried "
+        f"{candidates}). Run 'python manage.py list_gemini_models' to see valid "
+        "model IDs and set GEMINI_MODEL accordingly."
+    ) from last_404
 
 
 # ─── Public API ────────────────────────────────────────────────────────── #
