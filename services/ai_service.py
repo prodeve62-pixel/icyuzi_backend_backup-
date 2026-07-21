@@ -66,12 +66,40 @@ try:
 except (TypeError, ValueError):
     DEEPSEEK_TIMEOUT = 20.0
 
-# Gemini chat model (Google's free tier). Override with GEMINI_MODEL if Google
-# retires the default. gemini-2.5-flash-lite has the highest free-tier request
-# limits and lowest latency — the right default for grounded rephrasing under a
-# free quota. Set GEMINI_MODEL=gemini-2.5-flash for stronger reasoning if you
-# have the quota headroom.
-GEMINI_CHAT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
+# Gemini chat model (Google's free tier). gemini-2.5-flash-lite has the highest
+# free-tier request limits and lowest latency — the right default for grounded
+# rephrasing under a free quota. Set GEMINI_MODEL=gemini-2.5-flash for stronger
+# reasoning if you have the quota headroom.
+_GEMINI_DEFAULT_MODEL = "gemini-2.5-flash-lite"
+
+# Models with NO free-tier quota (limit: 0) or retired on v1beta. A stale
+# GEMINI_MODEL env var pointing at one of these makes every call 429 with
+# "limit: 0" (gemini-2.0-flash is the common culprit) — so we remap it to the
+# working default instead of failing every request.
+_DEPRECATED_GEMINI_MODELS = {
+    "gemini-pro", "gemini-1.0-pro",
+    "gemini-1.5-flash", "gemini-1.5-flash-latest", "gemini-1.5-pro",
+    "gemini-2.0-flash", "gemini-2.0-flash-001", "gemini-2.0-flash-exp",
+    "gemini-2.0-pro",
+}
+
+
+def _resolve_gemini_model() -> str:
+    """Pick the chat model, remapping retired / zero-free-quota overrides."""
+    model = (os.environ.get("GEMINI_MODEL") or "").strip()
+    if not model:
+        return _GEMINI_DEFAULT_MODEL
+    if model in _DEPRECATED_GEMINI_MODELS:
+        logger.warning(
+            "GEMINI_MODEL=%s has no free-tier quota (or is retired) — using %s "
+            "instead. Update the GEMINI_MODEL env var to a 2.5 model to silence "
+            "this.", model, _GEMINI_DEFAULT_MODEL,
+        )
+        return _GEMINI_DEFAULT_MODEL
+    return model
+
+
+GEMINI_CHAT_MODEL = _resolve_gemini_model()
 
 
 def _provider() -> str:
