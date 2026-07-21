@@ -7,7 +7,7 @@ from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import DatabaseError, OperationalError
-from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink, UserSettings
 from config.image_utils import safe_image_url
 
 User = get_user_model()
@@ -315,7 +315,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'shop_type', 'is_wholesale', 'does_retail', 'does_wholesale',
             'handle', 'view_count', 'product_count', 'total_views',
             'total_visits', 'visit_breakdown',
-            'created_at', 'trial_expiry', 'is_active_subscription', 'has_accepted_kinyarwanda_terms',
+            'created_at', 'trial_expiry', 'is_active_subscription',
+            'has_accepted_kinyarwanda_terms', 'has_accepted_terms',
             'vendor_tier', 'top_products',
             'category', 'category_name_en', 'category_name_rw', 'category_slug', 'category_image',
             'province', 'district', 'sector',
@@ -341,6 +342,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'id', 'user_id', 'is_approved', 'is_verified',
             'subscription_expiry', 'view_count', 'total_visits', 'visit_breakdown',
             'created_at', 'trial_expiry',
+            # Contract acceptance is set only via /vendor/accept-contract/,
+            # never through a profile update.
+            'has_accepted_terms', 'has_accepted_kinyarwanda_terms',
         ]
 
     def update(self, instance, validated_data):
@@ -899,9 +903,40 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return []
 
 
+class UserSettingsSerializer(serializers.ModelSerializer):
+    """Read/write serializer for per-user app preferences (theme, language,
+    notifications, shopping filters). Shared by the mobile app and the website."""
+
+    class Meta:
+        model = UserSettings
+        fields = [
+            'theme', 'language', 'notifications',
+            'wholesale_only', 'shopping_location_label',
+            'shopping_location_districts', 'updated_at',
+        ]
+        read_only_fields = ['updated_at']
+
+    def validate_shopping_location_districts(self, value):
+        if value in (None, ''):
+            return []
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise serializers.ValidationError(
+                'shopping_location_districts must be a list of district names.'
+            )
+        return value
+
+
 class UserSerializer(serializers.ModelSerializer):
     vendor_profile = serializers.SerializerMethodField()
+    settings = serializers.SerializerMethodField()
     has_signed_contract = serializers.BooleanField(read_only=True)
+    # Single source of truth the frontend gate reads to decide whether to show
+    # the vendor Partner Agreement modal. True when the contract has been
+    # stamped on the User (contract_signed_at) OR the VendorProfile already has
+    # has_accepted_terms=True — the latter covers vendors who accepted before
+    # the User timestamp was being recorded, so the modal never re-appears for
+    # anyone who has already signed, on any device.
+    has_accepted_contract = serializers.SerializerMethodField()
     role = serializers.SerializerMethodField()
 
     class Meta:
@@ -910,13 +945,28 @@ class UserSerializer(serializers.ModelSerializer):
             'id', 'username', 'email', 'role',
             'phone_number', 'payment_number',
             'national_id', 'address', 'contract_signed_at', 'has_signed_contract',
-            'is_verified', 'is_superuser', 'vendor_profile',
+            'has_accepted_contract',
+            'is_verified', 'is_superuser', 'vendor_profile', 'settings',
         ]
         read_only_fields = [
             'id', 'username', 'email',
             'role', 'is_verified', 'is_superuser', 'is_staff', 'is_active',
             'contract_signed_at', 'has_signed_contract',
         ]
+
+    def get_settings(self, obj):
+        try:
+            return UserSettingsSerializer(UserSettings.for_user(obj)).data
+        except Exception:
+            return None
+
+    def get_has_accepted_contract(self, obj):
+        if obj.contract_signed_at is not None:
+            return True
+        try:
+            return bool(obj.vendor_profile.has_accepted_terms)
+        except VendorProfile.DoesNotExist:
+            return False
 
     def get_role(self, obj):
         try:

@@ -7,7 +7,7 @@ from .views import (
     get_all_subscriptions, get_finance_stats, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, toggle_vendor_verify, toggle_vendor_featured, manage_vendor, update_subscription_status,
     revoke_subscription,
-    apply_for_vendor, my_shop,
+    apply_for_vendor, my_shop, user_settings,
     get_staff_list, update_staff_role,
     request_password_reset, verify_reset_code, reset_password,
     verify_email, resend_verification_email,
@@ -21,6 +21,7 @@ urlpatterns = [
     path('google-login/', google_login, name='google_login'),
     path('checkout-account/', checkout_account, name='checkout_account'),
     path('profile/', UserProfileView.as_view(), name='user_profile'),
+    path('settings/', user_settings, name='user_settings'),
     path('token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
 
     # Password Reset endpoints

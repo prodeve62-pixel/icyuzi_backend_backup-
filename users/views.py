@@ -25,8 +25,8 @@ import secrets
 import hashlib
 
 logger = logging.getLogger(__name__)
-from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer
-from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand
+from .serializers import RegisterSerializer, UserSerializer, VendorSubscriptionSerializer, VendorProfileSerializer, EmailTokenObtainPairSerializer, TargetedPremiumBrandSerializer, UserSettingsSerializer
+from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, UserSettings
 from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, IsAdminOrCatalogManager, require_role
 from .throttles import AuthRateThrottle
@@ -1874,14 +1874,45 @@ def accept_vendor_contract(request):
     vendor_profile.has_accepted_terms = True
     vendor_profile.save(update_fields=['has_accepted_terms'])
 
+    # Stamp the acceptance on the User too so `has_signed_contract` reflects it
+    # and the profile endpoint can report acceptance from the DB (not a
+    # per-device localStorage flag). Only set it once, to preserve the original
+    # acceptance timestamp on repeat calls.
+    if request.user.contract_signed_at is None:
+        request.user.contract_signed_at = timezone.now()
+        request.user.save(update_fields=['contract_signed_at'])
+
     return Response(
         {
             'success': True,
             'message': 'You have successfully accepted the Icyuzi Market Vendor Partner Agreement.',
             'has_accepted_terms': True,
+            'has_accepted_contract': True,
         },
         status=status.HTTP_200_OK,
     )
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def user_settings(request):
+    """
+    GET   /api/users/settings/   — read the signed-in user's app preferences.
+    PATCH /api/users/settings/   — update any subset of them.
+
+    Persists theme, language, notifications, and shopping filters server-side so
+    they follow the user across the mobile app and the website. The row is
+    auto-created on first access.
+    """
+    settings_obj = UserSettings.for_user(request.user)
+
+    if request.method == 'GET':
+        return Response(UserSettingsSerializer(settings_obj).data)
+
+    serializer = UserSettingsSerializer(settings_obj, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response(serializer.data)
 
 
 @api_view(['GET', 'PATCH', 'PUT'])
