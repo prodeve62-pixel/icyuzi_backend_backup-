@@ -1874,11 +1874,20 @@ def accept_vendor_contract(request):
     vendor_profile.has_accepted_terms = True
     vendor_profile.save(update_fields=['has_accepted_terms'])
 
+    # Stamp the acceptance on the User too so `has_signed_contract` reflects it
+    # and the profile endpoint can report acceptance from the DB (not a
+    # per-device localStorage flag). Only set it once, to preserve the original
+    # acceptance timestamp on repeat calls.
+    if request.user.contract_signed_at is None:
+        request.user.contract_signed_at = timezone.now()
+        request.user.save(update_fields=['contract_signed_at'])
+
     return Response(
         {
             'success': True,
             'message': 'You have successfully accepted the Icyuzi Market Vendor Partner Agreement.',
             'has_accepted_terms': True,
+            'has_accepted_contract': True,
         },
         status=status.HTTP_200_OK,
     )
