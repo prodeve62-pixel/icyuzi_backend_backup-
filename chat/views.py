@@ -993,15 +993,15 @@ def _ground_reply(
     n_shops = len(shops or [])
 
     if not ai_service.is_configured():
-        # Root cause of "only DB results, no AI text": DEEPSEEK_API_KEY is not
-        # set in the environment, so generate_ai_response is never called and
-        # the rule-based summary is what the user sees. Set DEEPSEEK_API_KEY
-        # (and keep `openai` installed) to enable the conversational layer.
+        # Root cause of "only DB results, no AI text": the active LLM provider's
+        # API key is not set, so generate_ai_response is never called and the
+        # rule-based summary is what the user sees. Set the provider's key
+        # (GEMINI_API_KEY for gemini, DEEPSEEK_API_KEY for deepseek) to enable
+        # the conversational layer.
         logger.warning(
-            'DeepSeek NOT configured (DEEPSEEK_API_KEY missing) — returning '
-            'rule-based fallback for intent=%s products=%d shops=%d. '
-            'Set DEEPSEEK_API_KEY to enable AI replies.',
-            intent_name, n_products, n_shops,
+            'LLM provider=%s NOT configured (API key missing) — returning '
+            'rule-based fallback for intent=%s products=%d shops=%d.',
+            ai_service.active_provider(), intent_name, n_products, n_shops,
         )
         return fallback_text
 
