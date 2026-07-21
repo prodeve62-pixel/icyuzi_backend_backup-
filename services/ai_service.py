@@ -66,6 +66,16 @@ try:
 except (TypeError, ValueError):
     DEEPSEEK_TIMEOUT = 20.0
 
+# Groq — OpenAI-compatible Chat Completions, generous free tier, no region
+# restriction. Reuses the OpenAI SDK just like DeepSeek (only base_url differs).
+GROQ_BASE_URL = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+try:
+    GROQ_TIMEOUT = float(os.environ.get("GROQ_TIMEOUT", "20"))
+except (TypeError, ValueError):
+    GROQ_TIMEOUT = 20.0
+
 # Gemini chat model (Google's free tier). gemini-2.5-flash-lite has the highest
 # free-tier request limits and lowest latency — the right default for grounded
 # rephrasing under a free quota. Set GEMINI_MODEL=gemini-2.5-flash for stronger
@@ -101,18 +111,40 @@ def _resolve_gemini_model() -> str:
 
 GEMINI_CHAT_MODEL = _resolve_gemini_model()
 
+# Ordered fallbacks tried when the configured model returns 404 (not available
+# to this key / region / SDK version). A specific model ID can be missing while
+# the flagship 'gemini-2.5-flash' is present, so we degrade through known GA
+# free-tier models rather than failing the whole reply on one bad name.
+_GEMINI_FALLBACK_MODELS = [
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+]
+
+
+def _gemini_model_candidates() -> list[str]:
+    """Configured model first, then GA fallbacks — de-duplicated, no retired IDs."""
+    out: list[str] = []
+    for m in [GEMINI_CHAT_MODEL, *_GEMINI_FALLBACK_MODELS]:
+        if m and m not in out and m not in _DEPRECATED_GEMINI_MODELS:
+            out.append(m)
+    return out
+
 
 def _provider() -> str:
-    """Which LLM backend to use: 'gemini' or 'deepseek'.
+    """Which LLM backend to use: 'groq', 'gemini' or 'deepseek'.
 
-    Controlled by the LLM_PROVIDER env var. When unset it auto-prefers Gemini
-    if a GEMINI_API_KEY is present (the same key already powers search
-    embeddings), otherwise falls back to DeepSeek. Set LLM_PROVIDER=deepseek to
-    force the paid provider back on.
+    Controlled by the LLM_PROVIDER env var. When unset it auto-selects by
+    availability, preferring the most reliable free option first:
+    Groq (generous free tier, no region limit) → Gemini (free tier, but
+    region-restricted) → DeepSeek (paid). Pin explicitly with LLM_PROVIDER.
     """
     p = (os.environ.get("LLM_PROVIDER") or "").strip().lower()
-    if p in ("gemini", "deepseek"):
+    if p in ("groq", "gemini", "deepseek"):
         return p
+    if os.environ.get("GROQ_API_KEY"):
+        return "groq"
     if os.environ.get("GEMINI_API_KEY"):
         return "gemini"
     return "deepseek"
@@ -183,22 +215,49 @@ class AIUnavailableError(AIServiceError):
 
 def is_configured() -> bool:
     """Return True when the selected provider's API key is available."""
-    if _provider() == "gemini":
+    prov = _provider()
+    if prov == "gemini":
         return bool(os.environ.get("GEMINI_API_KEY"))
+    if prov == "groq":
+        return bool(os.environ.get("GROQ_API_KEY"))
     return bool(os.environ.get("DEEPSEEK_API_KEY"))
 
 
-def _get_client() -> Any:
-    """Build an OpenAI SDK client pointed at DeepSeek.
+def _openai_provider_config(provider: str) -> dict:
+    """Return the OpenAI-compatible endpoint config (key env, base_url, model,
+    timeout, label) for 'groq' or 'deepseek'. Both speak the same Chat
+    Completions API, so they share one client/codepath — only these differ.
+    """
+    if provider == "groq":
+        return {
+            "key_env": "GROQ_API_KEY",
+            "base_url": GROQ_BASE_URL,
+            "model": GROQ_MODEL,
+            "timeout": GROQ_TIMEOUT,
+            "label": "Groq",
+        }
+    return {
+        "key_env": "DEEPSEEK_API_KEY",
+        "base_url": DEEPSEEK_BASE_URL,
+        "model": DEEPSEEK_MODEL,
+        "timeout": DEEPSEEK_TIMEOUT,
+        "label": "DeepSeek",
+    }
+
+
+def _get_client(provider: Optional[str] = None) -> Any:
+    """Build an OpenAI SDK client for an OpenAI-compatible provider (Groq or
+    DeepSeek). Defaults to the active provider.
 
     Raises AIConfigError when the key is missing or the SDK is not installed.
     A fresh client per call keeps this thread-safe (the chat views and the
     email daemon thread both use it) without shared mutable state.
     """
-    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    cfg = _openai_provider_config(provider or _provider())
+    api_key = os.environ.get(cfg["key_env"])
     if not api_key:
         raise AIConfigError(
-            "DEEPSEEK_API_KEY is not set — add it to the environment and "
+            f"{cfg['key_env']} is not set — add it to the environment and "
             "redeploy."
         )
     try:
@@ -211,8 +270,8 @@ def _get_client() -> Any:
 
     return OpenAI(
         api_key=api_key,
-        base_url=DEEPSEEK_BASE_URL,
-        timeout=DEEPSEEK_TIMEOUT,
+        base_url=cfg["base_url"],
+        timeout=cfg["timeout"],
     )
 
 
@@ -515,6 +574,11 @@ def _gemini_generate(
 ) -> str:
     """Run one grounded generation against Gemini and return the text.
 
+    Tries the configured model, then GA fallbacks, advancing only on a 404
+    (model not available to this key/region/SDK). Other errors (429, auth)
+    propagate immediately — we never burn quota re-trying a rate-limited call
+    across models.
+
     Thinking is disabled on 2.5 models: the rewrite task is shallow, and leaving
     thinking on can silently consume the whole max_output_tokens budget and
     return empty text. Raises AIConfigError / AIUnavailableError on failure.
@@ -525,32 +589,55 @@ def _gemini_generate(
     contents = _gemini_history_contents(conversation_history)
     contents.append({"role": "user", "parts": [{"text": grounded_user_turn}]})
 
-    config_kwargs: dict[str, Any] = {
-        "system_instruction": system_prompt,
-        "temperature": temperature,
-        "max_output_tokens": max_tokens,
-    }
-    if response_json:
-        config_kwargs["response_mime_type"] = "application/json"
-    if "2.5" in GEMINI_CHAT_MODEL:
-        config_kwargs["thinking_config"] = gtypes.ThinkingConfig(thinking_budget=0)
+    candidates = _gemini_model_candidates()
+    last_404 = None
 
-    try:
-        resp = client.models.generate_content(
-            model=GEMINI_CHAT_MODEL,
-            contents=contents,
-            config=gtypes.GenerateContentConfig(**config_kwargs),
-        )
-    except AIServiceError:
-        raise
-    except Exception as exc:
-        logger.warning("Gemini generation failed: %s", exc)
-        raise _raise_from_gemini(exc) from exc
+    for model in candidates:
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": system_prompt,
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+        }
+        if response_json:
+            config_kwargs["response_mime_type"] = "application/json"
+        if "2.5" in model:
+            config_kwargs["thinking_config"] = gtypes.ThinkingConfig(thinking_budget=0)
 
-    text = (getattr(resp, "text", None) or "").strip()
-    if not text:
-        raise AIUnavailableError("Gemini returned an empty response.")
-    return text
+        try:
+            resp = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=gtypes.GenerateContentConfig(**config_kwargs),
+            )
+        except AIServiceError:
+            raise
+        except Exception as exc:
+            if getattr(exc, "code", None) == 404:
+                logger.warning(
+                    "Gemini model %s not available (404) — trying next candidate.",
+                    model,
+                )
+                last_404 = exc
+                continue
+            logger.warning("Gemini generation failed on %s: %s", model, exc)
+            raise _raise_from_gemini(exc) from exc
+
+        text = (getattr(resp, "text", None) or "").strip()
+        if not text:
+            raise AIUnavailableError("Gemini returned an empty response.")
+        if model != candidates[0]:
+            logger.info(
+                "Gemini used fallback model %s (configured %s was unavailable).",
+                model, candidates[0],
+            )
+        return text
+
+    # Every candidate 404'd — the key genuinely can't see any of these models.
+    raise AIConfigError(
+        "No available Gemini model for this API key (tried "
+        f"{candidates}). Run 'python manage.py list_gemini_models' to see valid "
+        "model IDs and set GEMINI_MODEL accordingly."
+    ) from last_404
 
 
 # ─── Public API ────────────────────────────────────────────────────────── #
@@ -570,10 +657,11 @@ def generate_ai_response(
 ) -> str:
     """Generate a grounded shopping-assistant reply via the active LLM provider.
 
-    Routes to Gemini (free tier) or DeepSeek per `active_provider()`. The caller
-    is expected to have already queried the Icyuzi database and to pass the
-    resulting `products` / `shops` (and optionally `categories`). The model is
-    instructed to answer using ONLY that data.
+    Routes to Gemini, Groq or DeepSeek per `active_provider()` (Groq and
+    DeepSeek share the OpenAI-compatible path). The caller is expected to have
+    already queried the Icyuzi database and to pass the resulting
+    `products` / `shops` (and optionally `categories`). The model is instructed
+    to answer using ONLY that data.
 
     Parameters
     ----------
@@ -623,8 +711,10 @@ def generate_ai_response(
             max_tokens=max_tokens,
         )
 
-    # DeepSeek path (OpenAI-compatible Chat Completions).
-    client = _get_client()
+    # OpenAI-compatible path (Groq or DeepSeek).
+    prov = _provider()
+    cfg = _openai_provider_config(prov)
+    client = _get_client(prov)
     messages = _build_chat_messages(
         user_message,
         products=products,
@@ -638,7 +728,7 @@ def generate_ai_response(
 
     try:
         completion = client.chat.completions.create(
-            model=DEEPSEEK_MODEL,
+            model=cfg["model"],
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -646,7 +736,7 @@ def generate_ai_response(
     except AIServiceError:
         raise
     except Exception as exc:
-        logger.warning("DeepSeek chat completion failed: %s", exc)
+        logger.warning("%s chat completion failed: %s", cfg["label"], exc)
         raise _raise_from_openai(exc) from exc
 
     try:
@@ -672,7 +762,8 @@ def stream_ai_response(
     temperature: float = 0.4,
     max_tokens: int = 700,
 ):
-    """Stream the grounded reply token-by-token via DeepSeek.
+    """Stream the grounded reply token-by-token via an OpenAI-compatible
+    provider (Groq or DeepSeek).
 
     Yields text chunks (str) as they arrive, so a caller can forward them over
     Server-Sent Events / chunked HTTP and the user sees the answer appear
@@ -682,7 +773,8 @@ def stream_ai_response(
     the existing frontend reads it in one `await res.json()`. Wiring this in
     therefore requires a matching frontend SSE reader; it is provided here as a
     ready building block and is intentionally not yet attached to that endpoint
-    so the shipped frontend keeps working unchanged.
+    so the shipped frontend keeps working unchanged. Gemini streaming is not
+    wired here — use generate_ai_response for that provider.
 
     Raises AIConfigError / AIUnavailableError on failure.
     """
@@ -690,7 +782,14 @@ def stream_ai_response(
     if not user_message:
         raise AIServiceError("user_message must not be empty.")
 
-    client = _get_client()
+    prov = _provider()
+    if prov == "gemini":
+        raise AIConfigError(
+            "Streaming is not wired for the Gemini provider; use "
+            "generate_ai_response instead."
+        )
+    cfg = _openai_provider_config(prov)
+    client = _get_client(prov)
     messages = _build_chat_messages(
         user_message,
         products=products,
@@ -704,7 +803,7 @@ def stream_ai_response(
 
     try:
         stream = client.chat.completions.create(
-            model=DEEPSEEK_MODEL,
+            model=cfg["model"],
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -754,7 +853,10 @@ def generate_json(
             response_json=True,
         )
 
-    client = _get_client()
+    # OpenAI-compatible path (Groq or DeepSeek) — both support JSON mode.
+    prov = _provider()
+    cfg = _openai_provider_config(prov)
+    client = _get_client(prov)
 
     messages: list[dict] = []
     if system:
@@ -763,7 +865,7 @@ def generate_json(
 
     try:
         completion = client.chat.completions.create(
-            model=DEEPSEEK_MODEL,
+            model=cfg["model"],
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -772,7 +874,7 @@ def generate_json(
     except AIServiceError:
         raise
     except Exception as exc:
-        logger.warning("DeepSeek JSON completion failed: %s", exc)
+        logger.warning("%s JSON completion failed: %s", cfg["label"], exc)
         raise _raise_from_openai(exc) from exc
 
     try:
