@@ -105,6 +105,8 @@ GEMINI_API_KEY=
 
 > **AI assistant**: set `DEEPSEEK_API_KEY` in production (Railway) to enable natural-language shopping-assistant replies and AI copy generation. Without it the assistant degrades gracefully to deterministic rule-based responses — it never errors out.
 
+> **Assistant grounding & cost controls**: the assistant is always DB-first — it searches products/shops/categories, caps them to the top results, and sends DeepSeek a compact **structured JSON** context (with product IDs and vendor trust signals) so replies stay grounded and cannot invent items. Identical repeat queries are served from a 60s cache (Django's cache backend; configure `CACHES` for Redis to share it across gunicorn workers). `services.ai_service.stream_ai_response()` is available for a future SSE endpoint.
+
 ### 3. Run migrations and start the server
 
 ```bash

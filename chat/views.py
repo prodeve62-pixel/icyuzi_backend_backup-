@@ -27,10 +27,12 @@ The legacy {type, data, intent} envelope is gone — frontend (FloatingChatbot)
 already expects the rich shape.
 """
 
+import hashlib
 import json
 import logging
 import re
 
+from django.core.cache import cache
 from rest_framework import status as http_status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -802,6 +804,22 @@ def _inherit_product_from_history(history):
 
 # ─── DeepSeek grounding ────────────────────────────────────────────────── #
 
+# Short-lived cache so repeated identical asks ("cheapest iphone") reuse one
+# DeepSeek call instead of paying for a fresh generation each time. Keyed on the
+# message + the exact result set + language, so personalised/changed results
+# naturally miss. Uses Django's cache backend (LocMemCache by default; becomes
+# Redis automatically when CACHES is configured for it).
+_AI_REPLY_CACHE_SECONDS = 60
+
+
+def _ai_reply_cache_key(user_message, products, shops, language, intent_name):
+    """Deterministic cache key for a grounded reply."""
+    pid = ','.join(str(p.get('id')) for p in (products or []))
+    sid = ','.join(str(s.get('id')) for s in (shops or []))
+    raw = f'{language}|{intent_name}|{(user_message or "").lower().strip()}|{pid}|{sid}'
+    return 'chat:aireply:' + hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
 def _ground_reply(
     user_message,
     fallback_text,
@@ -812,6 +830,7 @@ def _ground_reply(
     language='en',
     categories=None,
     extra_context=None,
+    intent_name='general_chat',
 ):
     """Turn retrieved marketplace data into a natural reply via DeepSeek.
 
@@ -819,14 +838,22 @@ def _ground_reply(
     rewrites the summary text so it reads like a helpful human assistant while
     staying grounded in the exact items we found.
 
-    Fails safe: when DeepSeek is unconfigured or unreachable, the pre-computed
-    rule-based `fallback_text` is returned unchanged, so the assistant keeps
-    working with the same behaviour it had before this integration.
+    A 60s cache short-circuits identical repeat queries to cut token cost and
+    latency. Fails safe: when DeepSeek is unconfigured or unreachable, the
+    pre-computed rule-based `fallback_text` is returned unchanged, so the
+    assistant keeps working with the same behaviour it had before this
+    integration.
     """
     if not ai_service.is_configured():
         return fallback_text
+
+    cache_key = _ai_reply_cache_key(user_message, products, shops, language, intent_name)
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+
     try:
-        return ai_service.generate_ai_response(
+        reply = ai_service.generate_ai_response(
             user_message,
             products=products or [],
             shops=shops or [],
@@ -841,6 +868,9 @@ def _ground_reply(
     except Exception as exc:  # never let the assistant 500 over the LLM
         logger.exception('Unexpected DeepSeek failure: %s', exc)
         return fallback_text
+
+    cache.set(cache_key, reply, _AI_REPLY_CACHE_SECONDS)
+    return reply
 
 
 # ─── Main router ───────────────────────────────────────────────────────── #
@@ -949,6 +979,7 @@ def ai_assistant(request):
             language=detected_lang,
             categories=tools.list_category_names(),
             extra_context=text,
+            intent_name='general_chat',
         )
     else:
         text = _ground_reply(
@@ -958,6 +989,7 @@ def ai_assistant(request):
             shops=shops,
             history=prior_history,
             language=detected_lang,
+            intent_name=intent['intent'],
         )
 
     # Persist the assistant turn
