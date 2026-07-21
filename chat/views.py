@@ -1138,23 +1138,18 @@ def ai_assistant(request):
     products = result.get('products') or []
     shops = result.get('shops') or []
 
-    # Ground the summary text with DeepSeek using the data we just retrieved.
+    # Ground the summary text with the LLM using the data we just retrieved.
     # `history[:-1]` drops the current user turn (already saved above) so it
     # isn't duplicated in the model context. Falls back to `text` on failure.
+    #
+    # We only ground product/shop/compare replies — that's where a natural
+    # explanation of the retrieved items adds real value. Greetings, thanks,
+    # help and FAQ (general_chat) already have polished bilingual canned
+    # answers, so we return those directly and spend zero LLM calls on them.
+    # Under a free-tier quota this roughly halves usage and keeps the scarce
+    # budget for the replies that matter.
     prior_history = history[:-1] if history else []
-    if intent['intent'] == 'general_chat':
-        # Rule-based platform facts become the grounding context so the model
-        # rephrases them naturally without inventing policies.
-        text = _ground_reply(
-            raw_message,
-            text,
-            history=prior_history,
-            language=detected_lang,
-            categories=tools.list_category_names(),
-            extra_context=text,
-            intent_name='general_chat',
-        )
-    else:
+    if intent['intent'] != 'general_chat':
         text = _ground_reply(
             raw_message,
             text,

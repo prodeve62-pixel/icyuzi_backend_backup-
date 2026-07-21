@@ -67,9 +67,11 @@ except (TypeError, ValueError):
     DEEPSEEK_TIMEOUT = 20.0
 
 # Gemini chat model (Google's free tier). Override with GEMINI_MODEL if Google
-# retires the default. gemini-2.5-flash-lite gives the most free-tier headroom;
-# gemini-2.5-flash trades a little quota for stronger reasoning.
-GEMINI_CHAT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+# retires the default. gemini-2.5-flash-lite has the highest free-tier request
+# limits and lowest latency — the right default for grounded rephrasing under a
+# free quota. Set GEMINI_MODEL=gemini-2.5-flash for stronger reasoning if you
+# have the quota headroom.
+GEMINI_CHAT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
 
 
 def _provider() -> str:
