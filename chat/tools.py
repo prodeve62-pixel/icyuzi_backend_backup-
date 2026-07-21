@@ -9,8 +9,49 @@ These are called directly from chat/views.py based on the classified intent —
 there is no Gemini function-calling layer.
 """
 import json
+import re
 
 from config.image_utils import safe_image_url
+
+
+# Words that describe "a shop" rather than what it sells — noise in a shop
+# search ("electronics shops" should match on "electronics", not the literal
+# phrase). Stripped before matching. Bilingual (EN + Kinyarwanda).
+_SHOP_NOISE_WORDS = frozenset({
+    # "a shop" words — describe the vendor, not what it sells
+    'shop', 'shops', 'store', 'stores', 'shopping', 'boutique',
+    'market', 'marketplace', 'vendor', 'vendors', 'seller', 'sellers',
+    'merchant', 'merchants', 'dealer', 'dealers', 'supplier', 'suppliers',
+    'iduka', 'amaduka', 'duka', 'isoko', 'umucuruzi', 'abacuruzi',
+    # connective / intent words that would `icontains`-match almost anything
+    'in', 'on', 'at', 'to', 'of', 'for', 'the', 'an', 'and', 'or', 'with',
+    'me', 'my', 'near', 'nearby', 'here', 'there', 'that', 'this',
+    'get', 'find', 'want', 'need', 'looking', 'show', 'please', 'help',
+    'sell', 'sells', 'selling', 'buy', 'best', 'good',
+    'who', 'which', 'where', 'what', 'is', 'are', 'do', 'does', 'can', 'you',
+})
+
+
+def _shop_query_tokens(query, location=None):
+    """Meaningful search tokens for a shop query.
+
+    Splits on apostrophes (so Kinyarwanda 'y'inkweto' -> 'inkweto'), drops
+    shop/store + connective noise words, and (when a location is given
+    separately) the location's own words — so 'electronics shops in kigali'
+    -> ['electronics'].
+    """
+    tokens = [t for t in re.findall(r"[a-z0-9]+", (query or '').lower())
+              if t not in _SHOP_NOISE_WORDS and len(t) > 1]
+    if location:
+        loc_tokens = set(re.findall(r"[a-z0-9]+", location.lower()))
+        tokens = [t for t in tokens if t not in loc_tokens]
+    # De-duplicate, preserve order.
+    seen, out = set(), []
+    for t in tokens:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -185,10 +226,13 @@ def search_products(query, min_price=None, max_price=None, category=None,
 
 def find_shops(query, location=None, request=None):
     """
-    Search publicly-visible vendor shops by name, category, or location.
-    When `location` is given, shops in that district/province are surfaced
-    first (text-based proximity — VendorProfile has no lat/lng yet).
-    Returns up to 6 matching shops.
+    Search publicly-visible vendor shops by what they sell, name, category, or
+    location. Matches on individual keywords (not the raw phrase) across the
+    shop's own fields AND the products it lists — so "electronics shops"
+    surfaces shops whose products or category are electronics, even if the shop
+    name isn't literally "electronics". When `location` is given, shops in that
+    district/province are surfaced first (text-based proximity — VendorProfile
+    has no lat/lng yet). Returns up to 6 matching shops.
     """
     from django.db.models import Case, IntegerField, Q, Value, When
     from users.models import VendorProfile
@@ -199,12 +243,24 @@ def find_shops(query, location=None, request=None):
         .select_related('category', 'district', 'province')
     )
 
-    qs = qs.filter(
-        Q(shop_name__icontains=query)
-        | Q(description_en__icontains=query)
-        | Q(category__name_en__icontains=query)
-        | Q(address__icontains=query)
-    )
+    # Match on meaningful tokens (noise words like "shops" stripped). Each token
+    # can hit the shop's own fields OR a product the shop actively sells, so a
+    # phone vendor is found for "electronics" even without an Electronics
+    # profile category. Empty tokens => browse all visible shops.
+    tokens = _shop_query_tokens(query, location=location)
+    if tokens:
+        match_q = Q()
+        for t in tokens:
+            match_q |= (
+                Q(shop_name__icontains=t)
+                | Q(description_en__icontains=t)
+                | Q(category__name_en__icontains=t)
+                | Q(address__icontains=t)
+                | Q(user__products__is_active=True, user__products__name_en__icontains=t)
+                | Q(user__products__is_active=True, user__products__name_rw__icontains=t)
+                | Q(user__products__is_active=True, user__products__category__name_en__icontains=t)
+            )
+        qs = qs.filter(match_q).distinct()
 
     if location:
         # Annotate a 0/1 "is_local" flag and order locals first instead of
