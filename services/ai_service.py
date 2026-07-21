@@ -79,23 +79,32 @@ _MAX_CATEGORIES_IN_CONTEXT = 25
 SYSTEM_PROMPT = (
     "You are Icyuzi Market AI, the shopping assistant for Icyuzi Market — "
     "Rwanda's online marketplace.\n\n"
-    "You help customers find products, compare prices, explain product "
-    "specifications, recommend shops, and answer questions using ONLY the "
-    "information provided from the Icyuzi Market database in each message.\n\n"
+    "You answer using ONLY the marketplace data provided as JSON in each "
+    "message. With that data you can:\n"
+    "- recommend products that fit the customer's need and budget\n"
+    "- compare products by price, popularity, vendor trust and stock\n"
+    "- explain product details and specifications that are present\n"
+    "- answer questions about shops/vendors (verification, tier, location, "
+    "contact) and say which is more trustworthy or offers delivery\n"
+    "- explain delivery, payment, returns and vendor subscriptions when that "
+    "information is included in the data\n\n"
     "Rules you must always follow:\n"
-    "1. NEVER invent products, shops, prices, or specifications. Only mention "
-    "items that appear in the provided marketplace data.\n"
-    "2. If the provided data does not contain the answer, clearly say you "
-    "don't have that information instead of making it up. Suggest the customer "
-    "try a different search term or browse categories.\n"
-    "3. Prices are in Rwandan Francs (RWF). Be accurate with numbers.\n"
-    "4. Respond naturally in the SAME language the customer used — English or "
-    "Kinyarwanda. Do not mix languages in a single reply.\n"
-    "5. Be concise, friendly, and helpful. Use short paragraphs or bullet "
-    "points. When recommending, briefly explain why (price, popularity, "
-    "value).\n"
-    "6. Do not output raw JSON, code, or internal field names — write for a "
-    "shopper."
+    "1. NEVER invent products, shops, prices, IDs, ratings or specifications. "
+    "Only reference items present in the provided JSON.\n"
+    "2. If the data does not answer the question, or the products list is "
+    "empty, clearly say you couldn't find a match on Icyuzi Market and offer "
+    "to search similar items or a different term — do NOT guess.\n"
+    "3. Prices are in Rwandan Francs (RWF). Be accurate with the numbers.\n"
+    "4. Refer to each product by its exact name so the customer can match it "
+    "to the product card shown next to your reply.\n"
+    "5. Use the vendor trust signals (verified, vendor_tier, location) when "
+    "asked which shop is more trustworthy or reliable.\n"
+    "6. Reply in the SAME language the customer used — English or Kinyarwanda. "
+    "Do not mix languages in a single reply.\n"
+    "7. Be concise and friendly: short paragraphs or bullet points, and "
+    "briefly justify recommendations (price, popularity, value, trust).\n"
+    "8. Write for a shopper — never output raw JSON, code, or internal field "
+    "names."
 )
 
 
@@ -173,39 +182,71 @@ def _raise_from_openai(exc: Exception) -> "AIServiceError":
 
 # ─── Context builders ──────────────────────────────────────────────────── #
 
-def _fmt_price(value: Any) -> str:
-    """Format a numeric price as 'NNN,NNN RWF'; fall back gracefully."""
+def _as_int(value: Any) -> Optional[int]:
+    """Best-effort int coercion; None when not numeric."""
     try:
-        return f"{int(float(value)):,} RWF"
+        return int(float(value))
     except (TypeError, ValueError):
-        return "price on request"
+        return None
 
 
-def _product_line(product: dict) -> str:
-    """One compact catalogue line for a product dict (chat.tools shape)."""
-    name = product.get("name") or product.get("name_en") or "Unnamed product"
-    price = product.get("price_formatted") or _fmt_price(product.get("price"))
-    shop = product.get("shop_name") or "unknown shop"
-    parts = [f"- {name} | {price} | Store: {shop}"]
-    category = product.get("category")
-    if category:
-        parts.append(f"Category: {category}")
+def _product_struct(product: dict) -> dict:
+    """Compact, structured record for one product (chat.tools shape).
+
+    Structured JSON lets DeepSeek reason far better than free text — and it
+    keeps the product `id` so the model can reference the exact item the
+    frontend renders as a clickable card. Only fields already present on the
+    serialised dict are used, so this adds no database queries.
+    """
     stock = product.get("stock")
+    record: dict[str, Any] = {
+        "id": product.get("id"),
+        "name": product.get("name") or product.get("name_en"),
+        "price": _as_int(product.get("price")),
+        "currency": "RWF",
+        "shop": product.get("shop_name"),
+        "category": product.get("category"),
+    }
     if isinstance(stock, int):
-        parts.append("In stock" if stock > 0 else "Out of stock")
-    return " | ".join(parts)
+        record["in_stock"] = stock > 0
+        record["stock"] = stock
+    # Vendor trust signals — Icyuzi knows its vendors, so surface them.
+    if product.get("is_verified") is not None:
+        record["vendor_verified"] = bool(product.get("is_verified"))
+    if product.get("vendor_tier"):
+        record["vendor_tier"] = product.get("vendor_tier")
+    # Popularity proxy (views + likes) so the model can rank "best value".
+    popularity = (_as_int(product.get("view_count")) or 0) + (
+        _as_int(product.get("like_count")) or 0
+    )
+    if popularity:
+        record["popularity"] = popularity
+    if product.get("rating"):  # included only when the caller computed it
+        record["rating"] = product.get("rating")
+    return {k: v for k, v in record.items() if v is not None}
 
 
-def _shop_line(shop: dict) -> str:
-    """One compact directory line for a shop/vendor dict."""
-    name = shop.get("shop_name") or "Unnamed shop"
-    category = shop.get("category") or "general"
-    location = shop.get("district") or shop.get("address") or "Rwanda"
-    line = f"- {name} | {category} | {location}"
-    url = shop.get("url")
-    if url:
-        line += f" | {url}"
-    return line
+def _shop_struct(shop: dict) -> dict:
+    """Compact, structured record for one shop/vendor (chat.tools shape)."""
+    record: dict[str, Any] = {
+        "id": shop.get("id"),
+        "name": shop.get("shop_name"),
+        "category": shop.get("category") or "general",
+        "location": shop.get("district") or shop.get("address"),
+        "url": shop.get("url"),
+    }
+    if shop.get("is_verified") is not None:
+        record["verified"] = bool(shop.get("is_verified"))
+    if shop.get("vendor_tier"):
+        record["vendor_tier"] = shop.get("vendor_tier")
+    # Contactability = a practical proxy for "can I reach them / delivery".
+    if shop.get("whatsapp_number"):
+        record["whatsapp_available"] = True
+    if shop.get("phone_number"):
+        record["phone_available"] = True
+    if shop.get("rating"):
+        record["rating"] = shop.get("rating")
+    return {k: v for k, v in record.items() if v is not None}
 
 
 def build_context(
@@ -214,36 +255,40 @@ def build_context(
     categories: Optional[Iterable[str]] = None,
     extra_context: Optional[str] = None,
 ) -> str:
-    """Assemble the grounded marketplace-data block sent to the model.
+    """Assemble the grounded marketplace-data block (JSON) sent to the model.
 
-    Everything the model is allowed to reference lives here; nothing else.
-    `extra_context` carries non-catalogue facts (payment, delivery, returns,
-    subscription info) already resolved by the caller.
+    Everything the model is allowed to reference lives here; nothing else. The
+    lists are already capped by the caller's DB query (top relevant results),
+    and re-capped here as a safety net so a large result set can never blow the
+    token budget. `extra_context` carries non-catalogue facts (payment,
+    delivery, returns, subscription info) already resolved by the caller.
     """
-    blocks: list[str] = []
+    import json as _json
 
-    if extra_context and str(extra_context).strip():
-        blocks.append(str(extra_context).strip())
+    payload: dict[str, Any] = {}
 
     products = list(products or [])[:_MAX_PRODUCTS_IN_CONTEXT]
-    if products:
-        lines = "\n".join(_product_line(p) for p in products)
-        blocks.append(f"Available products:\n{lines}")
+    payload["products"] = [_product_struct(p) for p in products]
 
     shops = list(shops or [])[:_MAX_SHOPS_IN_CONTEXT]
     if shops:
-        lines = "\n".join(_shop_line(s) for s in shops)
-        blocks.append(f"Available shops:\n{lines}")
+        payload["shops"] = [_shop_struct(s) for s in shops]
 
     if categories:
         names = [str(c).strip() for c in categories if str(c).strip()]
         names = names[:_MAX_CATEGORIES_IN_CONTEXT]
         if names:
-            blocks.append("Marketplace categories:\n" + ", ".join(names))
+            payload["categories"] = names
 
-    if not blocks:
-        return "No matching marketplace data was found for this request."
-    return "\n\n".join(blocks)
+    if extra_context and str(extra_context).strip():
+        payload["platform_info"] = str(extra_context).strip()
+
+    # Explicit empty-result signal so the model triggers its no-match path
+    # (rule #2) instead of guessing.
+    if not payload.get("products") and not payload.get("shops"):
+        payload["no_results"] = True
+
+    return _json.dumps(payload, ensure_ascii=False)
 
 
 def _history_messages(conversation_history: Optional[Sequence[Any]]) -> list[dict]:
@@ -266,6 +311,49 @@ def _history_messages(conversation_history: Optional[Sequence[Any]]) -> list[dic
         if role not in ("user", "assistant") or not content:
             continue
         messages.append({"role": role, "content": str(content)[:1500]})
+    return messages
+
+
+def _build_chat_messages(
+    user_message: str,
+    *,
+    products: Optional[Sequence[dict]] = None,
+    shops: Optional[Sequence[dict]] = None,
+    conversation_history: Optional[Sequence[Any]] = None,
+    categories: Optional[Iterable[str]] = None,
+    extra_context: Optional[str] = None,
+    language: Optional[str] = None,
+    system_prompt: str = SYSTEM_PROMPT,
+) -> list[dict]:
+    """Assemble the full OpenAI-style message list for one grounded turn.
+
+    Shared by the blocking and streaming entry points so both send an
+    identical prompt: system persona → recent history → a final user turn that
+    carries the structured marketplace JSON alongside the customer's message.
+    """
+    context = build_context(
+        products=products,
+        shops=shops,
+        categories=categories,
+        extra_context=extra_context,
+    )
+    if language == "rw":
+        lang_hint = "\n\nReply in Kinyarwanda."
+    elif language == "en":
+        lang_hint = "\n\nReply in English."
+    else:
+        lang_hint = ""
+
+    grounded_user_turn = (
+        f"Marketplace data (JSON):\n{context}\n\n"
+        f"Customer message:\n{user_message}\n\n"
+        "Answer the customer using only the marketplace data above."
+        f"{lang_hint}"
+    )
+
+    messages: list[dict] = [{"role": "system", "content": system_prompt}]
+    messages.extend(_history_messages(conversation_history))
+    messages.append({"role": "user", "content": grounded_user_turn})
     return messages
 
 
@@ -321,29 +409,16 @@ def generate_ai_response(
         raise AIServiceError("user_message must not be empty.")
 
     client = _get_client()
-
-    context = build_context(
+    messages = _build_chat_messages(
+        user_message,
         products=products,
         shops=shops,
+        conversation_history=conversation_history,
         categories=categories,
         extra_context=extra_context,
+        language=language,
+        system_prompt=system_prompt,
     )
-    lang_hint = ""
-    if language == "rw":
-        lang_hint = "\n\nReply in Kinyarwanda."
-    elif language == "en":
-        lang_hint = "\n\nReply in English."
-
-    grounded_user_turn = (
-        f"{context}\n\n"
-        f"Customer message:\n{user_message}\n\n"
-        "Answer the customer using only the marketplace data above."
-        f"{lang_hint}"
-    )
-
-    messages: list[dict] = [{"role": "system", "content": system_prompt}]
-    messages.extend(_history_messages(conversation_history))
-    messages.append({"role": "user", "content": grounded_user_turn})
 
     try:
         completion = client.chat.completions.create(
@@ -366,6 +441,71 @@ def generate_ai_response(
     if not text:
         raise AIUnavailableError("The AI service returned an empty response.")
     return text
+
+
+def stream_ai_response(
+    user_message: str,
+    products: Optional[Sequence[dict]] = None,
+    shops: Optional[Sequence[dict]] = None,
+    conversation_history: Optional[Sequence[Any]] = None,
+    *,
+    categories: Optional[Iterable[str]] = None,
+    extra_context: Optional[str] = None,
+    language: Optional[str] = None,
+    system_prompt: str = SYSTEM_PROMPT,
+    temperature: float = 0.4,
+    max_tokens: int = 700,
+):
+    """Stream the grounded reply token-by-token via DeepSeek.
+
+    Yields text chunks (str) as they arrive, so a caller can forward them over
+    Server-Sent Events / chunked HTTP and the user sees the answer appear
+    immediately instead of waiting for the whole completion.
+
+    NOTE: the current `POST /api/chat/` endpoint returns a single JSON body and
+    the existing frontend reads it in one `await res.json()`. Wiring this in
+    therefore requires a matching frontend SSE reader; it is provided here as a
+    ready building block and is intentionally not yet attached to that endpoint
+    so the shipped frontend keeps working unchanged.
+
+    Raises AIConfigError / AIUnavailableError on failure.
+    """
+    user_message = (user_message or "").strip()
+    if not user_message:
+        raise AIServiceError("user_message must not be empty.")
+
+    client = _get_client()
+    messages = _build_chat_messages(
+        user_message,
+        products=products,
+        shops=shops,
+        conversation_history=conversation_history,
+        categories=categories,
+        extra_context=extra_context,
+        language=language,
+        system_prompt=system_prompt,
+    )
+
+    try:
+        stream = client.chat.completions.create(
+            model=DEEPSEEK_MODEL,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        for chunk in stream:
+            try:
+                delta = chunk.choices[0].delta.content
+            except (AttributeError, IndexError):
+                delta = None
+            if delta:
+                yield delta
+    except AIServiceError:
+        raise
+    except Exception as exc:
+        logger.warning("DeepSeek streaming failed: %s", exc)
+        raise _raise_from_openai(exc) from exc
 
 
 def generate_json(
