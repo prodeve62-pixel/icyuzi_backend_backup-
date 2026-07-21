@@ -66,6 +66,33 @@ try:
 except (TypeError, ValueError):
     DEEPSEEK_TIMEOUT = 20.0
 
+# Gemini chat model (Google's free tier). Override with GEMINI_MODEL if Google
+# retires the default. gemini-2.5-flash-lite gives the most free-tier headroom;
+# gemini-2.5-flash trades a little quota for stronger reasoning.
+GEMINI_CHAT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+
+
+def _provider() -> str:
+    """Which LLM backend to use: 'gemini' or 'deepseek'.
+
+    Controlled by the LLM_PROVIDER env var. When unset it auto-prefers Gemini
+    if a GEMINI_API_KEY is present (the same key already powers search
+    embeddings), otherwise falls back to DeepSeek. Set LLM_PROVIDER=deepseek to
+    force the paid provider back on.
+    """
+    p = (os.environ.get("LLM_PROVIDER") or "").strip().lower()
+    if p in ("gemini", "deepseek"):
+        return p
+    if os.environ.get("GEMINI_API_KEY"):
+        return "gemini"
+    return "deepseek"
+
+
+def active_provider() -> str:
+    """Public accessor for the currently selected LLM backend."""
+    return _provider()
+
+
 # How many prior turns to forward as conversation context.
 _MAX_HISTORY_TURNS = 8
 # Hard caps so a huge catalogue never blows the prompt budget.
@@ -125,7 +152,9 @@ class AIUnavailableError(AIServiceError):
 # ─── Client ────────────────────────────────────────────────────────────── #
 
 def is_configured() -> bool:
-    """Return True when a DeepSeek API key is available."""
+    """Return True when the selected provider's API key is available."""
+    if _provider() == "gemini":
+        return bool(os.environ.get("GEMINI_API_KEY"))
     return bool(os.environ.get("DEEPSEEK_API_KEY"))
 
 
@@ -177,6 +206,47 @@ def _raise_from_openai(exc: Exception) -> "AIServiceError":
         return AIUnavailableError("Could not reach the AI service. Please try again.")
     if isinstance(exc, getattr(openai, "APIError", ())):
         return AIUnavailableError("The AI service returned an error. Please try again.")
+    return AIUnavailableError(str(exc))
+
+
+def _get_gemini_client() -> Any:
+    """Build a google-genai client for the Gemini API (free tier).
+
+    Raises AIConfigError when the key is missing or the SDK is not installed.
+    """
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise AIConfigError(
+            "GEMINI_API_KEY is not set — add it to the environment and redeploy."
+        )
+    try:
+        from google import genai
+    except ImportError as exc:  # pragma: no cover - depends on install
+        raise AIConfigError(
+            "The 'google-genai' package is not installed. Add it to "
+            "requirements.txt and reinstall dependencies."
+        ) from exc
+    return genai.Client(api_key=api_key)
+
+
+def _raise_from_gemini(exc: Exception) -> "AIServiceError":
+    """Translate a google-genai exception into our typed error hierarchy."""
+    code = getattr(exc, "code", None)
+    if code is None:
+        code = getattr(exc, "status_code", None)
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        code = None
+
+    if code in (401, 403):
+        return AIConfigError("The Gemini API key is invalid or unauthorized.")
+    if code == 429:
+        return AIUnavailableError(
+            "Gemini is rate limited (free-tier quota reached). Please try again shortly."
+        )
+    if code and 500 <= code < 600:
+        return AIUnavailableError("Gemini returned a server error. Please try again.")
     return AIUnavailableError(str(exc))
 
 
@@ -314,6 +384,39 @@ def _history_messages(conversation_history: Optional[Sequence[Any]]) -> list[dic
     return messages
 
 
+def _grounded_user_turn(
+    user_message: str,
+    *,
+    products: Optional[Sequence[dict]] = None,
+    shops: Optional[Sequence[dict]] = None,
+    categories: Optional[Iterable[str]] = None,
+    extra_context: Optional[str] = None,
+    language: Optional[str] = None,
+) -> str:
+    """Build the final user turn: structured marketplace JSON + the customer's
+    message + a language nudge. Provider-agnostic — reused by both the DeepSeek
+    (OpenAI-style) and Gemini message builders."""
+    context = build_context(
+        products=products,
+        shops=shops,
+        categories=categories,
+        extra_context=extra_context,
+    )
+    if language == "rw":
+        lang_hint = "\n\nReply in Kinyarwanda."
+    elif language == "en":
+        lang_hint = "\n\nReply in English."
+    else:
+        lang_hint = ""
+
+    return (
+        f"Marketplace data (JSON):\n{context}\n\n"
+        f"Customer message:\n{user_message}\n\n"
+        "Answer the customer using only the marketplace data above."
+        f"{lang_hint}"
+    )
+
+
 def _build_chat_messages(
     user_message: str,
     *,
@@ -331,30 +434,93 @@ def _build_chat_messages(
     identical prompt: system persona → recent history → a final user turn that
     carries the structured marketplace JSON alongside the customer's message.
     """
-    context = build_context(
+    grounded_user_turn = _grounded_user_turn(
+        user_message,
         products=products,
         shops=shops,
         categories=categories,
         extra_context=extra_context,
-    )
-    if language == "rw":
-        lang_hint = "\n\nReply in Kinyarwanda."
-    elif language == "en":
-        lang_hint = "\n\nReply in English."
-    else:
-        lang_hint = ""
-
-    grounded_user_turn = (
-        f"Marketplace data (JSON):\n{context}\n\n"
-        f"Customer message:\n{user_message}\n\n"
-        "Answer the customer using only the marketplace data above."
-        f"{lang_hint}"
+        language=language,
     )
 
     messages: list[dict] = [{"role": "system", "content": system_prompt}]
     messages.extend(_history_messages(conversation_history))
     messages.append({"role": "user", "content": grounded_user_turn})
     return messages
+
+
+# ─── Gemini backend ────────────────────────────────────────────────────── #
+
+def _gemini_history_contents(
+    conversation_history: Optional[Sequence[Any]],
+) -> list[dict]:
+    """Normalise history rows into google-genai `contents` (roles user/model).
+
+    Mirrors _history_messages but uses Gemini's role names ('assistant'→'model')
+    and the parts-based shape the SDK expects.
+    """
+    contents: list[dict] = []
+    for turn in list(conversation_history or [])[-_MAX_HISTORY_TURNS:]:
+        if isinstance(turn, dict):
+            role = turn.get("role")
+            content = turn.get("content")
+        else:
+            role = getattr(turn, "role", None)
+            content = getattr(turn, "content", None)
+        if role not in ("user", "assistant") or not content:
+            continue
+        g_role = "model" if role == "assistant" else "user"
+        contents.append({"role": g_role, "parts": [{"text": str(content)[:1500]}]})
+    return contents
+
+
+def _gemini_generate(
+    system_prompt: str,
+    conversation_history: Optional[Sequence[Any]],
+    grounded_user_turn: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    response_json: bool = False,
+) -> str:
+    """Run one grounded generation against Gemini and return the text.
+
+    Thinking is disabled on 2.5 models: the rewrite task is shallow, and leaving
+    thinking on can silently consume the whole max_output_tokens budget and
+    return empty text. Raises AIConfigError / AIUnavailableError on failure.
+    """
+    client = _get_gemini_client()
+    from google.genai import types as gtypes
+
+    contents = _gemini_history_contents(conversation_history)
+    contents.append({"role": "user", "parts": [{"text": grounded_user_turn}]})
+
+    config_kwargs: dict[str, Any] = {
+        "system_instruction": system_prompt,
+        "temperature": temperature,
+        "max_output_tokens": max_tokens,
+    }
+    if response_json:
+        config_kwargs["response_mime_type"] = "application/json"
+    if "2.5" in GEMINI_CHAT_MODEL:
+        config_kwargs["thinking_config"] = gtypes.ThinkingConfig(thinking_budget=0)
+
+    try:
+        resp = client.models.generate_content(
+            model=GEMINI_CHAT_MODEL,
+            contents=contents,
+            config=gtypes.GenerateContentConfig(**config_kwargs),
+        )
+    except AIServiceError:
+        raise
+    except Exception as exc:
+        logger.warning("Gemini generation failed: %s", exc)
+        raise _raise_from_gemini(exc) from exc
+
+    text = (getattr(resp, "text", None) or "").strip()
+    if not text:
+        raise AIUnavailableError("Gemini returned an empty response.")
+    return text
 
 
 # ─── Public API ────────────────────────────────────────────────────────── #
@@ -372,11 +538,12 @@ def generate_ai_response(
     temperature: float = 0.4,
     max_tokens: int = 700,
 ) -> str:
-    """Generate a grounded shopping-assistant reply via DeepSeek.
+    """Generate a grounded shopping-assistant reply via the active LLM provider.
 
-    The caller is expected to have already queried the Icyuzi database and to
-    pass the resulting `products` / `shops` (and optionally `categories`).
-    The model is instructed to answer using ONLY that data.
+    Routes to Gemini (free tier) or DeepSeek per `active_provider()`. The caller
+    is expected to have already queried the Icyuzi database and to pass the
+    resulting `products` / `shops` (and optionally `categories`). The model is
+    instructed to answer using ONLY that data.
 
     Parameters
     ----------
@@ -408,6 +575,25 @@ def generate_ai_response(
     if not user_message:
         raise AIServiceError("user_message must not be empty.")
 
+    # Gemini path (free tier): system_instruction + parts-based contents.
+    if _provider() == "gemini":
+        grounded = _grounded_user_turn(
+            user_message,
+            products=products,
+            shops=shops,
+            categories=categories,
+            extra_context=extra_context,
+            language=language,
+        )
+        return _gemini_generate(
+            system_prompt,
+            conversation_history,
+            grounded,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+    # DeepSeek path (OpenAI-compatible Chat Completions).
     client = _get_client()
     messages = _build_chat_messages(
         user_message,
@@ -515,16 +701,28 @@ def generate_json(
     temperature: float = 0.7,
     max_tokens: int = 1200,
 ) -> str:
-    """Generate strict JSON via DeepSeek's JSON output mode.
+    """Generate strict JSON via the active provider's JSON output mode.
 
     Returns the raw JSON string (the caller parses/validates it). Used by the
-    product-description, specifications and service-listing generators.
+    product-description, specifications and service-listing generators. Routes
+    to Gemini (free tier) or DeepSeek per `active_provider()`.
 
     Raises AIConfigError / AIUnavailableError on failure.
     """
     prompt = (prompt or "").strip()
     if not prompt:
         raise AIServiceError("prompt must not be empty.")
+
+    # Gemini path: JSON mode via response_mime_type.
+    if _provider() == "gemini":
+        return _gemini_generate(
+            system or "You output only strict, valid JSON with no prose.",
+            None,
+            prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_json=True,
+        )
 
     client = _get_client()
 
