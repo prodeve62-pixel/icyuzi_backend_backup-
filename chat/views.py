@@ -7,13 +7,17 @@ Flow per turn:
   1. Resolve / create ChatSession (anonymous or attached to request.user).
   2. Append the user message to the session.
   3. Preprocess: detect language (sticky on the session), brand-correct typos.
-  4. Classify intent via Gemini, passing the last 6 turns as context.
-  5. Dispatch:
-       product_search   → tools.search_products(...)
+  4. Classify intent via fast local heuristics, passing the last 6 turns as context.
+  5. Dispatch (retrieval is always DB-first):
+       product_search   → hybrid.hybrid_search(...)
        shop_search      → tools.find_shops(...)
        product_compare  → tools.compare_items(...)
-       general_chat     → Gemini free-form reply (FAQ shortcut for "how do I…")
-  6. Append the assistant turn and emit the rich frontend contract:
+       general_chat     → platform info + categories
+  6. Ground the reply: the retrieved products/shops/categories are handed to
+     DeepSeek (services.ai_service.generate_ai_response) which writes a natural
+     answer using ONLY that data. If DeepSeek is unconfigured or unreachable the
+     rule-based text is returned instead, so the assistant never goes dark.
+  7. Append the assistant turn and emit the rich frontend contract:
        {
          text, products, shops, suggestions, corrected_query,
          session_id, language, intent,
@@ -25,7 +29,6 @@ already expects the rich shape.
 
 import json
 import logging
-import os
 import re
 
 from rest_framework import status as http_status
@@ -37,6 +40,7 @@ from .models import ChatMessage, ChatSession, UserBehaviorEvent
 from .preprocess import detect_language, expand_query
 from . import tools
 from . import search as hybrid
+from services import ai_service
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +48,7 @@ logger = logging.getLogger(__name__)
 # Retired (404 on v1beta): 'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-2.0-flash'.
 # Current GA on v1beta as of 2026-05: gemini-2.5-flash (default),
 # gemini-2.5-flash-lite, gemini-2.5-pro.
-_MODEL_NAME = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
-_GEMINI_TIMEOUT = 12  # seconds — prevents a stuck request from holding a worker
-_HISTORY_TURNS = 6    # how many prior messages to include in the classifier prompt
+_HISTORY_TURNS = 6    # how many prior messages to include in the classifier / model context
 
 _VALID_INTENTS = {'product_search', 'shop_search', 'product_compare', 'general_chat'}
 
@@ -59,24 +61,7 @@ _DEFAULT_INTENT = {
 }
 
 
-# ─── Gemini helpers ─────────────────────────────────────────────────────── #
-
-def _get_client():
-    """Return a configured google-genai Client, or None if no API key is set."""
-    from google import genai
-    from google.genai import types as gtypes
-    api_key = os.environ.get('GEMINI_API_KEY')
-    if not api_key:
-        logger.warning(
-            'GEMINI_API_KEY is not set — chat will return the offline '
-            'fallback. Add the env var in Railway and redeploy.'
-        )
-        return None
-    return genai.Client(
-        api_key=api_key,
-        http_options=gtypes.HttpOptions(timeout=_GEMINI_TIMEOUT),
-    )
-
+# ─── JSON extraction helpers ────────────────────────────────────────────── #
 
 _FENCE_RE = re.compile(r'```(?:json)?\s*(.*?)\s*```', re.DOTALL)
 _JSON_BLOCK_RE = re.compile(r'\{[^{}]*\}', re.DOTALL)
@@ -95,18 +80,6 @@ def _extract_json(text):
         if block:
             text = block.group(0)
     return text.replace("'", '"')
-
-
-def _format_history(messages):
-    """Convert ChatMessage rows to a compact prompt prefix."""
-    if not messages:
-        return ''
-    lines = []
-    for m in messages:
-        speaker = 'Customer' if m.role == 'user' else 'Assistant'
-        snippet = (m.content or '')[:300]
-        lines.append(f'{speaker}: {snippet}')
-    return 'Recent conversation (oldest first):\n' + '\n'.join(lines) + '\n\n'
 
 
 # ─── Intent classifier ─────────────────────────────────────────────────── #
@@ -827,6 +800,49 @@ def _inherit_product_from_history(history):
     return ''
 
 
+# ─── DeepSeek grounding ────────────────────────────────────────────────── #
+
+def _ground_reply(
+    user_message,
+    fallback_text,
+    *,
+    products=None,
+    shops=None,
+    history=None,
+    language='en',
+    categories=None,
+    extra_context=None,
+):
+    """Turn retrieved marketplace data into a natural reply via DeepSeek.
+
+    The heavy lifting (product/shop search) already happened; this only
+    rewrites the summary text so it reads like a helpful human assistant while
+    staying grounded in the exact items we found.
+
+    Fails safe: when DeepSeek is unconfigured or unreachable, the pre-computed
+    rule-based `fallback_text` is returned unchanged, so the assistant keeps
+    working with the same behaviour it had before this integration.
+    """
+    if not ai_service.is_configured():
+        return fallback_text
+    try:
+        return ai_service.generate_ai_response(
+            user_message,
+            products=products or [],
+            shops=shops or [],
+            conversation_history=history,
+            categories=categories,
+            extra_context=extra_context,
+            language=language,
+        )
+    except ai_service.AIServiceError as exc:
+        logger.warning('DeepSeek reply failed (%s); using rule-based fallback.', exc)
+        return fallback_text
+    except Exception as exc:  # never let the assistant 500 over the LLM
+        logger.exception('Unexpected DeepSeek failure: %s', exc)
+        return fallback_text
+
+
 # ─── Main router ───────────────────────────────────────────────────────── #
 
 @api_view(['POST'])
@@ -919,6 +935,31 @@ def ai_assistant(request):
     products = result.get('products') or []
     shops = result.get('shops') or []
 
+    # Ground the summary text with DeepSeek using the data we just retrieved.
+    # `history[:-1]` drops the current user turn (already saved above) so it
+    # isn't duplicated in the model context. Falls back to `text` on failure.
+    prior_history = history[:-1] if history else []
+    if intent['intent'] == 'general_chat':
+        # Rule-based platform facts become the grounding context so the model
+        # rephrases them naturally without inventing policies.
+        text = _ground_reply(
+            raw_message,
+            text,
+            history=prior_history,
+            language=detected_lang,
+            categories=tools.list_category_names(),
+            extra_context=text,
+        )
+    else:
+        text = _ground_reply(
+            raw_message,
+            text,
+            products=products,
+            shops=shops,
+            history=prior_history,
+            language=detected_lang,
+        )
+
     # Persist the assistant turn
     ChatMessage.objects.create(
         session=session,
@@ -994,14 +1035,6 @@ def generate_description(request):
     category = (request.data.get('category') or '').strip() or 'General'
     keywords = (request.data.get('keywords') or '').strip() or 'none'
 
-    from google.genai import types as gtypes
-    client = _get_client()
-    if client is None:
-        return Response(
-            {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
-            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
     prompt = _DESCRIPTION_PROMPT.format(
         product_name=product_name,
         category=category,
@@ -1009,16 +1042,13 @@ def generate_description(request):
     )
 
     try:
-        resp = client.models.generate_content(
-            model=_MODEL_NAME,
-            contents=prompt,
-            config=gtypes.GenerateContentConfig(
-                response_mime_type='application/json',
-                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
-            ),
-        )
-        raw = (resp.text or '').strip()
+        raw = ai_service.generate_json(prompt)
         parsed = json.loads(_extract_json(raw))
+    except ai_service.AIConfigError:
+        return Response(
+            {'error': 'AI service is offline. Set DEEPSEEK_API_KEY and redeploy.'},
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
     except Exception as exc:
         logger.exception('generate_description failed for product=%r: %s', product_name, exc)
         return Response(
@@ -1102,28 +1132,18 @@ def generate_specifications(request):
     category = (request.data.get('category') or '').strip() or 'General'
     keywords = (request.data.get('keywords') or '').strip() or 'none'
 
-    from google.genai import types as gtypes
-    client = _get_client()
-    if client is None:
-        return Response(
-            {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
-            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
     prompt = _SPECS_PROMPT.format(
         product_name=product_name, category=category, keywords=keywords,
     )
 
     try:
-        resp = client.models.generate_content(
-            model=_MODEL_NAME,
-            contents=prompt,
-            config=gtypes.GenerateContentConfig(
-                response_mime_type='application/json',
-                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
-            ),
+        raw = ai_service.generate_json(prompt)
+        parsed = json.loads(_extract_json(raw))
+    except ai_service.AIConfigError:
+        return Response(
+            {'error': 'AI service is offline. Set DEEPSEEK_API_KEY and redeploy.'},
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
         )
-        parsed = json.loads(_extract_json((resp.text or '').strip()))
     except Exception as exc:
         logger.exception('generate_specifications failed for %r: %s', product_name, exc)
         return Response(
@@ -1238,28 +1258,18 @@ def generate_service_listing(request):
     category = (request.data.get('category') or '').strip() or 'Services'
     keywords = (request.data.get('keywords') or '').strip() or 'none'
 
-    from google.genai import types as gtypes
-    client = _get_client()
-    if client is None:
-        return Response(
-            {'error': 'AI service is offline. Set GEMINI_API_KEY and redeploy.'},
-            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
     prompt = _SERVICE_PROMPT.format(
         service_name=name, category=category, keywords=keywords,
     )
 
     try:
-        resp = client.models.generate_content(
-            model=_MODEL_NAME,
-            contents=prompt,
-            config=gtypes.GenerateContentConfig(
-                response_mime_type='application/json',
-                thinking_config=gtypes.ThinkingConfig(thinking_budget=0),
-            ),
+        raw = ai_service.generate_json(prompt)
+        parsed = json.loads(_extract_json(raw))
+    except ai_service.AIConfigError:
+        return Response(
+            {'error': 'AI service is offline. Set DEEPSEEK_API_KEY and redeploy.'},
+            status=http_status.HTTP_503_SERVICE_UNAVAILABLE,
         )
-        parsed = json.loads(_extract_json((resp.text or '').strip()))
     except Exception as exc:
         logger.exception('generate_service_listing failed for %r: %s', name, exc)
         return Response(

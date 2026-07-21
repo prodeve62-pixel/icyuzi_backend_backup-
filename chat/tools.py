@@ -397,6 +397,24 @@ def compare_items(item_a_id, item_b_id, request=None):
     return {"text": text, "data": results}
 
 
+def list_category_names(limit=25):
+    """Return active category names (English) for grounding the assistant.
+
+    Used to tell DeepSeek which real categories exist so it can steer a
+    customer toward browsing when a direct search comes up empty. Best-effort:
+    returns an empty list if the query fails.
+    """
+    try:
+        from products.models import Category
+        return list(
+            Category.objects.all()
+            .order_by('name_en')
+            .values_list('name_en', flat=True)[:limit]
+        )
+    except Exception:
+        return []
+
+
 def get_platform_info(question):
     """
     Return static platform information about Icyuzi Market.
