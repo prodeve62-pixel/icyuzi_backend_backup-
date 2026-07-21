@@ -982,15 +982,42 @@ def _ground_reply(
     pre-computed rule-based `fallback_text` is returned unchanged, so the
     assistant keeps working with the same behaviour it had before this
     integration.
+
+    Every branch is logged (see the `chat` logger) so it's unambiguous from the
+    logs whether DeepSeek was actually reached: "not configured" (no API key)
+    vs "cache hit" vs "called → ok" vs "called → failed, fell back". If the
+    assistant is only ever returning the rule-based DB summary, these logs tell
+    you which of those is happening.
     """
+    n_products = len(products or [])
+    n_shops = len(shops or [])
+
     if not ai_service.is_configured():
+        # Root cause of "only DB results, no AI text": DEEPSEEK_API_KEY is not
+        # set in the environment, so generate_ai_response is never called and
+        # the rule-based summary is what the user sees. Set DEEPSEEK_API_KEY
+        # (and keep `openai` installed) to enable the conversational layer.
+        logger.warning(
+            'DeepSeek NOT configured (DEEPSEEK_API_KEY missing) — returning '
+            'rule-based fallback for intent=%s products=%d shops=%d. '
+            'Set DEEPSEEK_API_KEY to enable AI replies.',
+            intent_name, n_products, n_shops,
+        )
         return fallback_text
 
     cache_key = _ai_reply_cache_key(user_message, products, shops, language, intent_name)
     cached = cache.get(cache_key)
     if cached:
+        logger.info(
+            'DeepSeek reply cache HIT for intent=%s products=%d shops=%d.',
+            intent_name, n_products, n_shops,
+        )
         return cached
 
+    logger.info(
+        'DeepSeek grounding CALL: intent=%s products=%d shops=%d lang=%s.',
+        intent_name, n_products, n_shops, language,
+    )
     try:
         reply = ai_service.generate_ai_response(
             user_message,
@@ -1008,6 +1035,11 @@ def _ground_reply(
         logger.exception('Unexpected DeepSeek failure: %s', exc)
         return fallback_text
 
+    logger.info(
+        'DeepSeek grounding OK: intent=%s produced %d chars of AI text '
+        '(cards still attached separately).',
+        intent_name, len(reply or ''),
+    )
     cache.set(cache_key, reply, _AI_REPLY_CACHE_SECONDS)
     return reply
 
