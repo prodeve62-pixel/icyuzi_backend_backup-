@@ -1,12 +1,14 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import ProductViewSet, CategoryViewSet, PublicCategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, VendorReviewListCreateView, sitemap_data, bulk_upload_products
+from .views import ProductViewSet, CategoryViewSet, PublicCategoryViewSet, AdminCategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, VendorReviewListCreateView, sitemap_data, bulk_upload_products
 
 router = DefaultRouter()
 router.register(r'shops', ShopViewSet, basename='shop')
 router.register(r'products', ProductViewSet, basename='product')
 # /api/categories/ — admin/staff only (full, unpaginated list for forms)
 router.register(r'categories', CategoryViewSet, basename='category')
+# /api/admin/categories/ — authenticated CRUD for admin / catalog-manager
+router.register(r'admin/categories', AdminCategoryViewSet, basename='admin-category')
 # /api/public-categories/ — public storefront (filtered to active-product categories)
 router.register(r'public-categories', PublicCategoryViewSet, basename='public-category')
 

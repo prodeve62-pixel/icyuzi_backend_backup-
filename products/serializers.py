@@ -160,6 +160,61 @@ class CategorySerializer(serializers.ModelSerializer):
             )
             return []
 
+
+class AdminCategorySerializer(serializers.ModelSerializer):
+    """
+    Write-enabled category serializer for the admin / catalog-manager
+    category-management endpoint (`/api/admin/categories/`).
+
+    Kept deliberately lean — no `homepage_products` (which runs a heavy
+    per-row product query) so create/edit stay fast. `slug` is optional on
+    write: when omitted or blank it is auto-generated from `name_en` and
+    de-duplicated with a numeric suffix. `image` accepts a file upload.
+    """
+    slug = serializers.SlugField(required=False, allow_blank=True, max_length=50)
+    product_count = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = Category
+        fields = ['id', 'name_en', 'name_rw', 'slug', 'image', 'product_count']
+
+    def _unique_slug(self, base, instance=None):
+        from django.utils.text import slugify
+        base = slugify(base) or 'category'
+        candidate = base
+        n = 2
+        qs = Category.objects.all()
+        if instance is not None:
+            qs = qs.exclude(pk=instance.pk)
+        while qs.filter(slug=candidate).exists():
+            candidate = f'{base}-{n}'
+            n += 1
+        return candidate
+
+    def validate_name_en(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError('English name is required.')
+        return value
+
+    def create(self, validated_data):
+        slug = (validated_data.get('slug') or '').strip()
+        validated_data['slug'] = self._unique_slug(slug or validated_data['name_en'])
+        # Mirror English name into Kinyarwanda when the latter is left blank.
+        if not (validated_data.get('name_rw') or '').strip():
+            validated_data['name_rw'] = validated_data['name_en']
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        if 'slug' in validated_data:
+            slug = (validated_data.get('slug') or '').strip()
+            base = slug or validated_data.get('name_en') or instance.name_en
+            validated_data['slug'] = self._unique_slug(base, instance=instance)
+        if 'name_rw' in validated_data and not (validated_data.get('name_rw') or '').strip():
+            validated_data['name_rw'] = validated_data.get('name_en') or instance.name_en
+        return super().update(instance, validated_data)
+
+
 class ProductImageSerializer(serializers.ModelSerializer):
     image = serializers.SerializerMethodField()
 
