@@ -17,8 +17,8 @@ from .models import (
     ServiceFaq, ServicePortfolioItem,
 )
 from .serializers import (
-    ProductSerializer, CategorySerializer, ProductCommentSerializer,
-    ReviewSerializer, VendorReviewSerializer,
+    ProductSerializer, CategorySerializer, AdminCategorySerializer,
+    ProductCommentSerializer, ReviewSerializer, VendorReviewSerializer,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import models, transaction, OperationalError
@@ -911,6 +911,42 @@ class PublicCategoryViewSet(viewsets.ReadOnlyModelViewSet):
             .filter(product_count__gte=1)
             .order_by('?')
         )
+
+
+class AdminCategoryViewSet(viewsets.ModelViewSet):
+    """
+    Admin / catalog-manager category management — full CRUD.
+
+    Separate from the public `CategoryViewSet` (which disables auth for
+    performance) so writes are always authenticated: only ADMIN-role staff,
+    superusers, and CATALOG_MANAGERs may create, edit, or delete categories.
+    Mounted at `/api/admin/categories/`.
+    """
+    serializer_class = AdminCategorySerializer
+    permission_classes = [IsAuthenticated, IsAdminOrCatalogManager]
+    parser_classes = (MultiPartParser, FormParser, JSONParser)
+    pagination_class = None
+
+    def get_queryset(self):
+        return (
+            Category.objects
+            .annotate(product_count=Count('products', distinct=True))
+            .order_by('name_en')
+        )
+
+    def perform_destroy(self, instance):
+        # Products point at the category via SET_NULL, so deleting a category
+        # simply un-categorises its products rather than cascading — safe, but
+        # block it when products are still attached so an admin doesn't wipe a
+        # category out from under a live catalogue by accident.
+        if instance.products.exists():
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError(
+                {'detail': 'This category still has products. Move or delete '
+                           'them first, then delete the category.'}
+            )
+        instance.delete()
+
 
 class ProductViewSet(viewsets.ModelViewSet):
     """
