@@ -69,6 +69,7 @@ urlpatterns = [
     path('api/', include('likes.urls')),
     path('api/agent/', include('agents.urls')),
     path('api/admin/', include('agents.admin_urls')),
+    path('api/admin/', include('audit.urls')),
     path('api/', include('chat.urls')),
     path('api/settings/', include('app_settings.urls')),
     path('api/notifications/', include('notifications.urls')),
