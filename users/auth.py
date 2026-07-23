@@ -56,5 +56,14 @@ class JWTCookieAuthentication(JWTAuthentication):
 
         validated_token = self.get_validated_token(raw_token)
         user = self.get_user(validated_token)
+        # Record the authenticated user for the audit trail. DRF resolves the
+        # JWT user lazily inside the view, so Django's request.user is still
+        # AnonymousUser at middleware time — this is the reliable attribution
+        # point for API (cookie/Bearer) writes. Best-effort: never block auth.
+        try:
+            from audit.middleware import set_current_user
+            set_current_user(user)
+        except Exception:
+            pass
         return user, validated_token
 

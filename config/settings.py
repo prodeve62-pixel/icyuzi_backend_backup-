@@ -85,6 +85,7 @@ INSTALLED_APPS = [
     'bookings',
     'support',
     'finance',
+    'audit',
 ]
 
 MIDDLEWARE = [
@@ -97,6 +98,10 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Captures the acting user + IP for the audit trail (audit.signals).
+    # After AuthenticationMiddleware so request.user is populated for
+    # session (Django admin) writes.
+    'audit.middleware.CurrentRequestMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
