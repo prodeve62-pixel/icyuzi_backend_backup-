@@ -79,8 +79,59 @@ def _vendor_trust_signals(product):
     }
 
 
+# Public site root, used to build absolute product links for consumers that
+# aren't the web app (MCP clients, emails, shared links).
+SITE_URL = 'https://icyuzi.rw'
+
+# Below this many units we tell the shopper stock is running out, so the card
+# can nudge without overstating scarcity.
+LOW_STOCK_THRESHOLD = 5
+
+AVAILABILITY_IN_STOCK = 'IN_STOCK'
+AVAILABILITY_LOW_STOCK = 'LOW_STOCK'
+AVAILABILITY_OUT_OF_STOCK = 'OUT_OF_STOCK'
+
+
+def _availability(stock):
+    """Bucket a raw stock count into a card-renderable state.
+
+    An enum rather than a sentence: the frontend owns the wording so it stays
+    bilingual, and clients that aren't the web app can present it their own way.
+    """
+    try:
+        count = int(stock)
+    except (TypeError, ValueError):
+        return AVAILABILITY_IN_STOCK  # unknown stock is not a reason to look sold out
+    if count <= 0:
+        return AVAILABILITY_OUT_OF_STOCK
+    if count <= LOW_STOCK_THRESHOLD:
+        return AVAILABILITY_LOW_STOCK
+    return AVAILABILITY_IN_STOCK
+
+
+def _short_description(product):
+    """One-line summary for a product card.
+
+    Prefers the English description, falls back to Kinyarwanda so a
+    Kinyarwanda-only listing still gets a line of copy instead of a blank.
+    Trimmed to a sentence-ish length and cut on a word boundary.
+    """
+    text = (product.description_en or product.description_rw or '').strip()
+    if not text:
+        return None
+    text = ' '.join(text.split())  # collapse newlines/runs of spaces
+    if len(text) <= 120:
+        return text
+    return text[:120].rsplit(' ', 1)[0].rstrip('.,;:') + '…'
+
+
 def _product_to_dict(product, request=None):
-    """Serialise a Product instance to a JSON-safe dict for the frontend."""
+    """Serialise a Product instance to a JSON-safe dict for the frontend.
+
+    This is the single product-card contract. The chat response, every MCP
+    tool result and the rule-based path all go through here, so a field added
+    for the card is available to every consumer at once.
+    """
     main_image = product.images.filter(is_main=True).first() or product.images.first()
     image_url = None
     if main_image and main_image.image:
@@ -89,10 +140,15 @@ def _product_to_dict(product, request=None):
 
     shop_name = None
     vendor_id = None
+    vendor_handle = None
+    shop_type = None
     try:
         vendor = product.vendor
         vendor_id = vendor.id
-        shop_name = vendor.vendor_profile.shop_name
+        profile = vendor.vendor_profile
+        shop_name = profile.shop_name
+        vendor_handle = profile.handle
+        shop_type = getattr(profile, 'shop_type', None)
     except Exception:
         pass
 
@@ -105,11 +161,29 @@ def _product_to_dict(product, request=None):
         "price": float(product.price),
         "price_formatted": f"{int(product.price):,} RWF",
         "description": product.description_en[:200] if product.description_en else None,
+        # Card-sized copy — `description` above is kept for existing consumers.
+        "short_description": _short_description(product),
         "stock": product.stock,
+        "in_stock": (product.stock or 0) > 0,
+        "availability": _availability(product.stock),
         "image": image_url,
+        # Canonical link to the product page. `url` is relative so the web app
+        # can client-side route to it; `absolute_url` is for anything off-site
+        # (MCP clients, shared links).
+        "url": f"/products/{product.id}",
+        "absolute_url": f"{SITE_URL}/products/{product.id}",
         "category": product.category.name_en if product.category else None,
         "shop_name": shop_name,
         "vendor_id": vendor_id,
+        "vendor_handle": vendor_handle,
+        # Wholesale gating. The cart refuses to add below a product's minimum
+        # order quantity, and wholesale-only shops enforce a floor of 2 even
+        # when the product's own MOQ is 1. Adding to the cart straight from
+        # chat has to respect the same rule the storefront does, so these
+        # travel with the card rather than being looked up again.
+        "minimum_order_quantity": product.minimum_order_quantity or 1,
+        "is_wholesale": shop_type == 'WHOLESALE',
+        "shop_type": shop_type,
         "view_count": product.view_count,
         "like_count": product.like_count,
         # Vendor trust signals — frontend renders matching icons
@@ -156,7 +230,7 @@ def _vendor_to_dict(profile, request=None):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def search_products(query, min_price=None, max_price=None, category=None,
-                    sort_by='relevance', request=None):
+                    sort_by='relevance', request=None, limit=8):
     """
     Search publicly-visible products matching the query.
     Returns up to 8 results, filtered to active shops only.
@@ -207,7 +281,7 @@ def search_products(query, min_price=None, max_price=None, category=None,
     else:
         qs = qs.order_by('-like_count', '-view_count')
 
-    products = list(qs[:8])
+    products = list(qs[:max(1, int(limit or 8))])
     data = [_product_to_dict(p, request) for p in products]
 
     if not data:

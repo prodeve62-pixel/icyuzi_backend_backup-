@@ -50,13 +50,17 @@ mcp = FastMCP(
 )
 
 
+DEFAULT_RESULT_LIMIT = 20
+MAX_RESULT_LIMIT = 40
+
+
 def _clamp_limit(limit: Optional[int]) -> int:
     if not limit:
-        return 8
+        return DEFAULT_RESULT_LIMIT
     try:
-        return max(1, min(int(limit), 20))
+        return max(1, min(int(limit), MAX_RESULT_LIMIT))
     except (TypeError, ValueError):
-        return 8
+        return DEFAULT_RESULT_LIMIT
 
 
 def _as_id_list(value) -> list[int]:
@@ -92,7 +96,7 @@ def search_products(
     min_price: Optional[int] = None,
     max_price: Optional[int] = None,
     location: Optional[str] = None,
-    limit: int = 8,
+    limit: int = DEFAULT_RESULT_LIMIT,
 ) -> dict:
     """Search products for sale on Icyuzi Market.
 
@@ -112,7 +116,7 @@ def search_products(
         max_price: Highest acceptable price in RWF (a shopper's budget).
         location: A Rwandan district or province, e.g. "Kigali". Products from
             shops there rank higher; it is a preference, not a hard filter.
-        limit: Maximum products to return (1-20, default 8).
+        limit: Maximum products to return (1-40, default 20).
 
     Returns:
         found, products[] (id, name, price, price_formatted, image, shop_name,
@@ -240,7 +244,7 @@ def get_recommendations(
     min_price: Optional[int] = None,
     query: Optional[str] = None,
     location: Optional[str] = None,
-    limit: int = 8,
+    limit: int = DEFAULT_RESULT_LIMIT,
 ) -> dict:
     """Recommend products by category and budget.
 
@@ -254,7 +258,7 @@ def get_recommendations(
         min_price: Budget floor in RWF.
         query: Optional keyword to bias the recommendations.
         location: A Rwandan district or province to prefer, e.g. "Kigali".
-        limit: Maximum products to return (1-20, default 8).
+        limit: Maximum products to return (1-40, default 20).
 
     Returns:
         found, products[], and a message.

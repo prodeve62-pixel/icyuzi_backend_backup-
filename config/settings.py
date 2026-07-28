@@ -387,7 +387,25 @@ REST_FRAMEWORK = {
         'user': '300/minute',
         'auth': '5/minute',           # login / register / 2fa-login endpoints
         'product_feed': '60/minute',  # infinite-scroll feed endpoint
+        # AI assistant chat. Every accepted request can fan out into several
+        # LLM calls against a rate-limited free tier, so this is deliberately
+        # far below the global anon limit — one abusive IP must not be able to
+        # drain the credential pool and take the assistant down for everyone.
+        'assistant': '12/minute',
+        'assistant_sustained': '150/hour',
     },
+    # How many reverse proxies sit in front of Django.
+    #
+    # This is a security setting, not a tuning knob. Left unset, DRF trusts the
+    # whole X-Forwarded-For header, so a client can send a made-up XFF and get
+    # a fresh throttle bucket for every request — every per-IP limit above
+    # becomes bypassable. With a count set, DRF reads the Nth entry from the
+    # right, which only the trusted proxy can write.
+    #
+    # 1 = Railway's edge proxy. Increase if another proxy (e.g. Cloudflare in
+    # front of Railway) is added, or the throttles will key on the proxy's own
+    # address and rate-limit all users as one.
+    'NUM_PROXIES': int(os.environ.get('NUM_PROXIES', '1')),
     'DEFAULT_FILTER_BACKENDS': [
         'django_filters.rest_framework.DjangoFilterBackend',
     ],
