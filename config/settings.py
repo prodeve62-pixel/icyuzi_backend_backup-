@@ -86,6 +86,7 @@ INSTALLED_APPS = [
     'support',
     'finance',
     'audit',
+    'assistant',
 ]
 
 MIDDLEWARE = [
@@ -168,10 +169,16 @@ DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 # enough headroom. Healthy runtime queries finish in <100 ms so the
 # OutstandingToken fallback in _issue_refresh_token still catches a truly
 # stalled socket well within the gunicorn worker timeout.
-_db_options = DATABASES['default'].setdefault('OPTIONS', {})
-_db_options.setdefault('connect_timeout', 5)
-_db_options.setdefault('read_timeout', 120)
-_db_options.setdefault('write_timeout', 120)
+#
+# MySQL only. sqlite3.connect() rejects these keywords outright
+# ("'connect_timeout' is an invalid keyword argument for Connection()"), which
+# made every management command fail on the SQLite local-dev path. Guarding by
+# engine leaves production behaviour byte-identical.
+if 'mysql' in DATABASES['default'].get('ENGINE', ''):
+    _db_options = DATABASES['default'].setdefault('OPTIONS', {})
+    _db_options.setdefault('connect_timeout', 5)
+    _db_options.setdefault('read_timeout', 120)
+    _db_options.setdefault('write_timeout', 120)
 
 # Default key
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
@@ -537,8 +544,38 @@ LOGGING = {
             'level': 'INFO',
             'propagate': False,
         },
+        # AI assistant internals. Operator-facing only — the end user never
+        # learns which model or key served their request, but these logs say
+        # exactly that, plus every rate-limit hit. Watch for repeated
+        # "RATE LIMITED" lines: that's the signal to add another model or key
+        # to the pool (Django admin → AI Assistant → AI provider credentials).
+        'assistant': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'chat': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
     },
 }
+
+
+# ── AI assistant ───────────────────────────────────────────────────────
+# MCP server (separate Railway service) exposing the marketplace tools.
+# Unset or unreachable is a supported state: the chat orchestrator falls back
+# to its rule-based intent router, so the assistant keeps answering.
+MCP_SERVER_URL = os.environ.get('MCP_SERVER_URL', '').strip()
+
+# Shared secret for service-to-service calls from the MCP server into the
+# /api/internal/assistant/ endpoints. No token set = those endpoints refuse
+# every request (fail closed).
+INTERNAL_API_TOKEN = os.environ.get('INTERNAL_API_TOKEN', '').strip()
+
+# How many tool-call rounds the model may take before we force a final answer.
+ASSISTANT_MAX_TOOL_ROUNDS = int(os.environ.get('ASSISTANT_MAX_TOOL_ROUNDS', '4'))
 
 
 # ── Cache configuration ────────────────────────────────────────────────

@@ -39,7 +39,8 @@ Agent context for Claude Code. Read this before touching any file.
 | `cart` | Shopping cart |
 | `delivery` | Driver management + delivery tracking |
 | `likes` | Product favourites |
-| `chat` | Vendor–customer messaging |
+| `chat` | **AI Shopping Assistant** — `POST /api/chat/`, MCP tool-calling loop, session memory, hybrid product search. Not vendor–customer messaging. |
+| `assistant` | AI provider credential pool + rate-limit-aware router. Admin-managed models/keys; no redeploy to add one. |
 | `shares` | Social share event tracking |
 | `reports` | User-submitted content reports |
 | `app_settings` | Dynamic site-wide settings managed from admin |
@@ -65,6 +66,12 @@ Agent context for Claude Code. Read this before touching any file.
 | `analytics/views.py` | `AnalyticsDashboardView` — uses `OrderItem`-based counting to avoid timezone bugs. |
 | `agents/storage_views.py` | `StorageStatsView`, `StorageMigrateView` — Cloudinary→R2 batch migration. |
 | `notifications/email_broadcast.py` | `BroadcastEmailView` — three campaign types, runs in daemon thread. |
+| `assistant/models.py` | `AIProviderCredential` (the pool), `AIRequestLog` (per-attempt trace). |
+| `assistant/router.py` | `run_completion()` — failover across credentials on real 429s. Never predicts a rate limit. |
+| `chat/agent.py` | Tool-calling loop. Raises `AgentUnavailable`; the view falls back. |
+| `chat/mcp_client.py` | Sync MCP client + schema-aware argument coercion. |
+| `chat/internal_views.py` | `/api/internal/assistant/*` — shared-secret data API for the MCP server. |
+| `mcp_server/server.py` | Separate FastMCP service (own Railway deploy). Does not import Django. |
 
 ---
 
@@ -207,6 +214,71 @@ Covered models: `ProductImage.image`, `VendorProfile.{profile_image,cover_image,
 
 ---
 
+## AI Assistant
+
+One assistant, one chat box. **The end user never sees which model or key handled a
+request** — no model/provider field appears in the UI or the API response. That is a
+hard requirement, not a preference; `assistant/tests/test_chat_endpoint.py` asserts it.
+
+### Request path
+
+```
+POST /api/chat/  (alias /api/assistant/chat/)
+  → chat/agent.py        model + MCP tools decide what to look up
+      → assistant/router.py    picks a credential, fails over on 429
+      → chat/mcp_client.py     executes tool calls against the MCP service
+          → mcp_server/        FastMCP service (separate Railway deploy)
+              → /api/internal/assistant/*   hybrid search + chat/tools.py
+  ↓ AgentUnavailable / AllCredentialsBusy
+  → rule-based fallback: classify_intent → handle_* → optional LLM grounding
+```
+
+The fallback is load-bearing. If MCP is down or every credential is rate limited,
+the assistant still answers from the database. Never remove `classify_intent` or the
+`handle_*` functions in `chat/views.py` — they are the floor, not dead code.
+
+### Credential pool
+
+Django admin → **AI Assistant → AI provider credentials**. Add a model or key there;
+no redeploy. Keys are write-only in admin (masked everywhere, password widget on the
+form, excluded from `search_fields`).
+
+- **Model rotation is the first line of defence.** Different models on one key
+  normally get independent rate buckets, so 4–6 models on a single key multiplies
+  throughput before a second key matters.
+- Failover is **reactive only** — it responds to real 429s and never assumes a
+  requests-per-minute number, because providers don't publish one and change it.
+- `priority` orders tiers; equal priorities round-robin by `last_used_at`. Within one
+  conversation turn the router pins the credential that already answered (`prefer=`).
+- 429 → 60s cooldown · 401/403 → deactivate · 404/410 → deactivate (model retired or
+  not entitled) · timeout/5xx → 15s, escalating to 10min after 3 strikes.
+
+Watch for repeated `RATE LIMITED` lines from the `assistant` logger — that's the
+signal to add another model or key. `AIRequestLog` in admin has the same data.
+
+```bash
+python manage.py seed_ai_credentials          # from env, idempotent, first deploy only
+python manage.py assistant_trace "find me a phone under 200,000 RWF"
+python manage.py test --settings=config.test_settings assistant
+```
+
+`assistant_trace` prints the credential, every failover, every tool call and the
+final answer — the fastest way to see whether rotation is working.
+
+### Env vars
+
+| Var | Where | Purpose |
+|---|---|---|
+| `MCP_SERVER_URL` | Django | MCP service URL. Unset = rule-based fallback, not an outage. |
+| `INTERNAL_API_TOKEN` | Django | Shared secret for `/api/internal/assistant/*`. Unset = fails closed. |
+| `DJANGO_API_BASE_URL` | MCP | Django API root, including `/api`. |
+| `DJANGO_API_TOKEN` | MCP | Must equal `INTERNAL_API_TOKEN`. |
+| `NVIDIA_API_KEY` | Django | Seeding only. Runtime keys come from the pool. |
+
+**Never hardcode an API key.** Everything goes through the admin-managed pool or env.
+
+---
+
 ## Key Settings to Know
 
 ```python
@@ -270,4 +342,6 @@ python manage.py collectstatic --noinput
 | `OrderItem` join path for analytics | Direct `Order.objects.filter(created_at__gte=...)` has a timezone bug; always go through `OrderItem`. |
 | `track_whatsapp_click` pk = `User.id` | Frontend sends vendor's User.id, not VendorProfile.pk. Changing to `filter(pk=pk)` silently breaks click counting. |
 | `RegisterSerializer._ALLOWED_ROLES` | Controls which roles can self-register. Do not add elevated roles here. |
+| The rule-based path in `chat/views.py` | `classify_intent` + `handle_*` are the assistant's fallback when MCP is down or every credential is rate limited. Deleting them means the chat box goes dark under load. |
+| The `/api/chat/` response shape | The live `FloatingChatbot.jsx` reads `text`, `products`, `shops`, `suggestions`, `corrected_query`, `session_id`, `assistant_busy`. Adding a model/provider field would break the "user never sees the model" requirement. |
 | Admin URL `/icyuzi-secure-portal-77X/` | Must also update `railway.toml` healthcheckPath if changed. |

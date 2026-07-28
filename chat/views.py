@@ -1,30 +1,29 @@
 """
-POST /api/chat/  →  ai_assistant view
+POST /api/chat/  (alias /api/assistant/chat/)  →  ai_assistant view
 
-Icyuzi AI Assistant — Phase 1 router with persistent session memory.
+Icyuzi AI Assistant — MCP tool-calling with a rule-based floor.
 
 Flow per turn:
   1. Resolve / create ChatSession (anonymous or attached to request.user).
   2. Append the user message to the session.
   3. Preprocess: detect language (sticky on the session), brand-correct typos.
-  4. Classify intent via fast local heuristics, passing the last 6 turns as context.
-  5. Dispatch (retrieval is always DB-first):
-       product_search   → hybrid.hybrid_search(...)
-       shop_search      → tools.find_shops(...)
-       product_compare  → tools.compare_items(...)
-       general_chat     → platform info + categories
-  6. Ground the reply: the retrieved products/shops/categories are handed to
-     DeepSeek (services.ai_service.generate_ai_response) which writes a natural
-     answer using ONLY that data. If DeepSeek is unconfigured or unreachable the
-     rule-based text is returned instead, so the assistant never goes dark.
-  7. Append the assistant turn and emit the rich frontend contract:
+  4. PRIMARY — chat/agent.py: hand the model the MCP tool list and let it
+     decide what to look up. It searches, compares and fetches details itself,
+     over several rounds if the question needs it. Every LLM call goes through
+     the credential pool (assistant/router.py), which fails over to the next
+     model or key on a 429.
+  5. FALLBACK — when MCP is unreachable or every credential is cooling down,
+     the pre-tool-calling pipeline runs instead: classify_intent → one of the
+     handle_* handlers → rule-based bilingual text, optionally grounded by the
+     LLM if a credential frees up. The shopper always gets an answer.
+  6. Append the assistant turn and emit the frontend contract:
        {
          text, products, shops, suggestions, corrected_query,
-         session_id, language, intent,
+         session_id, language, intent, assistant_busy,
        }
 
-The legacy {type, data, intent} envelope is gone — frontend (FloatingChatbot)
-already expects the rich shape.
+The response deliberately says nothing about which model, provider or key
+handled the request — that lives in the logs and in AIRequestLog.
 """
 
 import hashlib
@@ -40,8 +39,10 @@ from rest_framework.response import Response
 
 from .models import ChatMessage, ChatSession, UserBehaviorEvent
 from .preprocess import detect_language, expand_query
+from . import agent
 from . import tools
 from . import search as hybrid
+from assistant.router import AllCredentialsBusy
 from services import ai_service
 
 logger = logging.getLogger(__name__)
@@ -1044,12 +1045,94 @@ def _ground_reply(
     return reply
 
 
+# ─── Degraded-mode (rule-based) pipeline ───────────────────────────────── #
+
+# Kept as the floor under the tool-calling assistant. When the credential pool
+# is fully rate-limited or MCP is unreachable, this still answers from the
+# database — the shopper gets a useful reply instead of an error.
+_BUSY_TEXT = {
+    'en': "I'm handling a lot of questions right now — please try again in a moment.",
+    'rw': 'Mfite ibibazo byinshi ubu — ongera ugerageze mu kanya.',
+}
+
+
+def _rule_based_turn(raw_message, cleaned, corrected, language, history, request):
+    """The pre-tool-calling pipeline: classify → dispatch → ground the summary.
+
+    Returns (result_dict, intent).
+    """
+    intent = classify_intent(corrected or cleaned, history_messages=history)
+
+    # Context carry-over: when the user says "it", "this", "cheaper options",
+    # "around 20k" etc., inherit the last product keyword from the session so
+    # the assistant keeps searching the same subject.
+    if intent['intent'] in ('product_search', 'shop_search', 'product_compare'):
+        current_product = (intent.get('product') or '').strip().lower()
+        if _is_context_reference(current_product):
+            inherited = _inherit_product_from_history(history)
+            if inherited:
+                intent = {**intent, 'product': inherited}
+
+    if intent['intent'] == 'product_search':
+        result = handle_product_search(intent, language, request)
+    elif intent['intent'] == 'shop_search':
+        result = handle_shop_search(intent, language, request)
+    elif intent['intent'] == 'product_compare':
+        result = handle_compare(intent, language, request)
+    else:
+        result = {
+            'text': general_chat(raw_message, language, history),
+            'products': [],
+            'shops': [],
+        }
+
+    # Ground the summary with the LLM when a credential is free. general_chat
+    # already has polished bilingual canned answers, so it spends no quota.
+    if intent['intent'] != 'general_chat':
+        result['text'] = _ground_reply(
+            raw_message,
+            result.get('text') or '',
+            products=result.get('products') or [],
+            shops=result.get('shops') or [],
+            history=history[:-1] if history else [],
+            language=language,
+            intent_name=intent['intent'],
+        )
+
+    return result, intent
+
+
+def _intent_from_tools(turn):
+    """Derive the legacy `intent` envelope from what the model actually called.
+
+    The response contract has always carried `intent`; existing consumers keep
+    working if it stays populated. Tool names are not sensitive — they say
+    nothing about which model or credential ran.
+    """
+    names = [call.get('tool') for call in (turn.tool_calls or [])]
+    if any(n == 'compare_products' for n in names):
+        name = 'product_compare'
+    elif any(n in ('find_shops', 'get_vendor_profile') for n in names):
+        name = 'shop_search' if not turn.products else 'product_search'
+    elif any(n in ('search_products', 'get_recommendations', 'get_product_details')
+             for n in names):
+        name = 'product_search'
+    else:
+        name = 'general_chat'
+    return {**_DEFAULT_INTENT, 'intent': name}
+
+
 # ─── Main router ───────────────────────────────────────────────────────── #
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def ai_assistant(request):
-    """POST /api/chat/
+    """POST /api/chat/  (alias: POST /api/assistant/chat/)
+
+    One assistant, one chat box. The model drives MCP tools against live
+    marketplace data; if the credential pool is exhausted or MCP is down, the
+    rule-based pipeline answers instead. Either way the response shape is the
+    same and says nothing about which model, provider or key was involved.
 
     Body:
       {
@@ -1067,7 +1150,8 @@ def ai_assistant(request):
         "corrected_query": "samsung" | null,
         "session_id":      "<uuid>",
         "language":        "en" | "rw",
-        "intent":          {...}
+        "intent":          {...},
+        "assistant_busy":  false
       }
     """
     raw_message = (request.data.get('message') or '').strip()
@@ -1102,62 +1186,61 @@ def ai_assistant(request):
     )
 
     history = _recent_messages(session)
-    # Classify on the brand-corrected text — improves recall without hiding
-    # the original input from the user.
-    intent = classify_intent(corrected or cleaned, history_messages=history)
-
-    # Context carry-over: when the user says "it", "this", "one", "cheaper
-    # options", "around 20k", "where can I get it" etc., the extracted product
-    # keyword is empty, a bare pronoun, or a pure refinement/budget phrase with
-    # no real product noun. In that case, inherit the most recent product
-    # keyword from the session so the assistant keeps searching the same
-    # subject (e.g. "shoes") rather than returning unrelated items.
-    if intent['intent'] in ('product_search', 'shop_search', 'product_compare'):
-        current_product = (intent.get('product') or '').strip().lower()
-        if _is_context_reference(current_product):
-            inherited = _inherit_product_from_history(history)
-            if inherited:
-                intent = {**intent, 'product': inherited}
-
-    logger.info(
-        'chat session=%s intent=%s product=%r location=%r',
-        session.id, intent['intent'], intent.get('product'), intent.get('location'),
-    )
-
-    if intent['intent'] == 'product_search':
-        result = handle_product_search(intent, detected_lang, request)
-    elif intent['intent'] == 'shop_search':
-        result = handle_shop_search(intent, detected_lang, request)
-    elif intent['intent'] == 'product_compare':
-        result = handle_compare(intent, detected_lang, request)
-    else:
-        text = general_chat(raw_message, detected_lang, history)
-        result = {'text': text, 'products': [], 'shops': []}
-
-    text = result.get('text') or ''
-    products = result.get('products') or []
-    shops = result.get('shops') or []
-
-    # Ground the summary text with the LLM using the data we just retrieved.
-    # `history[:-1]` drops the current user turn (already saved above) so it
-    # isn't duplicated in the model context. Falls back to `text` on failure.
-    #
-    # We only ground product/shop/compare replies — that's where a natural
-    # explanation of the retrieved items adds real value. Greetings, thanks,
-    # help and FAQ (general_chat) already have polished bilingual canned
-    # answers, so we return those directly and spend zero LLM calls on them.
-    # Under a free-tier quota this roughly halves usage and keeps the scarce
-    # budget for the replies that matter.
+    # `history[:-1]` drops the current user turn (saved just above) so the
+    # model doesn't see it twice.
     prior_history = history[:-1] if history else []
-    if intent['intent'] != 'general_chat':
-        text = _ground_reply(
+
+    text = ''
+    products = []
+    shops = []
+    intent = dict(_DEFAULT_INTENT)
+    assistant_busy = False
+
+    # ── Primary path: let the model drive MCP tools ──────────────────── #
+    try:
+        turn = agent.run_turn(
             raw_message,
-            text,
-            products=products,
-            shops=shops,
-            history=prior_history,
+            session=session,
             language=detected_lang,
-            intent_name=intent['intent'],
+            history=prior_history,
+        )
+        text = turn.text
+        products = turn.products
+        shops = turn.shops
+        intent = _intent_from_tools(turn)
+        logger.info(
+            'chat session=%s served by tool-calling: %d round(s), %d tool call(s), '
+            '%d product(s), %d shop(s)',
+            session.id, turn.rounds, len(turn.tool_calls), len(products), len(shops),
+        )
+    except (agent.AgentUnavailable, AllCredentialsBusy) as exc:
+        # Either MCP is unreachable or every credential is cooling down. Fall
+        # back to the rule-based pipeline so the shopper still gets an answer.
+        logger.warning('Tool-calling path unavailable (%s) — using rule-based fallback.', exc)
+        assistant_busy = isinstance(exc, AllCredentialsBusy)
+        result, intent = _rule_based_turn(
+            raw_message, cleaned, corrected, detected_lang, history, request,
+        )
+        text = result.get('text') or ''
+        products = result.get('products') or []
+        shops = result.get('shops') or []
+    except Exception as exc:
+        # An unexpected failure in the agent must never 500 the chat box.
+        logger.exception('Tool-calling path errored (%s) — using rule-based fallback.', exc)
+        result, intent = _rule_based_turn(
+            raw_message, cleaned, corrected, detected_lang, history, request,
+        )
+        text = result.get('text') or ''
+        products = result.get('products') or []
+        shops = result.get('shops') or []
+
+    # The agent can return cards with no prose when the pool goes busy
+    # mid-turn. Cards alone are still useful — pair them with an honest note.
+    if not text:
+        assistant_busy = True
+        text = (
+            _no_results_text(raw_message, detected_lang) if not (products or shops)
+            else _BUSY_TEXT[detected_lang if detected_lang in _BUSY_TEXT else 'en']
         )
 
     # Persist the assistant turn
@@ -1181,6 +1264,9 @@ def ai_assistant(request):
         except Exception as exc:
             logger.warning('UserBehaviorEvent log (search) failed: %s', exc)
 
+    # NOTE: nothing about the model, provider or credential appears here, by
+    # design. The shopper sees one "Icyuzi AI Assistant". Which credential
+    # served the request is in the logs and AIRequestLog only.
     return Response({
         'text': text,
         'products': products,
@@ -1190,6 +1276,7 @@ def ai_assistant(request):
         'session_id': str(session.id),
         'language': detected_lang,
         'intent': intent,
+        'assistant_busy': assistant_busy,
     })
 
 

@@ -1,0 +1,21 @@
+# Railway config for the MCP server — deployed as a SECOND service from this
+# same repo, with Root Directory set to `mcp_server`.
+#
+# Required service variables:
+#   DJANGO_API_BASE_URL = https://icyuzi-backend-production.up.railway.app/api
+#   DJANGO_API_TOKEN    = <same value as INTERNAL_API_TOKEN on the Django service>
+#
+# The Django service then needs MCP_SERVER_URL pointing at this service's URL.
+
+[build]
+builder = "nixpacks"
+
+[deploy]
+startCommand = "python server.py"
+# FastMCP's HTTP transport serves the MCP endpoint at /mcp/; a plain GET
+# without an MCP session returns a 4xx rather than 200, so health-check the
+# root instead. Railway treats any response as liveness.
+healthcheckPath = "/"
+healthcheckTimeout = 120
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 10
