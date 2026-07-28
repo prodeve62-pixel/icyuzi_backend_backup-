@@ -71,6 +71,9 @@ urlpatterns = [
     path('api/admin/', include('agents.admin_urls')),
     path('api/admin/', include('audit.urls')),
     path('api/', include('chat.urls')),
+    # Service-to-service data API for the MCP server. Shared-secret gated,
+    # not part of the public surface — see chat/internal_views.py.
+    path('api/internal/assistant/', include('chat.internal_urls')),
     path('api/settings/', include('app_settings.urls')),
     path('api/notifications/', include('notifications.urls')),
     path('api/analytics/', include('analytics.urls')),
