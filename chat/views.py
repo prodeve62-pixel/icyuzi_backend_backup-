@@ -1056,7 +1056,8 @@ _BUSY_TEXT = {
 }
 
 
-def _rule_based_turn(raw_message, cleaned, corrected, language, history, request):
+def _rule_based_turn(raw_message, cleaned, corrected, language, history, request,
+                     session=None):
     """The pre-tool-calling pipeline: classify → dispatch → ground the summary.
 
     Returns (result_dict, intent).
@@ -1069,9 +1070,19 @@ def _rule_based_turn(raw_message, cleaned, corrected, language, history, request
     if intent['intent'] in ('product_search', 'shop_search', 'product_compare'):
         current_product = (intent.get('product') or '').strip().lower()
         if _is_context_reference(current_product):
-            inherited = _inherit_product_from_history(history)
+            # Prefer the session's recorded subject — it survives even when the
+            # tool-calling path drove the earlier turns — then fall back to
+            # scanning stored intents.
+            inherited = agent.remembered_subject(session) or _inherit_product_from_history(history)
             if inherited:
                 intent = {**intent, 'product': inherited}
+        else:
+            # A real product noun this turn: it becomes the running subject, so
+            # a later tool-calling turn stays on the same topic.
+            agent.record_subject(session, [{
+                'tool': 'search_products',
+                'arguments': {'query': intent.get('product') or ''},
+            }])
 
     if intent['intent'] == 'product_search':
         result = handle_product_search(intent, language, request)
@@ -1108,6 +1119,11 @@ def _intent_from_tools(turn):
     The response contract has always carried `intent`; existing consumers keep
     working if it stays populated. Tool names are not sensitive — they say
     nothing about which model or credential ran.
+
+    `product` is filled from the turn's subject. That matters beyond the
+    response: `_inherit_product_from_history` reads it off stored assistant
+    turns, so a later fallback turn can still tell what the conversation is
+    about after the tool-calling path has been driving.
     """
     names = [call.get('tool') for call in (turn.tool_calls or [])]
     if any(n == 'compare_products' for n in names):
@@ -1119,7 +1135,7 @@ def _intent_from_tools(turn):
         name = 'product_search'
     else:
         name = 'general_chat'
-    return {**_DEFAULT_INTENT, 'intent': name}
+    return {**_DEFAULT_INTENT, 'intent': name, 'product': turn.subject or ''}
 
 
 # ─── Main router ───────────────────────────────────────────────────────── #
@@ -1220,6 +1236,7 @@ def ai_assistant(request):
         assistant_busy = isinstance(exc, AllCredentialsBusy)
         result, intent = _rule_based_turn(
             raw_message, cleaned, corrected, detected_lang, history, request,
+            session=session,
         )
         text = result.get('text') or ''
         products = result.get('products') or []
@@ -1229,6 +1246,7 @@ def ai_assistant(request):
         logger.exception('Tool-calling path errored (%s) — using rule-based fallback.', exc)
         result, intent = _rule_based_turn(
             raw_message, cleaned, corrected, detected_lang, history, request,
+            session=session,
         )
         text = result.get('text') or ''
         products = result.get('products') or []

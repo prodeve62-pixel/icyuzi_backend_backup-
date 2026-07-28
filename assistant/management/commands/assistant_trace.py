@@ -85,6 +85,10 @@ class Command(BaseCommand):
             events.append(kind)
             if kind == 'tools':
                 self.stdout.write(s.dim(f'  tools offered   {", ".join(payload)}'))
+            elif kind == 'subject':
+                self.stdout.write(
+                    f'  {s.cyan("CONTEXT")} carried subject: {s.bold(payload)}'
+                )
             elif kind == 'llm':
                 cred = payload.credential
                 marker = s.green('served') if payload.attempt == 1 else s.yellow(
@@ -132,6 +136,7 @@ class Command(BaseCommand):
 
         self.stdout.write(s.bold('\n━━ RESULT ━━'))
         self.stdout.write(f'  rounds      {turn.rounds}')
+        self.stdout.write(f'  subject     {turn.subject or "(none recorded)"}')
         self.stdout.write(f'  tool calls  {len(turn.tool_calls)}')
         self.stdout.write(f'  products    {len(turn.products)}')
         self.stdout.write(f'  shops       {len(turn.shops)}')

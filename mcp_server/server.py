@@ -91,6 +91,7 @@ def search_products(
     category: Optional[str] = None,
     min_price: Optional[int] = None,
     max_price: Optional[int] = None,
+    location: Optional[str] = None,
     limit: int = 8,
 ) -> dict:
     """Search products for sale on Icyuzi Market.
@@ -98,11 +99,19 @@ def search_products(
     Use this whenever a shopper describes something they want to buy. Prices are
     in RWF; pass a budget like "under 200,000 RWF" as max_price=200000.
 
+    Put only the product itself in `query`. Words like cheap, cheapest,
+    affordable or best describe a budget, not a product — pass them as
+    `max_price` instead. Searching for "cheap hotel room" finds nothing;
+    searching "hotel room" with max_price does.
+
     Args:
         query: What the shopper is looking for, e.g. "phone", "blender", "inkweto".
-        category: Restrict to a category name, e.g. "Electronics".
+        category: Restrict to a category name. Only use one that list_categories
+            returned — an unknown category is ignored rather than applied.
         min_price: Lowest acceptable price in RWF.
         max_price: Highest acceptable price in RWF (a shopper's budget).
+        location: A Rwandan district or province, e.g. "Kigali". Products from
+            shops there rank higher; it is a preference, not a hard filter.
         limit: Maximum products to return (1-20, default 8).
 
     Returns:
@@ -114,6 +123,7 @@ def search_products(
         'category': category,
         'min_price': min_price,
         'max_price': max_price,
+        'location': location,
         'limit': _clamp_limit(limit),
     }, empty_key='products')
 
@@ -229,6 +239,7 @@ def get_recommendations(
     max_price: Optional[int] = None,
     min_price: Optional[int] = None,
     query: Optional[str] = None,
+    location: Optional[str] = None,
     limit: int = 8,
 ) -> dict:
     """Recommend products by category and budget.
@@ -242,6 +253,7 @@ def get_recommendations(
         max_price: Budget ceiling in RWF.
         min_price: Budget floor in RWF.
         query: Optional keyword to bias the recommendations.
+        location: A Rwandan district or province to prefer, e.g. "Kigali".
         limit: Maximum products to return (1-20, default 8).
 
     Returns:
@@ -252,6 +264,7 @@ def get_recommendations(
         'max_price': max_price,
         'min_price': min_price,
         'query': query,
+        'location': location,
         'limit': _clamp_limit(limit),
     }, empty_key='products')
 
