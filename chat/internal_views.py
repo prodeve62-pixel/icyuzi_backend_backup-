@@ -39,8 +39,16 @@ from . import tools
 logger = logging.getLogger('assistant.internal')
 
 # Caps so a malformed or hostile tool call can't ask for the whole catalogue.
-MAX_LIMIT = 20
-DEFAULT_LIMIT = 8
+#
+# The default is deliberately well above what the model reads: the frontend
+# renders these as a swipeable carousel with a "load more" step, so a shopper
+# browsing "phones" should get a real shelf to look through, not eight items.
+# The model's own context is trimmed separately (chat/agent.py::_summarise) so
+# a bigger card payload doesn't inflate token cost.
+MAX_LIMIT = 40
+DEFAULT_LIMIT = 20
+# Vendor lookups still return a short list — that's a profile, not a shelf.
+VENDOR_PRODUCT_LIMIT = 8
 
 
 class InternalTokenDenied(Exception):
@@ -282,7 +290,7 @@ def search_products(request):
     if not results:
         fallback = tools.search_products(
             query, min_price=min_price, max_price=max_price,
-            category=category, request=request,
+            category=category, request=request, limit=limit,
         )
         results = fallback.get('data') or []
 
@@ -440,7 +448,7 @@ def vendor_profile(request, vendor_id):
         Product.objects.filter(vendor_id=profile.user_id, is_active=True)
         .select_related('vendor__vendor_profile', 'category')
         .prefetch_related('images')
-        .order_by('-like_count', '-view_count')[:DEFAULT_LIMIT]
+        .order_by('-like_count', '-view_count')[:VENDOR_PRODUCT_LIMIT]
     )
     data['products'] = [tools._product_to_dict(p, request) for p in listed]
     data['product_count'] = Product.objects.filter(

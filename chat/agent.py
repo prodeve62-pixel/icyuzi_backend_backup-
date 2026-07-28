@@ -38,6 +38,9 @@ logger = logging.getLogger('assistant.agent')
 MAX_HISTORY_TURNS = 8
 # Guard against a tool result blowing the prompt budget.
 MAX_TOOL_RESULT_CHARS = 6000
+# How many products the model reads per tool result. The shopper sees every
+# card that came back; this only bounds prompt size.
+MAX_PRODUCTS_IN_CONTEXT = 8
 
 # Words that refine a search rather than name a product. Stripped when we
 # record what the shopper is shopping for, so "a cheaper hotel room" is
@@ -93,6 +96,11 @@ TOOL_SYSTEM_PROMPT = ai_service.SYSTEM_PROMPT + (
     "available.\n"
     "- If a tool reports an error or that data is unreachable, tell the shopper "
     "you can't check right now — never invent the answer.\n"
+    "- Mention it when something is OUT_OF_STOCK or LOW_STOCK, and prefer "
+    "recommending items that are in stock.\n"
+    "- Do NOT write links, image URLs or 'click here' — every product you "
+    "mention is shown to the shopper as a clickable card right below your "
+    "reply. Refer to products by name and let the card do the linking.\n"
     "- Once you have what you need, stop calling tools and answer.\n"
     "Write the final answer for a shopper: no tool names, no IDs, no JSON."
 )
@@ -257,9 +265,13 @@ def _summarise(result: dict) -> str:
             trimmed[key] = result[key]
 
     def slim_product(p: dict) -> dict:
-        keep = ('id', 'name', 'price', 'price_formatted', 'stock', 'category',
-                'shop_name', 'vendor_id', 'is_verified', 'vendor_tier',
-                'comparison_label', 'description')
+        # Deliberately excludes image/url: the frontend renders those as cards,
+        # and putting links in the model's context invites it to paste raw URLs
+        # into prose. `availability` IS included — the model needs it so it
+        # doesn't recommend something that's sold out.
+        keep = ('id', 'name', 'price', 'price_formatted', 'stock', 'availability',
+                'category', 'shop_name', 'vendor_id', 'is_verified', 'vendor_tier',
+                'comparison_label', 'short_description')
         return {k: p[k] for k in keep if p.get(k) is not None}
 
     def slim_shop(s: dict) -> dict:
@@ -268,7 +280,17 @@ def _summarise(result: dict) -> str:
         return {k: s[k] for k in keep if s.get(k) is not None}
 
     if isinstance(result.get('products'), list):
-        trimmed['products'] = [slim_product(p) for p in result['products'] if isinstance(p, dict)]
+        # The card payload can be large (a browsable shelf); the model only
+        # needs enough to reason and recommend. Trimming here keeps token
+        # cost flat as the visible result count grows.
+        listed = [p for p in result['products'] if isinstance(p, dict)]
+        trimmed['products'] = [slim_product(p) for p in listed[:MAX_PRODUCTS_IN_CONTEXT]]
+        if len(listed) > MAX_PRODUCTS_IN_CONTEXT:
+            trimmed['note'] = (
+                f'{len(listed)} products matched; the {MAX_PRODUCTS_IN_CONTEXT} '
+                'most relevant are listed here and the shopper can see them all '
+                'as cards. Do not claim only these exist.'
+            )
     if isinstance(result.get('shops'), list):
         trimmed['shops'] = [slim_shop(s) for s in result['shops'] if isinstance(s, dict)]
     if isinstance(result.get('product'), dict):

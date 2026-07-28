@@ -33,9 +33,11 @@ import re
 
 from django.core.cache import cache
 from rest_framework import status as http_status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+
+from users.throttles import AssistantRateThrottle, AssistantSustainedThrottle
 
 from .models import ChatMessage, ChatSession, UserBehaviorEvent
 from .preprocess import detect_language, expand_query
@@ -52,6 +54,10 @@ logger = logging.getLogger(__name__)
 # Current GA on v1beta as of 2026-05: gemini-2.5-flash (default),
 # gemini-2.5-flash-lite, gemini-2.5-pro.
 _HISTORY_TURNS = 6    # how many prior messages to include in the classifier / model context
+
+# Longest shopper message we accept. Generous for real questions, small enough
+# that a pasted wall of text can't drive up token cost or bloat the DB row.
+MAX_MESSAGE_LENGTH = 2000
 
 _VALID_INTENTS = {'product_search', 'shop_search', 'product_compare', 'general_chat'}
 
@@ -131,6 +137,11 @@ _REFINEMENT_WORDS = frozenset({
     'around', 'about', 'approximately', 'approx', 'roughly', 'near',
     'under', 'below', 'over', 'above', 'between', 'price', 'cost',
     'rwf', 'frw', 'francs', 'amafaranga',
+    # Bare follow-ups. Without these, "anything cheaper?" reads as a product
+    # named "anything cheaper" and gets searched literally instead of
+    # narrowing the previous subject.
+    'anything', 'something', 'everything', 'else', 'others', 'available',
+    'any', 'some', 'show', 'find', 'need', 'want', 'looking', 'give', 'get',
 })
 _PURE_NUM_RE = re.compile(r'^\d[\d,.\s]*[km]?$', re.I)
 _PRODUCT_SEARCH_RE = re.compile(
@@ -1142,6 +1153,7 @@ def _intent_from_tools(turn):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([AssistantRateThrottle, AssistantSustainedThrottle])
 def ai_assistant(request):
     """POST /api/chat/  (alias: POST /api/assistant/chat/)
 
@@ -1174,6 +1186,13 @@ def ai_assistant(request):
     if not raw_message:
         return Response(
             {'error': 'message field is required.'},
+            status=http_status.HTTP_400_BAD_REQUEST,
+        )
+    # Cap the input. Prompt size drives token cost on a metered free tier, and
+    # an unbounded field is also an unbounded TextField write per turn.
+    if len(raw_message) > MAX_MESSAGE_LENGTH:
+        return Response(
+            {'error': f'message must be {MAX_MESSAGE_LENGTH} characters or fewer.'},
             status=http_status.HTTP_400_BAD_REQUEST,
         )
 
