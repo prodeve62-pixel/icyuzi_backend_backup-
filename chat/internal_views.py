@@ -119,9 +119,61 @@ def _clean_str(value) -> str:
 _STOPWORDS = frozenset({
     'a', 'an', 'the', 'and', 'or', 'for', 'with', 'in', 'on', 'at', 'to', 'of',
     'me', 'my', 'i', 'is', 'are', 'some', 'any', 'good', 'best', 'cheap',
-    'want', 'need', 'find', 'show', 'get', 'buy', 'looking', 'under', 'below',
-    'rwf', 'francs', 'price', 'new',
+    'cheaper', 'cheapest', 'affordable', 'budget', 'expensive', 'premium',
+    'better', 'nice', 'other', 'another', 'different', 'alternative', 'similar',
+    'option', 'options', 'want', 'need', 'find', 'show', 'get', 'buy',
+    'looking', 'under', 'below', 'above', 'around', 'about', 'than', 'less',
+    'more', 'rwf', 'francs', 'price', 'new',
 })
+
+
+def _strip_refinement_words(query):
+    """Reduce a query to its product nouns.
+
+    "cheap hotel room" → "hotel room". Used as a final retry so a refinement
+    word the model failed to convert into a price filter doesn't produce a
+    false "we don't stock that".
+    """
+    import re
+
+    tokens = [
+        t for t in re.findall(r'[a-z0-9]+', (query or '').lower())
+        if t not in _STOPWORDS and not t.isdigit() and len(t) > 1
+    ]
+    return ' '.join(tokens)
+
+
+def _resolve_category(name):
+    """Map a requested category name to a real one, or None.
+
+    Models invent plausible-sounding categories ("Hotels" when the catalogue
+    calls it "Accommodation"). Passing that straight into the filter matches
+    nothing and the shopper is told the marketplace has no hotel rooms, which
+    is false. So an unrecognised category is dropped rather than applied —
+    the search still works without it.
+
+    Returns (resolved_name, was_recognised).
+    """
+    requested = _clean_str(name)
+    if not requested:
+        return None, True
+
+    from products.models import Category
+
+    names = list(Category.objects.values_list('name_en', flat=True))
+    lowered = requested.lower()
+
+    for actual in names:
+        if (actual or '').lower() == lowered:
+            return actual, True
+    # Substring either way: "Electronic" → "Electronics", "Hotel Rooms" → no match.
+    for actual in names:
+        low = (actual or '').lower()
+        if low and (low in lowered or lowered in low):
+            return actual, True
+
+    logger.info('Dropping unrecognised category filter %r (known: %s)', requested, names)
+    return None, False
 
 
 def _token_search(query, *, min_price=None, max_price=None, category=None, limit=DEFAULT_LIMIT,
@@ -204,15 +256,21 @@ def search_products(request):
         return Response({'found': 0, 'products': [],
                          'message': 'A search query is required.'})
 
+    # Drop a category the catalogue doesn't have rather than filtering to zero.
+    category, category_ok = _resolve_category(body.get('category'))
+    min_price = _as_int(body.get('min_price'))
+    max_price = _as_int(body.get('max_price'))
+    limit = _as_limit(body.get('limit'))
+
     results = hybrid.hybrid_search(
         query,
         language='rw' if _clean_str(body.get('language')) == 'rw' else 'en',
         user=None,  # service-to-service call has no end user to personalise for
         location=_clean_str(body.get('location')) or None,
-        min_price=_as_int(body.get('min_price')),
-        max_price=_as_int(body.get('max_price')),
-        category=_clean_str(body.get('category')) or None,
-        limit=_as_limit(body.get('limit')),
+        min_price=min_price,
+        max_price=max_price,
+        category=category,
+        limit=limit,
         request=request,
     )
 
@@ -223,34 +281,42 @@ def search_products(request):
     # ("Philips blender" vs "Philips Kitchen Blender 600W").
     if not results:
         fallback = tools.search_products(
-            query,
-            min_price=_as_int(body.get('min_price')),
-            max_price=_as_int(body.get('max_price')),
-            category=_clean_str(body.get('category')) or None,
-            request=request,
+            query, min_price=min_price, max_price=max_price,
+            category=category, request=request,
         )
         results = fallback.get('data') or []
 
     if not results:
         results = _token_search(
-            query,
-            min_price=_as_int(body.get('min_price')),
-            max_price=_as_int(body.get('max_price')),
-            category=_clean_str(body.get('category')) or None,
-            limit=_as_limit(body.get('limit')),
-            request=request,
+            query, min_price=min_price, max_price=max_price,
+            category=category, limit=limit, request=request,
         )
 
-    return Response({
-        'found': len(results),
-        'products': results,
-        'message': (
-            f"Found {len(results)} product(s) matching '{query}'."
-            if results else
-            f"No products on Icyuzi Market matched '{query}'. "
-            "The marketplace may not stock it yet, or it may be listed under another name."
-        ),
-    })
+    # Last resort: retry on the product nouns alone. Shoppers say "a cheap
+    # hotel room" and models pass that through verbatim, but "cheap" is a
+    # filter, not a product — searching for it literally finds nothing.
+    stripped = _strip_refinement_words(query)
+    if not results and stripped and stripped != query.lower():
+        results = _token_search(
+            stripped, min_price=min_price, max_price=max_price,
+            category=category, limit=limit, request=request,
+        )
+
+    message = (
+        f"Found {len(results)} product(s) matching '{query}'."
+        if results else
+        f"No products on Icyuzi Market matched '{query}'. "
+        "The marketplace may not stock it yet, or it may be listed under another name."
+    )
+    if not category_ok:
+        # Tell the model why its filter vanished, so it stops re-sending it.
+        message += (
+            f" (Note: '{_clean_str(body.get('category'))}' is not a category on "
+            'Icyuzi Market, so that filter was ignored. Call list_categories to '
+            'see the real ones.)'
+        )
+
+    return Response({'found': len(results), 'products': results, 'message': message})
 
 
 @internal_endpoint
@@ -417,8 +483,9 @@ def recommendations(request):
     products so a bare "what's good under 50,000?" still gets an answer.
     """
     body = _payload(request)
-    category = _clean_str(body.get('category')) or None
-    query = _clean_str(body.get('query')) or category or ''
+    # Same guard as search: an invented category must not zero the results.
+    category, _ = _resolve_category(body.get('category'))
+    query = _strip_refinement_words(_clean_str(body.get('query'))) or category or ''
     min_price = _as_int(body.get('min_price'))
     max_price = _as_int(body.get('max_price'))
     limit = _as_limit(body.get('limit'))

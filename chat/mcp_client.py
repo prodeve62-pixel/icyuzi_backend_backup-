@@ -180,7 +180,13 @@ def _coerce_value(value, spec: dict):
 
 
 def _coerce_arguments(tool_name: str, arguments: dict, specs: list[dict]) -> dict:
-    """Coerce a tool call's arguments against that tool's declared schema."""
+    """Coerce a tool call's arguments against that tool's declared schema.
+
+    Also drops arguments the tool doesn't declare. MCP validates strictly, so
+    one invented keyword fails the entire call — a model adding a plausible
+    `sort_by` would lose the whole search rather than just that preference.
+    Dropping it costs nothing and keeps the lookup.
+    """
     schema = next(
         (s['function'].get('parameters') or {} for s in specs
          if s['function']['name'] == tool_name),
@@ -189,10 +195,18 @@ def _coerce_arguments(tool_name: str, arguments: dict, specs: list[dict]) -> dic
     if not schema:
         return arguments
     properties = schema.get('properties') or {}
-    return {
-        key: _coerce_value(value, properties[key]) if key in properties else value
-        for key, value in (arguments or {}).items()
-    }
+    if not properties:
+        return arguments
+
+    cleaned, dropped = {}, []
+    for key, value in (arguments or {}).items():
+        if key in properties:
+            cleaned[key] = _coerce_value(value, properties[key])
+        else:
+            dropped.append(key)
+    if dropped:
+        logger.info('Dropped unsupported argument(s) %s from %s', dropped, tool_name)
+    return cleaned
 
 
 def _unwrap(result) -> dict:

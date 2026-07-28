@@ -39,6 +39,27 @@ MAX_HISTORY_TURNS = 8
 # Guard against a tool result blowing the prompt budget.
 MAX_TOOL_RESULT_CHARS = 6000
 
+# Words that refine a search rather than name a product. Stripped when we
+# record what the shopper is shopping for, so "a cheaper hotel room" is
+# remembered as "hotel room" and the next turn doesn't search for the word
+# "cheaper".
+_REFINEMENT_WORDS = frozenset({
+    'cheap', 'cheaper', 'cheapest', 'affordable', 'budget', 'low', 'lower',
+    'expensive', 'premium', 'better', 'best', 'good', 'nice', 'other', 'another',
+    'different', 'alternative', 'similar', 'more', 'less', 'any', 'some',
+    'option', 'options', 'one', 'ones', 'thing', 'things', 'item', 'items',
+    'show', 'find', 'need', 'want', 'looking', 'give', 'get', 'me', 'my', 'i',
+    'a', 'an', 'the', 'for', 'with', 'in', 'on', 'at', 'to', 'of', 'and', 'or',
+    'under', 'below', 'above', 'around', 'about', 'than', 'please', 'rwf',
+    # Bare follow-ups. Without these, "anything else?" would be recorded as the
+    # subject and the next turn would search for the literal words.
+    'anything', 'something', 'everything', 'else', 'others', 'available',
+    'there', 'that', 'this', 'these', 'those', 'it', 'them', 'what', 'which',
+    'is', 'are', 'do', 'does', 'you', 'have', 'has', 'can', 'could', 'would',
+    'sell', 'sells', 'selling', 'buy', 'see', 'like', 'also', 'too', 'much',
+    'many', 'up', 'down', 'from', 'by', 'but', 'not', 'no', 'yes', 'ok',
+})
+
 # Tool-calling instructions layered on top of the shared grounding rules in
 # services/ai_service.py::SYSTEM_PROMPT (never invent products, RWF prices,
 # mirror the shopper's language, no raw JSON). Those rules are already correct;
@@ -52,6 +73,19 @@ TOOL_SYSTEM_PROMPT = ai_service.SYSTEM_PROMPT + (
     "vaguely — 'these two blenders', 'the phones you showed me', 'that shoe' — "
     "search for them and work with the best matches. Only ask the shopper to "
     "clarify if a search actually comes back empty or genuinely ambiguous.\n"
+    "- STAY ON SUBJECT. A follow-up like 'a cheaper option', 'anything else?', "
+    "'what about in Kigali?' or 'around 20,000' refines the SAME thing the "
+    "shopper was already looking for. Keep searching for that subject and only "
+    "change the filters. Never switch to a different kind of product unless the "
+    "shopper clearly names one.\n"
+    "- Put only the product itself in `query`. Words like cheap, cheapest, "
+    "affordable, better, best and other are not products — express them as "
+    "`max_price`/`min_price` or by sorting the results you get back. Searching "
+    "for 'cheap hotel room' finds nothing; search 'hotel room' with a "
+    "`max_price` instead.\n"
+    "- Only pass `category` if it is one that `list_categories` returned. "
+    "Guessing a category name silently filters everything out. When unsure, "
+    "leave it off — the search works fine without it.\n"
     "- To compare items whose IDs you don't know, search for them first, then "
     "call the comparison tool with the IDs the search returned.\n"
     "- When a search returns nothing, try one broader or differently-worded "
@@ -68,6 +102,85 @@ class AgentUnavailable(Exception):
     """The agentic path can't run — the caller must fall back."""
 
 
+# ─── Conversation subject memory ───────────────────────────────────────── #
+#
+# Left to itself, the model re-derives "what are we shopping for?" from
+# truncated prose on every turn, and drifts: ask about hotel rooms, say "a
+# cheap option", and it can come back with books. The rule-based pipeline
+# never had this problem because it explicitly inherited the previous product
+# keyword (chat/views.py::_inherit_product_from_history). This is the same
+# idea for the tool-calling path — the subject is recorded on the session and
+# fed back as an authoritative instruction, not left to inference.
+
+def _subject_from_query(query: str) -> str:
+    """Reduce a search query to the product subject it names.
+
+    Drops refinement words so "cheap hotel room in Kigali" is remembered as
+    "hotel room in kigali" — the thing being shopped for, not how it was
+    being narrowed this turn.
+    """
+    import re
+
+    tokens = [
+        t for t in re.findall(r"[\w']+", (query or '').lower())
+        if t not in _REFINEMENT_WORDS and not t.isdigit() and len(t) > 1
+    ]
+    return ' '.join(tokens).strip()
+
+
+def remembered_subject(session) -> str:
+    """What the shopper is currently shopping for, per the session."""
+    if session is None:
+        return ''
+    prefs = session.preferences if isinstance(session.preferences, dict) else {}
+    return (prefs.get('subject') or '').strip()
+
+
+def record_subject(session, tool_calls) -> str:
+    """Persist the subject of this turn's searches onto the session.
+
+    Only search-shaped tools carry a subject; a bare `compare_products` or
+    `list_categories` call refines what we already knew, so an existing
+    subject survives rather than being wiped.
+    """
+    if session is None:
+        return ''
+
+    subject = ''
+    for call in tool_calls or []:
+        if call.get('tool') not in ('search_products', 'get_recommendations', 'find_shops'):
+            continue
+        candidate = _subject_from_query((call.get('arguments') or {}).get('query') or '')
+        if candidate:
+            subject = candidate
+            break
+
+    if not subject:
+        return remembered_subject(session)
+
+    prefs = dict(session.preferences) if isinstance(session.preferences, dict) else {}
+    if prefs.get('subject') == subject:
+        return subject
+    prefs['subject'] = subject
+    session.preferences = prefs
+    try:
+        session.save(update_fields=['preferences'])
+    except Exception as exc:  # never fail a reply over memory bookkeeping
+        logger.warning('Could not persist chat subject: %s', exc)
+    return subject
+
+
+def _subject_note(subject: str) -> str:
+    """The instruction that keeps a follow-up on topic."""
+    return (
+        f'CONVERSATION CONTEXT: the shopper is currently looking for "{subject}". '
+        'Unless this message clearly names something different, it refines that '
+        f'same search — keep searching for "{subject}" and adjust only the '
+        'filters (price, location, category). Do not switch to a different kind '
+        'of product.'
+    )
+
+
 @dataclass
 class AgentTurn:
     """One completed turn. Fields after `shops` are operator-facing only."""
@@ -75,8 +188,11 @@ class AgentTurn:
     text: str
     products: list = field(default_factory=list)
     shops: list = field(default_factory=list)
-    tool_calls: list = field(default_factory=list)   # [(name, args, result_summary)]
+    tool_calls: list = field(default_factory=list)   # [{tool, arguments, found, error}]
     rounds: int = 0
+    # What the shopper is shopping for, carried into the next turn so a
+    # follow-up like "a cheaper option" stays on topic.
+    subject: str = ''
     credential: Any = None
     attempts: int = 0
     latency_ms: int = 0
@@ -264,7 +380,21 @@ def run_turn(
         'Reply in Kinyarwanda.' if language == 'rw'
         else 'Reply in English.' if language == 'en' else ''
     )
-    messages: list[dict] = [{'role': 'system', 'content': TOOL_SYSTEM_PROMPT}]
+    # Pin the running subject so a refinement ("a cheap option") narrows the
+    # current search instead of starting an unrelated one.
+    #
+    # This goes in the leading system prompt, NOT as a system message after the
+    # history. Several providers reject a system turn once the conversation has
+    # started — Mistral answers 400 "Unexpected role 'system' after role
+    # 'assistant'" — which would silently knock those models out of the pool.
+    subject = remembered_subject(session)
+    system_prompt = TOOL_SYSTEM_PROMPT
+    if subject:
+        system_prompt = f'{TOOL_SYSTEM_PROMPT}\n\n{_subject_note(subject)}'
+        if on_event:
+            on_event('subject', subject)
+
+    messages: list[dict] = [{'role': 'system', 'content': system_prompt}]
     messages.extend(_history_messages(history))
     messages.append({
         'role': 'user',
@@ -307,6 +437,7 @@ def run_turn(
                     text='', products=_dedupe_by_id(products), shops=_dedupe_by_id(shops),
                     tool_calls=executed, rounds=round_index - 1,
                     credential=credential, attempts=attempts, latency_ms=total_latency,
+                    subject=record_subject(session, executed),
                 )
             raise
 
@@ -328,6 +459,7 @@ def run_turn(
                 credential=credential,
                 attempts=attempts,
                 latency_ms=total_latency,
+                subject=record_subject(session, executed),
             )
 
         parsed = [_parse_tool_call(tc) for tc in result.tool_calls]
@@ -369,4 +501,5 @@ def run_turn(
         credential=credential,
         attempts=attempts,
         latency_ms=total_latency,
+        subject=record_subject(session, executed),
     )
