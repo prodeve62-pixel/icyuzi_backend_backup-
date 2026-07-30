@@ -6,6 +6,7 @@ from .views import (
     approve_subscription, reject_subscription,
     get_all_subscriptions, get_finance_stats, get_admin_stats, get_all_users, get_all_vendors,
     approve_vendor, toggle_vendor_verify, toggle_vendor_featured, manage_vendor, update_subscription_status,
+    bulk_vendor_action,
     revoke_subscription,
     apply_for_vendor, my_shop, user_settings,
     get_staff_list, update_staff_role,
@@ -50,6 +51,9 @@ urlpatterns = [
     path('admin/stats/', get_admin_stats, name='admin_stats'),
     path('admin/users/', get_all_users, name='admin_users'),
     path('admin/vendors/', get_all_vendors, name='admin_vendors'),
+    # Must stay above the <int:vendor_id> routes — 'bulk-action' isn't an int so
+    # the converter wouldn't match it, but keeping it first documents intent.
+    path('admin/vendors/bulk-action/', bulk_vendor_action, name='bulk_vendor_action'),
     path('admin/vendors/<int:vendor_id>/approve/', approve_vendor, name='approve_vendor'),
     path('admin/vendors/<int:vendor_id>/toggle-verify/', toggle_vendor_verify, name='toggle_vendor_verify'),
     path('admin/vendors/<int:vendor_id>/toggle-featured/', toggle_vendor_featured, name='toggle_vendor_featured'),

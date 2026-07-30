@@ -1327,6 +1327,233 @@ def manage_vendor(request, vendor_id):
         )
 
 
+# Bulk-action verbs accepted by bulk_vendor_action(). Kept as a module-level
+# constant so the error message can list them and tests can import it.
+VENDOR_BULK_ACTIONS = (
+    'approve', 'unapprove',
+    'feature', 'unfeature',
+    'verify', 'unverify',
+    'grant_trial', 'extend', 'expire',
+    'set_tier', 'delete',
+)
+
+# Ceiling on a single grant_trial / extend call. An admin fat-fingering an
+# extra digit shouldn't hand out a decade of free service.
+MAX_GRANT_DAYS = 730
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminRole])
+def bulk_vendor_action(request):
+    """
+    Admin only — run one action over a set of stores in a single request.
+
+    POST /api/users/admin/vendors/bulk-action/
+        {
+          "action": "approve|unapprove|feature|unfeature|verify|unverify|
+                     grant_trial|extend|expire|set_tier|delete",
+          "ids": [1, 2, 3],          # VendorProfile PKs
+          "days": 30,                # grant_trial / extend
+          "tier": "REGULAR|PREMIUM"  # set_tier
+        }
+
+    Returns { "action", "affected", "detail", "vendors": [...] } where
+    `vendors` is the re-serialized set so the admin table can patch its rows
+    without a full re-fetch. `delete` returns an empty `vendors` list.
+
+    Every branch runs inside one transaction: a partially applied bulk action
+    is worse than a failed one, because the admin can't tell which half landed.
+    """
+    from django.db import transaction, close_old_connections
+
+    close_old_connections()
+
+    action_name = (request.data.get('action') or '').strip().lower()
+    ids = request.data.get('ids') or []
+
+    if action_name not in VENDOR_BULK_ACTIONS:
+        return Response(
+            {'detail': f'Unknown action. Expected one of: {", ".join(VENDOR_BULK_ACTIONS)}.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not isinstance(ids, list) or not ids:
+        return Response({'detail': 'No store ids provided.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        ids = [int(i) for i in ids]
+    except (TypeError, ValueError):
+        return Response({'detail': 'ids must be integers.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    qs = VendorProfile.objects.select_related('user').filter(id__in=ids)
+    found = qs.count()
+    if not found:
+        return Response({'detail': 'No matching stores found.'},
+                        status=status.HTTP_404_NOT_FOUND)
+
+    today = timezone.now().date()
+
+    def _days():
+        """Validated day count for grant_trial / extend. Returns (days, error)."""
+        raw = request.data.get('days')
+        try:
+            days = int(raw) if raw not in (None, '') else 30
+        except (TypeError, ValueError):
+            return None, Response({'detail': 'days must be an integer.'},
+                                  status=status.HTTP_400_BAD_REQUEST)
+        if days < 1:
+            return None, Response({'detail': 'days must be >= 1.'},
+                                  status=status.HTTP_400_BAD_REQUEST)
+        if days > MAX_GRANT_DAYS:
+            return None, Response({'detail': f'days must be <= {MAX_GRANT_DAYS}.'},
+                                  status=status.HTTP_400_BAD_REQUEST)
+        return days, None
+
+    def _extend_expiry(vendor, days):
+        """
+        Push a store's subscription_expiry out by `days`.
+
+        Mirrors VendorSubscription.approve(): time the vendor already has is
+        never taken away, so a store with a live expiry is extended from that
+        date and a lapsed / brand-new one starts counting from today.
+        """
+        existing = vendor.subscription_expiry
+        base = existing if (existing and existing > today) else today
+        return base + timedelta(days=days)
+
+    try:
+        with transaction.atomic():
+            if action_name == 'approve':
+                affected = qs.update(is_approved=True)
+                detail = f'{affected} store(s) approved.'
+
+            elif action_name == 'unapprove':
+                affected = qs.update(is_approved=False)
+                detail = f'{affected} store(s) un-approved.'
+
+            elif action_name == 'feature':
+                affected = qs.update(is_featured=True)
+                detail = f'{affected} store(s) featured.'
+
+            elif action_name == 'unfeature':
+                affected = qs.update(is_featured=False)
+                detail = f'{affected} store(s) un-featured.'
+
+            elif action_name in ('verify', 'unverify'):
+                # The Verified badge lives on User, not VendorProfile.
+                new_value = action_name == 'verify'
+                affected = User.objects.filter(
+                    id__in=list(qs.values_list('user_id', flat=True))
+                ).update(is_verified=new_value)
+                detail = (f'{affected} store owner(s) '
+                          f'{"verified" if new_value else "un-verified"}.')
+
+            elif action_name == 'grant_trial':
+                days, err = _days()
+                if err:
+                    return err
+                affected = 0
+                for vendor in qs:
+                    expiry = _extend_expiry(vendor, days)
+                    # A FREE_TRIAL row is what makes billing_status report
+                    # "Trial" instead of "Premium" — see
+                    # VendorProfileSerializer.get_billing_status().
+                    VendorSubscription.objects.create(
+                        vendor=vendor,
+                        package='FREE_TRIAL',
+                        months=1,
+                        amount=0,
+                        status='APPROVED',
+                        is_active=True,
+                        start_date=today,
+                        end_date=expiry,
+                        approved_by=request.user,
+                        approved_at=timezone.now(),
+                        payment_message=f'Admin-granted {days}-day free trial.',
+                    )
+                    vendor.is_approved = True
+                    vendor.subscription_expiry = expiry
+                    vendor.save(update_fields=['is_approved', 'subscription_expiry'])
+                    affected += 1
+                detail = f'{affected} store(s) granted a {days}-day free trial.'
+
+            elif action_name == 'extend':
+                days, err = _days()
+                if err:
+                    return err
+                affected = 0
+                for vendor in qs:
+                    vendor.subscription_expiry = _extend_expiry(vendor, days)
+                    vendor.is_approved = True
+                    vendor.save(update_fields=['is_approved', 'subscription_expiry'])
+                    affected += 1
+                detail = f'{affected} store(s) extended by {days} day(s).'
+
+            elif action_name == 'expire':
+                # Mirrors revoke_subscription(): null the expiry so every
+                # is_active_subscription / public-shop check flips false now,
+                # and stand down the active subscription rows behind it —
+                # otherwise the next serializer read still reports "Premium".
+                vendor_ids = list(qs.values_list('id', flat=True))
+                VendorSubscription.objects.filter(
+                    vendor_id__in=vendor_ids, is_active=True,
+                ).update(is_active=False, end_date=None)
+                affected = qs.update(subscription_expiry=None)
+                detail = f'{affected} store(s) moved to the expired state.'
+
+            elif action_name == 'set_tier':
+                tier = (request.data.get('tier') or '').strip().upper()
+                valid_tiers = [t[0] for t in VendorProfile.TIER_CHOICES]
+                if tier not in valid_tiers:
+                    return Response(
+                        {'detail': f'tier must be one of: {", ".join(valid_tiers)}.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                affected = qs.update(vendor_tier=tier)
+                detail = f'{affected} store(s) set to the {tier} tier.'
+
+            else:  # delete
+                # Deleting the User cascades to the profile, products and
+                # subscriptions — same path as manage_vendor's DELETE.
+                user_ids = list(qs.values_list('user_id', flat=True))
+                affected = found
+                User.objects.filter(id__in=user_ids).delete()
+                detail = f'{affected} store(s) deleted.'
+                return Response({
+                    'action': action_name,
+                    'affected': affected,
+                    'detail': detail,
+                    'vendors': [],
+                })
+    except Exception as exc:
+        logger.exception('Vendor bulk action %r failed', action_name)
+        return Response({'detail': str(exc)},
+                        status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    # Re-read from the DB so computed fields (billing_status,
+    # subscription_status, is_active_subscription) reflect the write above.
+    refreshed = VendorProfile.objects.select_related(
+        'user', 'province', 'district', 'sector', 'category'
+    ).prefetch_related('subscriptions').annotate(
+        product_count=Count(
+            'user__products',
+            filter=Q(user__products__is_active=True),
+            distinct=True,
+        ),
+        total_views=_shop_total_views_expr(),
+    ).filter(id__in=ids)
+
+    return Response({
+        'action': action_name,
+        'affected': affected,
+        'detail': detail,
+        'vendors': VendorProfileSerializer(
+            refreshed, many=True, context={'request': request}
+        ).data,
+    })
+
+
 # ============= PASSWORD RESET VIEWS =============
 
 def _get_reset_cache_key(email, code):
