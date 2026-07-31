@@ -15,7 +15,7 @@ from django.conf import settings as dj_settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db.models import Count, DecimalField, F, Q, Sum
-from django.db.models.functions import Coalesce, TruncDate
+from django.db.models.functions import Coalesce, TruncDate, TruncMonth, TruncWeek
 from django.utils import timezone
 from rest_framework import status as drf_status
 from rest_framework.decorators import api_view, permission_classes
@@ -161,6 +161,72 @@ def _whatsapp_clicks_total():
     return max(int(total), 0)
 
 
+_TRUNC_BY_GROUP = {'day': TruncDate, 'week': TruncWeek, 'month': TruncMonth}
+_GROUP_ORDER = ['day', 'week', 'month']
+# Above this, a line chart is unreadable and the payload is pointless — the
+# granularity is stepped down (day → week → month) until it fits.
+_MAX_BUCKETS = 120
+
+
+def _bucket_count(start_d, end_d, group_by):
+    days = (end_d - start_d).days + 1
+    if group_by == 'week':
+        return days // 7 + 1
+    if group_by == 'month':
+        return (end_d.year - start_d.year) * 12 + (end_d.month - start_d.month) + 1
+    return days
+
+
+def _parse_group_by(request, curr_start, curr_end):
+    """
+    Chart granularity: 'day' | 'week' | 'month'.
+
+    The caller's choice is honoured unless the window is long enough that it
+    would blow past _MAX_BUCKETS, in which case we coarsen it. Anything
+    unrecognised (including 'auto') starts at 'day' and coarsens the same way,
+    so a 12-month range returns ~52 weekly points instead of 365 daily ones.
+    """
+    requested = (request.query_params.get('group_by') or '').strip().lower()
+    idx = _GROUP_ORDER.index(requested) if requested in _GROUP_ORDER else 0
+    start_d, end_d = curr_start.date(), curr_end.date()
+    while idx < len(_GROUP_ORDER) - 1 and _bucket_count(start_d, end_d, _GROUP_ORDER[idx]) > _MAX_BUCKETS:
+        idx += 1
+    return _GROUP_ORDER[idx]
+
+
+def _as_date(value):
+    """TruncWeek/TruncMonth hand back datetimes; TruncDate hands back dates."""
+    return value.date() if hasattr(value, 'date') else value
+
+
+def _buckets(start_d, end_d, group_by):
+    """Every bucket start in the window, so gaps render as zeroes."""
+    if group_by == 'month':
+        cur = start_d.replace(day=1)
+        while cur <= end_d:
+            yield cur
+            cur = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
+        return
+    if group_by == 'week':
+        cur = start_d - timedelta(days=start_d.weekday())  # Monday, like TruncWeek
+        while cur <= end_d:
+            yield cur
+            cur += timedelta(days=7)
+        return
+    cur = start_d
+    while cur <= end_d:
+        yield cur
+        cur += timedelta(days=1)
+
+
+def _bucket_label(d, group_by):
+    if group_by == 'month':
+        return d.strftime('%b %Y')
+    if group_by == 'week':
+        return d.strftime('%d %b')
+    return d.strftime('%b %d')
+
+
 def _orders_in(start, end, *, source=None):
     """Distinct order count via OrderItem (project rule: see CLAUDE.md
     Analytics Counting Pattern)."""
@@ -270,13 +336,16 @@ def dashboard_timeseries(request):
     if err:
         return err
 
+    group_by = _parse_group_by(request, curr_start, curr_end)
+    trunc = _TRUNC_BY_GROUP[group_by]
+
     def build():
         order_rows = (
             OrderItem.objects.filter(
                 order__created_at__gte=curr_start,
                 order__created_at__lte=curr_end,
             )
-            .annotate(day=TruncDate('order__created_at'))
+            .annotate(day=trunc('order__created_at'))
             .values('day')
             .annotate(
                 system_orders=Count(
@@ -291,25 +360,22 @@ def dashboard_timeseries(request):
                 ),
             )
         )
-        by_day = {r['day']: r for r in order_rows}
+        by_day = {_as_date(r['day']): r for r in order_rows}
 
         user_rows = (
             User.objects
             .filter(date_joined__gte=curr_start, date_joined__lte=curr_end)
-            .annotate(day=TruncDate('date_joined'))
+            .annotate(day=trunc('date_joined'))
             .values('day')
             .annotate(c=Count('id'))
         )
-        users_by_day = {r['day']: r['c'] for r in user_rows}
+        users_by_day = {_as_date(r['day']): r['c'] for r in user_rows}
 
         out = []
-        start_d = curr_start.date()
-        end_d = curr_end.date()
-        for i in range((end_d - start_d).days + 1):
-            d = start_d + timedelta(days=i)
+        for d in _buckets(curr_start.date(), curr_end.date(), group_by):
             row = by_day.get(d) or {}
             out.append({
-                'date': d.strftime('%b %d'),
+                'date': _bucket_label(d, group_by),
                 'system_orders': row.get('system_orders', 0) or 0,
                 'whatsapp_orders': row.get('whatsapp_orders', 0) or 0,
                 # No per-day click model — return 0 so the chart renders a flat
