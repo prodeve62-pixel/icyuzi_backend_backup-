@@ -185,6 +185,37 @@ class VendorProfile(models.Model):
         help_text='Direct booking / reservation URL. Used for hotels and restaurants.',
     )
 
+    # ── Storefront presentation ──────────────────────────────────────────
+    # Everything below is optional and drives the premium shop-details page.
+    # Each field is rendered ONLY when set — an empty slogan means no slogan
+    # line, a blank video_url means the whole video section disappears.
+    slogan_en = models.CharField(
+        max_length=140, blank=True, default='',
+        help_text='Short tagline under the shop name, e.g. "Authentic Rwandan sportswear".',
+    )
+    slogan_rw = models.CharField(max_length=140, blank=True, default='')
+    founded_year = models.PositiveIntegerField(
+        null=True, blank=True,
+        help_text='Year the business started. Renders as "Since 2021" in the hero.',
+    )
+    email_public = models.EmailField(
+        blank=True, default='',
+        help_text='Contact email shown publicly on the storefront. Falls back to the account email when blank.',
+    )
+    # Store intro / commercial / behind-the-scenes video. Any URL the frontend
+    # can embed (YouTube, Vimeo) or play directly (mp4 on R2).
+    video_url = models.URLField(max_length=500, blank=True, default='')
+    video_title_en = models.CharField(max_length=120, blank=True, default='')
+    video_title_rw = models.CharField(max_length=120, blank=True, default='')
+    video_thumbnail = models.ImageField(upload_to='vendors/videos/', blank=True, null=True)
+    # Comma-separated payment method labels, e.g. "MTN MoMo, Airtel Money, Cash".
+    payment_methods = models.CharField(max_length=200, blank=True, default='')
+    # Free-text coverage note, e.g. "Free delivery within Kigali, 2–3 days countrywide".
+    delivery_coverage_en = models.TextField(blank=True, default='')
+    delivery_coverage_rw = models.TextField(blank=True, default='')
+    # Opt-in: renders the newsletter subscribe box at the bottom of the storefront.
+    newsletter_enabled = models.BooleanField(default=False)
+
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
 
@@ -618,3 +649,283 @@ class UserSettings(models.Model):
         """Return (creating if needed) the settings row for `user`."""
         obj, _ = cls.objects.get_or_create(user=user)
         return obj
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  Storefront content models
+# ═══════════════════════════════════════════════════════════════════════════
+# Everything below powers the public shop-details page (/@handle,
+# /store/<handle>). The storefront is deliberately 100% data-driven: the
+# frontend renders a section ONLY when its collection comes back non-empty,
+# so a vendor who has not uploaded a video simply has no video section.
+#
+# All of these hang off VendorProfile and are served in one shot by
+# GET /api/shops/<pk>/storefront/ (see products/storefront.py).
+
+
+class VendorGalleryImage(models.Model):
+    """One photo in the shop's gallery — storefront, warehouse, team, event…
+
+    Rendered as a masonry grid with a lightbox on the shop detail page.
+    Vendors upload these from the shop editor; admins can also manage them
+    from the Django admin inline.
+    """
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='gallery_images',
+    )
+    image = models.ImageField(upload_to='vendors/gallery/')
+    caption_en = models.CharField(max_length=140, blank=True, default='')
+    caption_rw = models.CharField(max_length=140, blank=True, default='')
+    order = models.PositiveIntegerField(default=0, help_text='Lower = displayed first.')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Vendor Gallery Image'
+        verbose_name_plural = 'Vendor Gallery Images'
+
+    def __str__(self):
+        return f'{self.vendor.shop_name} — gallery #{self.pk}'
+
+
+class VendorFaq(models.Model):
+    """Bilingual shop-level FAQ row, rendered as an accordion.
+
+    Distinct from products.ServiceFaq, which is scoped to a single service.
+    """
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='faqs',
+    )
+    question_en = models.CharField(max_length=200, blank=True, default='')
+    answer_en = models.TextField(blank=True, default='')
+    question_rw = models.CharField(max_length=200, blank=True, default='')
+    answer_rw = models.TextField(blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Vendor FAQ'
+        verbose_name_plural = 'Vendor FAQs'
+
+    def __str__(self):
+        return (self.question_en or self.question_rw or 'FAQ')[:60]
+
+
+class VendorHighlight(models.Model):
+    """A "Why Choose Us" selling point.
+
+    ``icon`` is a stable slug, not a class name — the frontend maps it to a
+    react-icons component. Unknown slugs fall back to a generic check icon,
+    so adding a new slug here never breaks a deployed frontend.
+    """
+    ICON_CHOICES = (
+        ('SHIELD',    'Shield — authenticity / guarantee'),
+        ('TRUCK',     'Truck — delivery'),
+        ('MEDAL',     'Medal — quality / top rated'),
+        ('HEADSET',   'Headset — customer support'),
+        ('LOCK',      'Lock — secure payment'),
+        ('CLOCK',     'Clock — fast response'),
+        ('UNDO',      'Undo — easy returns'),
+        ('TAG',       'Tag — best price'),
+        ('CERTIFICATE', 'Certificate — warranty'),
+        ('LEAF',      'Leaf — natural / organic'),
+        ('TOOLS',     'Tools — installation / service'),
+        ('CHECK',     'Check — generic'),
+    )
+
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='highlights',
+    )
+    icon = models.CharField(max_length=20, choices=ICON_CHOICES, default='CHECK')
+    title_en = models.CharField(max_length=80, blank=True, default='')
+    title_rw = models.CharField(max_length=80, blank=True, default='')
+    subtitle_en = models.CharField(max_length=140, blank=True, default='')
+    subtitle_rw = models.CharField(max_length=140, blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Vendor Highlight (Why Choose Us)'
+        verbose_name_plural = 'Vendor Highlights (Why Choose Us)'
+
+    def __str__(self):
+        return (self.title_en or self.title_rw or self.icon)[:60]
+
+
+class VendorBusinessHour(models.Model):
+    """Opening hours for one weekday.
+
+    A vendor may define at most one row per weekday (enforced by the unique
+    constraint). ``is_closed`` wins over the times, so a closed Sunday is a
+    single row with is_closed=True and both times null.
+    """
+    DAY_CHOICES = (
+        (0, 'Monday'), (1, 'Tuesday'), (2, 'Wednesday'), (3, 'Thursday'),
+        (4, 'Friday'), (5, 'Saturday'), (6, 'Sunday'),
+    )
+
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='business_hours',
+    )
+    day = models.PositiveSmallIntegerField(choices=DAY_CHOICES)
+    opens_at = models.TimeField(null=True, blank=True)
+    closes_at = models.TimeField(null=True, blank=True)
+    is_closed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['day']
+        unique_together = [('vendor', 'day')]
+        verbose_name = 'Vendor Business Hour'
+        verbose_name_plural = 'Vendor Business Hours'
+
+    def __str__(self):
+        if self.is_closed:
+            return f'{self.get_day_display()}: Closed'
+        return f'{self.get_day_display()}: {self.opens_at}–{self.closes_at}'
+
+
+class VendorPolicy(models.Model):
+    """A single store policy paragraph — delivery, returns, warranty, etc.
+
+    Surfaced both in the Store Information block and the store footer.
+    """
+    KIND_CHOICES = (
+        ('DELIVERY', 'Delivery / Shipping'),
+        ('RETURNS',  'Returns & Refunds'),
+        ('WARRANTY', 'Warranty'),
+        ('PAYMENT',  'Payment Methods'),
+        ('PRIVACY',  'Privacy'),
+        ('TERMS',    'Terms & Conditions'),
+        ('OTHER',    'Other'),
+    )
+
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='policies',
+    )
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES, default='OTHER')
+    title_en = models.CharField(max_length=100, blank=True, default='')
+    title_rw = models.CharField(max_length=100, blank=True, default='')
+    body_en = models.TextField(blank=True, default='')
+    body_rw = models.TextField(blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Vendor Policy'
+        verbose_name_plural = 'Vendor Policies'
+
+    def __str__(self):
+        return f'{self.vendor.shop_name} — {self.get_kind_display()}'
+
+
+class VendorPromotion(models.Model):
+    """A time-boxed campaign: announcement strip or full promotional banner.
+
+    ``placement`` decides where it renders:
+      ANNOUNCEMENT — thin bar directly under the navbar (text + optional CTA)
+      BANNER       — full-width promotional card between product sections
+
+    A promotion is only served to the storefront when ``is_live`` is true:
+    is_active AND (starts_at is null or past) AND (ends_at is null or future).
+    ``ends_at`` also drives the frontend countdown timer — no separate field.
+    """
+    PLACEMENT_ANNOUNCEMENT = 'ANNOUNCEMENT'
+    PLACEMENT_BANNER = 'BANNER'
+    PLACEMENT_CHOICES = (
+        (PLACEMENT_ANNOUNCEMENT, 'Announcement bar'),
+        (PLACEMENT_BANNER, 'Promotional banner'),
+    )
+
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='promotions',
+    )
+    placement = models.CharField(
+        max_length=15, choices=PLACEMENT_CHOICES, default=PLACEMENT_BANNER,
+    )
+    badge_en = models.CharField(
+        max_length=40, blank=True, default='',
+        help_text='Small eyebrow label, e.g. "FLASH SALE".',
+    )
+    badge_rw = models.CharField(max_length=40, blank=True, default='')
+    title_en = models.CharField(max_length=120, blank=True, default='')
+    title_rw = models.CharField(max_length=120, blank=True, default='')
+    subtitle_en = models.CharField(max_length=200, blank=True, default='')
+    subtitle_rw = models.CharField(max_length=200, blank=True, default='')
+    image = models.ImageField(upload_to='vendors/promotions/', blank=True, null=True)
+    cta_label_en = models.CharField(max_length=40, blank=True, default='')
+    cta_label_rw = models.CharField(max_length=40, blank=True, default='')
+    cta_url = models.CharField(
+        max_length=500, blank=True, default='',
+        help_text='Absolute URL, or a relative path like /store/myshop#products.',
+    )
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text='Also drives the storefront countdown timer when set.',
+    )
+    is_active = models.BooleanField(default=True)
+    order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['order', '-created_at']
+        verbose_name = 'Vendor Promotion'
+        verbose_name_plural = 'Vendor Promotions'
+
+    def __str__(self):
+        return f'{self.vendor.shop_name} — {(self.title_en or self.title_rw or self.placement)[:40]}'
+
+    @property
+    def is_live(self):
+        if not self.is_active:
+            return False
+        now = timezone.now()
+        if self.starts_at and self.starts_at > now:
+            return False
+        if self.ends_at and self.ends_at <= now:
+            return False
+        return True
+
+
+class VendorFollower(models.Model):
+    """A customer following a shop. Drives the hero's "Followers" stat and
+    the Follow / Following toggle button.
+    """
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='followers',
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='followed_shops',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        unique_together = [('vendor', 'user')]
+        verbose_name = 'Vendor Follower'
+        verbose_name_plural = 'Vendor Followers'
+
+    def __str__(self):
+        return f'{self.user_id} follows {self.vendor_id}'
+
+
+class VendorNewsletterSubscriber(models.Model):
+    """An email captured by the storefront newsletter box.
+
+    Only reachable when the vendor has opted in via
+    ``VendorProfile.newsletter_enabled``.
+    """
+    vendor = models.ForeignKey(
+        VendorProfile, on_delete=models.CASCADE, related_name='newsletter_subscribers',
+    )
+    email = models.EmailField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        unique_together = [('vendor', 'email')]
+        verbose_name = 'Vendor Newsletter Subscriber'
+        verbose_name_plural = 'Vendor Newsletter Subscribers'
+
+    def __str__(self):
+        return f'{self.email} → {self.vendor_id}'

@@ -7,7 +7,10 @@ from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import DatabaseError, OperationalError
-from .models import VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink, UserSettings
+from .models import (
+    VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink,
+    UserSettings, VendorFollower,
+)
 from config.image_utils import safe_image_url
 
 User = get_user_model()
@@ -303,6 +306,14 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         write_only=True, required=False, allow_blank=True,
         help_text='JSON-encoded list of {platform, url, label?, order?} objects.',
     )
+    # ── Storefront presentation ──────────────────────────────────────────
+    # Scalars only. The heavy nested collections (gallery, FAQs, highlights,
+    # business hours, policies, promotions) are deliberately NOT here — they
+    # would fire six extra queries per shop on every /api/shops/ list page.
+    # They are served by GET /api/shops/<pk>/storefront/ instead.
+    video_thumbnail = serializers.SerializerMethodField()
+    follower_count = serializers.SerializerMethodField()
+    is_following = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -337,6 +348,13 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             # Multi-platform social presence. social_links is read-only;
             # social_links_data is the write-only JSON-string mirror.
             'social_links', 'social_links_data',
+            # Storefront presentation scalars — every one optional; the
+            # frontend hides the section it drives when blank/null.
+            'slogan_en', 'slogan_rw', 'founded_year', 'email_public',
+            'video_url', 'video_title_en', 'video_title_rw', 'video_thumbnail',
+            'payment_methods', 'delivery_coverage_en', 'delivery_coverage_rw',
+            'newsletter_enabled',
+            'follower_count', 'is_following',
         ]
         read_only_fields = [
             'id', 'user_id', 'is_approved', 'is_verified',
@@ -510,6 +528,43 @@ class VendorProfileSerializer(serializers.ModelSerializer):
                 return obj.cover_image.url
             except Exception:
                 return None
+
+    def get_video_thumbnail(self, obj):
+        try:
+            if not obj.video_thumbnail:
+                return None
+            return safe_image_url(obj.video_thumbnail, self.context.get('request'))
+        except Exception:
+            return None
+
+    def get_follower_count(self, obj):
+        """Number of customers following this shop.
+
+        Prefers a `follower_count` annotation when the view supplied one, so
+        list endpoints can avoid a per-row COUNT query.
+        """
+        annotated = getattr(obj, '_annotated_follower_count', None)
+        if annotated is not None:
+            return annotated
+        try:
+            return obj.followers.count()
+        except Exception:
+            return 0
+
+    def get_is_following(self, obj):
+        """True when the requesting user already follows this shop.
+
+        Always False for anonymous visitors — the Follow button then renders
+        in its "not yet following" state and prompts for login on tap.
+        """
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not (user and user.is_authenticated):
+            return False
+        try:
+            return VendorFollower.objects.filter(vendor=obj, user=user).exists()
+        except Exception:
+            return False
 
     def get_trial_expiry(self, obj):
         try:
