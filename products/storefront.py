@@ -59,6 +59,10 @@ from .serializers import ProductSerializer, VendorReviewSerializer
 # (/api/shops/by-shop/, /api/shops/<pk>/reviews/) as the visitor scrolls.
 FEATURED_LIMIT = 8
 LATEST_LIMIT = 12
+# Below this many visible products, the Featured / New Arrivals rails would
+# just repeat the grid sitting right under them. The grid alone is the
+# storefront for a shop this small, so both rails are suppressed.
+MIN_PRODUCTS_FOR_RAILS = 4
 REVIEW_PREVIEW_LIMIT = 6
 RELATED_STORE_LIMIT = 8
 NEW_PRODUCT_DAYS = 14
@@ -152,9 +156,17 @@ def _serialize_products(products, request, best_seller_ids, trending_ids):
 
 
 def _shop_products_qs(shop):
+    """Customer-facing product queryset for this shop.
+
+    Imageless products are excluded, matching what the storefront's paginated
+    grid asks for with `?require_images=true`. Without this the Featured and
+    New Arrivals rails would surface a product mid-upload as a blank card while
+    the grid below correctly hid it.
+    """
     return (
         Product.objects
-        .filter(vendor_id=shop.user_id, is_active=True)
+        .filter(vendor_id=shop.user_id, is_active=True, images__isnull=False)
+        .distinct()
         .select_related('vendor', 'vendor__vendor_profile', 'category')
         .prefetch_related('images')
     )
@@ -190,11 +202,15 @@ def _store_categories(shop, request):
     from config.image_utils import safe_image_url
     from .models import Category
 
+    # Counted off a clean queryset rather than _shop_products_qs(): that one
+    # carries a .distinct() and a join to `images`, and the join fans a product
+    # with N images into N rows. Count(distinct=True) collapses them back.
     counts = dict(
-        _shop_products_qs(shop)
+        Product.objects
+        .filter(vendor_id=shop.user_id, is_active=True, images__isnull=False)
         .exclude(category__isnull=True)
-        .values_list('category_id')
-        .annotate(n=Count('id'))
+        .values('category_id')
+        .annotate(n=Count('id', distinct=True))
         .values_list('category_id', 'n')
     )
     if not counts:
@@ -352,25 +368,37 @@ def _build_storefront(shop, request):
     shop_data = VendorProfileSerializer(shop, context={'request': request}).data
 
     products_qs = _shop_products_qs(shop)
+    visible_product_count = products_qs.count()
     top_viewed = list(products_qs.order_by('-view_count')[:12])
     best_seller_ids = {p.id for p in top_viewed[:3] if p.view_count}
     trending_ids = {p.id for p in top_viewed[3:8] if p.view_count}
 
-    # Featured = discounted items first (they convert), topped up with the
-    # most-viewed products so the strip is never half-empty.
-    discounted = list(
-        products_qs.filter(original_price__gt=F('price')).order_by('-view_count')[:FEATURED_LIMIT]
-    )
-    featured = list(discounted)
-    seen = {p.id for p in featured}
-    for candidate in top_viewed:
-        if len(featured) >= FEATURED_LIMIT:
-            break
-        if candidate.id not in seen:
-            featured.append(candidate)
-            seen.add(candidate.id)
+    featured, latest = [], []
+    if visible_product_count >= MIN_PRODUCTS_FOR_RAILS:
+        # On a small catalogue, cap Featured at half the shop so it stays a
+        # selection rather than the whole grid repeated — and so New Arrivals
+        # below it still has something left to show.
+        featured_limit = min(FEATURED_LIMIT, max(2, visible_product_count // 2))
 
-    latest = list(products_qs.order_by('-created_at')[:LATEST_LIMIT])
+        # Featured = discounted items first (they convert), topped up with the
+        # most-viewed products so the strip is never half-empty.
+        featured = list(
+            products_qs.filter(original_price__gt=F('price')).order_by('-view_count')[:featured_limit]
+        )
+        seen = {p.id for p in featured}
+        for candidate in top_viewed:
+            if len(featured) >= featured_limit:
+                break
+            if candidate.id not in seen:
+                featured.append(candidate)
+                seen.add(candidate.id)
+
+        # New Arrivals skips anything already in Featured — two rails stacked
+        # on top of each other showing the same products reads as a bug.
+        latest = [
+            p for p in products_qs.order_by('-created_at')[:LATEST_LIMIT + len(seen)]
+            if p.id not in seen
+        ][:LATEST_LIMIT]
 
     reviews = _review_payload(shop, request)
     hours, open_now = _business_hours_payload(shop)

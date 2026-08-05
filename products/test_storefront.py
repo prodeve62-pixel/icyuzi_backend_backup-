@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient, APITestCase
 from django.utils import timezone
 
-from products.models import Category, Product, VendorReview
+from products.models import Category, Product, ProductImage, VendorReview
 from users.models import (
     VendorBusinessHour, VendorFaq, VendorFollower, VendorHighlight,
     VendorPolicy, VendorProfile, VendorPromotion, VendorSocialLink,
@@ -33,11 +33,16 @@ class StorefrontTests(APITestCase):
             video_url='https://youtu.be/abc',
         )
 
-    def _make_product(self, name, price, original=None, views=0):
-        return Product.objects.create(
+    def _make_product(self, name, price, original=None, views=0, with_image=True):
+        """Create a product. `with_image=False` simulates a mid-upload row,
+        which every customer-facing surface must hide."""
+        product = Product.objects.create(
             vendor=self.vendor, category=self.cat, name_en=name, name_rw=name,
             price=price, original_price=original, stock=3, view_count=views,
         )
+        if with_image:
+            ProductImage.objects.create(product=product, image='products/x.jpg', is_main=True)
+        return product
 
     def test_empty_shop_hides_every_optional_section(self):
         res = self.client.get(f'/api/shops/{self.shop.pk}/storefront/')
@@ -53,6 +58,11 @@ class StorefrontTests(APITestCase):
     def test_populated_shop_exposes_sections_and_labels(self):
         p1 = self._make_product('Rayon Jersey', 32000, original=40000, views=99)
         self._make_product('APR Jersey', 35000, views=10)
+        # A product with several images must still count once per category.
+        multi = self._make_product('Mukura Jersey', 30000, views=5)
+        ProductImage.objects.create(product=multi, image='products/y.jpg')
+        ProductImage.objects.create(product=multi, image='products/z.jpg')
+        self._make_product('Training Kit', 25000, views=2)
         VendorFaq.objects.create(vendor=self.shop, question_en='Delivery?', answer_en='Yes')
         VendorHighlight.objects.create(vendor=self.shop, icon='TRUCK', title_en='Fast Delivery')
         VendorPolicy.objects.create(vendor=self.shop, kind='RETURNS', title_en='7 days')
@@ -78,7 +88,7 @@ class StorefrontTests(APITestCase):
         self.assertEqual(body['follower_count'], 1)
         self.assertEqual(body['reviews']['summary']['average_rating'], 5)
         self.assertEqual(len(body['categories']), 1)
-        self.assertEqual(body['categories'][0]['product_count'], 2)
+        self.assertEqual(body['categories'][0]['product_count'], 4)
 
         labels = {l['kind'] for row in body['featured_products'] if row['id'] == p1.id
                   for l in row['labels']}
@@ -152,3 +162,40 @@ class StorefrontTests(APITestCase):
         res = self.client.delete(f'/api/shops/{self.shop.pk}/gallery/{img.pk}/')
         self.assertEqual(res.status_code, 404)
         self.assertTrue(VendorGalleryImage.objects.filter(pk=img.pk).exists())
+
+    def test_rails_are_suppressed_for_a_tiny_catalogue(self):
+        """Below MIN_PRODUCTS_FOR_RAILS the grid alone is the storefront."""
+        for n in range(3):
+            self._make_product(f'Item {n}', 1000 + n)
+        body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').json()
+        self.assertEqual(body['featured_products'], [])
+        self.assertEqual(body['latest_products'], [])
+        self.assertFalse(body['sections']['featured'])
+        self.assertFalse(body['sections']['latest'])
+
+    def test_new_arrivals_never_repeats_a_featured_product(self):
+        for n in range(8):
+            self._make_product(f'Item {n}', 1000 + n, views=n)
+        body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').json()
+        featured = {p['id'] for p in body['featured_products']}
+        latest = {p['id'] for p in body['latest_products']}
+        self.assertTrue(featured)
+        self.assertEqual(featured & latest, set())
+
+    def test_imageless_products_are_hidden_from_rails_and_categories(self):
+        """A product mid-upload must not appear as a blank featured card."""
+        for n in range(5):
+            self._make_product(f'No image {n}', 2000 + n, with_image=False)
+        body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').json()
+        self.assertEqual(body['featured_products'], [])
+        self.assertEqual(body['latest_products'], [])
+        self.assertEqual(body['categories'], [])
+
+    def test_featured_never_swallows_a_small_catalogue(self):
+        """Featured is a selection, not the grid repeated — New Arrivals must
+        still have products left to show."""
+        for n in range(6):
+            self._make_product(f'Item {n}', 1000 + n, views=n)
+        body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').json()
+        self.assertEqual(len(body['featured_products']), 3)
+        self.assertTrue(body['latest_products'])
