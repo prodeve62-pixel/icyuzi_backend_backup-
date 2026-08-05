@@ -43,6 +43,7 @@ urlpatterns = [
     path('shops/<int:pk>/storefront/content/', storefront.storefront_content, name='shop-storefront-content'),
     path('shops/<int:pk>/gallery/', storefront.gallery_collection, name='shop-gallery'),
     path('shops/<int:pk>/gallery/<int:image_pk>/', storefront.gallery_item, name='shop-gallery-item'),
+    path('shops/<int:pk>/promotions/<int:promotion_pk>/image/', storefront.promotion_image, name='shop-promotion-image'),
     path('shops/<int:pk>/follow/', storefront.toggle_follow, name='shop-follow'),
     path('shops/<int:pk>/newsletter/', storefront.newsletter_subscribe, name='shop-newsletter'),
     # /api/vendors/ aliases so either namespace works, matching the existing

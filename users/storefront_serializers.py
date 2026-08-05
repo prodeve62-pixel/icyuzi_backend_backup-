@@ -91,7 +91,7 @@ class VendorPromotionSerializer(serializers.ModelSerializer):
             'image',
             'cta_label_en', 'cta_label_rw', 'cta_url',
             'starts_at', 'ends_at',
-            'order',
+            'is_active', 'order',
         ]
         read_only_fields = ['id']
 

@@ -1,6 +1,8 @@
 """Smoke test for the storefront endpoint — runs on the SQLite test settings."""
 from datetime import date, time, timedelta
 
+from django.core.files.uploadedfile import SimpleUploadedFile
+
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient, APITestCase
 from django.utils import timezone
@@ -12,6 +14,12 @@ from users.models import (
 )
 
 User = get_user_model()
+
+# Smallest valid GIF — enough for ImageField validation in upload tests.
+_GIF_BYTES = (
+    b'GIF87a\x01\x00\x01\x00\x80\x01\x00\x00\x00\x00\xff\xff\xff'
+    b',\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02L\x01\x00;'
+)
 
 
 class StorefrontTests(APITestCase):
@@ -199,3 +207,96 @@ class StorefrontTests(APITestCase):
         body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').json()
         self.assertEqual(len(body['featured_products']), 3)
         self.assertTrue(body['latest_products'])
+
+    def test_content_sync_preserves_row_ids_and_uploaded_files(self):
+        """Editing a promotion's text must not discard its banner image.
+
+        The editor sends rows back with their id; a delete-all-then-recreate
+        save would mint a new PK and orphan the uploaded file.
+        """
+        promo = VendorPromotion.objects.create(
+            vendor=self.shop, placement='BANNER', title_en='Old title',
+            image='vendors/promotions/banner.jpg')
+        self.client.force_authenticate(self.vendor)
+        res = self.client.put(
+            f'/api/shops/{self.shop.pk}/storefront/content/',
+            {'promotions': [{'id': promo.pk, 'placement': 'BANNER', 'title_en': 'New title'}]},
+            format='json')
+        self.assertEqual(res.status_code, 200)
+        promo.refresh_from_db()
+        self.assertEqual(promo.title_en, 'New title')
+        self.assertEqual(promo.image.name, 'vendors/promotions/banner.jpg')
+        self.assertEqual(self.shop.promotions.count(), 1)
+
+    def test_content_sync_ignores_a_row_id_from_another_shop(self):
+        other_user = User.objects.create_user(username='other2', email='o2@x.rw', password='pw', role='VENDOR')
+        other = VendorProfile.objects.create(
+            user=other_user, shop_name='Other', payment_phone='0788', address='x',
+            handle='other2', is_approved=True,
+            subscription_expiry=date.today() + timedelta(days=30))
+        foreign = VendorFaq.objects.create(vendor=other, question_en='Theirs', answer_en='Theirs')
+
+        self.client.force_authenticate(self.vendor)
+        res = self.client.put(
+            f'/api/shops/{self.shop.pk}/storefront/content/',
+            {'faqs': [{'id': foreign.pk, 'question_en': 'Mine', 'answer_en': 'Mine'}]},
+            format='json')
+        self.assertEqual(res.status_code, 200)
+        foreign.refresh_from_db()
+        # Untouched, and the row landed on the caller's own shop as a new one.
+        self.assertEqual(foreign.question_en, 'Theirs')
+        self.assertEqual(foreign.vendor_id, other.pk)
+        self.assertEqual([f.question_en for f in self.shop.faqs.all()], ['Mine'])
+
+    def test_content_sync_can_move_a_weekday_to_a_new_row(self):
+        """Deletes must run before inserts or unique(vendor, day) collides."""
+        old = VendorBusinessHour.objects.create(
+            vendor=self.shop, day=2, opens_at=time(8, 0), closes_at=time(17, 0))
+        self.client.force_authenticate(self.vendor)
+        res = self.client.put(
+            f'/api/shops/{self.shop.pk}/storefront/content/',
+            {'business_hours': [{'day': 2, 'opens_at': '09:00', 'closes_at': '18:00'}]},
+            format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(VendorBusinessHour.objects.filter(pk=old.pk).exists())
+        row = self.shop.business_hours.get()
+        self.assertEqual((row.day, row.opens_at), (2, time(9, 0)))
+
+    def test_content_sync_rejects_a_duplicated_weekday(self):
+        self.client.force_authenticate(self.vendor)
+        res = self.client.put(
+            f'/api/shops/{self.shop.pk}/storefront/content/',
+            {'business_hours': [{'day': 1, 'is_closed': True}, {'day': 1, 'is_closed': False}]},
+            format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(self.shop.business_hours.count(), 0)
+
+    def test_gallery_caption_edit_is_owner_scoped(self):
+        from users.models import VendorGalleryImage
+        img = VendorGalleryImage.objects.create(vendor=self.shop, image='vendors/gallery/a.jpg')
+        url = f'/api/shops/{self.shop.pk}/gallery/{img.pk}/'
+
+        self.client.force_authenticate(self.customer)
+        self.assertEqual(self.client.patch(url, {'caption_en': 'Hack'}, format='json').status_code, 403)
+
+        self.client.force_authenticate(self.vendor)
+        res = self.client.patch(url, {'caption_en': 'Our storefront', 'order': 3}, format='json')
+        self.assertEqual(res.status_code, 200)
+        img.refresh_from_db()
+        self.assertEqual((img.caption_en, img.order), ('Our storefront', 3))
+
+    def test_promotion_image_upload_is_owner_scoped(self):
+        promo = VendorPromotion.objects.create(vendor=self.shop, placement='BANNER', title_en='Sale')
+        url = f'/api/shops/{self.shop.pk}/promotions/{promo.pk}/image/'
+
+        self.client.force_authenticate(self.customer)
+        self.assertEqual(self.client.post(url, {}, format='multipart').status_code, 403)
+
+        self.client.force_authenticate(self.vendor)
+        self.assertEqual(self.client.post(url, {}, format='multipart').status_code, 400)
+
+        upload = SimpleUploadedFile('b.gif', _GIF_BYTES, content_type='image/gif')
+        res = self.client.post(url, {'image': upload}, format='multipart')
+        self.assertEqual(res.status_code, 200)
+        promo.refresh_from_db()
+        self.assertTrue(promo.image.name)

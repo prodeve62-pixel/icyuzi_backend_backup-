@@ -629,18 +629,69 @@ def gallery_collection(request, pk):
     )
 
 
-@api_view(['DELETE'])
+@api_view(['PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def gallery_item(request, pk, image_pk):
-    """DELETE /api/shops/<pk>/gallery/<image_pk>/ — owner or admin only."""
+    """PATCH / DELETE /api/shops/<pk>/gallery/<image_pk>/ — owner or admin only.
+
+    PATCH edits the caption and ordering without re-uploading the file.
+    """
     shop = get_object_or_404(VendorProfile, pk=pk)
     denied = _require_owner(shop, request)
     if denied:
         return denied
     # Scoped to this shop so an image id from another store 404s rather than
-    # letting one vendor delete another's photo.
-    get_object_or_404(VendorGalleryImage, pk=image_pk, vendor=shop).delete()
-    return Response(status=status.HTTP_204_NO_CONTENT)
+    # letting one vendor touch another's photo.
+    row = get_object_or_404(VendorGalleryImage, pk=image_pk, vendor=shop)
+
+    if request.method == 'DELETE':
+        row.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    if 'caption_en' in request.data:
+        row.caption_en = (request.data.get('caption_en') or '').strip()[:140]
+    if 'caption_rw' in request.data:
+        row.caption_rw = (request.data.get('caption_rw') or '').strip()[:140]
+    if 'order' in request.data:
+        try:
+            row.order = max(int(request.data.get('order')), 0)
+        except (TypeError, ValueError):
+            return Response({'order': 'Must be a whole number.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+    row.save()
+    return Response(VendorGalleryImageSerializer(row, context={'request': request}).data)
+
+
+@api_view(['POST', 'DELETE'])
+@permission_classes([IsAuthenticated])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def promotion_image(request, pk, promotion_pk):
+    """POST / DELETE /api/shops/<pk>/promotions/<promotion_pk>/image/
+
+    Promotion text is edited through the bulk content editor, which speaks
+    JSON. The banner image needs a file upload, so it gets its own endpoint —
+    and because the bulk editor syncs rows by id rather than recreating them,
+    an image uploaded here survives every subsequent text save.
+    """
+    shop = get_object_or_404(VendorProfile, pk=pk)
+    denied = _require_owner(shop, request)
+    if denied:
+        return denied
+    promotion = get_object_or_404(VendorPromotion, pk=promotion_pk, vendor=shop)
+
+    if request.method == 'DELETE':
+        promotion.image.delete(save=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    image = request.FILES.get('image')
+    if not image:
+        return Response({'detail': 'An image file is required.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    promotion.image = image
+    promotion.save(update_fields=['image'])
+    return Response(
+        VendorPromotionSerializer(promotion, context={'request': request}).data,
+    )
 
 
 # Section name → (model, serializer, allowed field names). Drives the bulk
@@ -677,13 +728,19 @@ def storefront_content(request, pk):
     """GET / PUT /api/shops/<pk>/storefront/content/
 
     Owner-only editor for the text-based storefront sections. PUT accepts any
-    subset of the section keys; each key present is a full replacement of that
-    section ("the list you see is the list you save"), matching how
-    ``social_links_data`` already behaves. Sections omitted from the body are
-    left untouched, so a partial save can't wipe an unrelated section.
+    subset of the section keys; sections omitted from the body are left
+    untouched, so a partial save can't wipe an unrelated section.
 
-    Gallery images are NOT editable here — they carry file uploads and live at
-    /api/shops/<pk>/gallery/ instead.
+    Each section present is synced against what the vendor sent: rows carrying
+    a known `id` are updated in place, rows without one are created, and rows
+    the editor no longer lists are deleted. This keeps the editor's "the list
+    you see is the list you save" feel while preserving primary keys — a
+    delete-and-recreate would orphan the banner image uploaded against a
+    promotion every time its text was edited.
+
+    Files are NOT editable here: gallery images live at
+    /api/shops/<pk>/gallery/ and promotion banners at
+    /api/shops/<pk>/promotions/<id>/image/.
     """
     shop = get_object_or_404(VendorProfile, pk=pk)
     denied = _require_owner(shop, request)
@@ -713,6 +770,9 @@ def storefront_content(request, pk):
             errors[name] = 'Expected a list of objects.'
             continue
 
+        related = getattr(shop, _RELATED_NAME[name])
+        existing_ids = set(related.values_list('id', flat=True))
+
         cleaned = []
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
@@ -723,13 +783,41 @@ def storefront_content(request, pk):
             if not serializer.is_valid():
                 errors[name] = {str(idx): serializer.errors}
                 break
-            cleaned.append(serializer.validated_data)
+            # Rows carry their id on the way back in. An id we don't own is
+            # ignored rather than honoured, so a crafted payload can't reach
+            # another shop's rows.
+            try:
+                row_id = int(entry.get('id')) if entry.get('id') is not None else None
+            except (TypeError, ValueError):
+                row_id = None
+            cleaned.append((row_id if row_id in existing_ids else None, serializer.validated_data))
         else:
-            # Replace-all, only after every row validated — a bad row never
-            # leaves the section half-written.
-            getattr(shop, _RELATED_NAME[name]).all().delete()
-            for row in cleaned:
-                model.objects.create(vendor=shop, **row)
+            # VendorBusinessHour is unique on (vendor, day), so a payload with
+            # the same weekday twice would blow up mid-write with an
+            # IntegrityError. Reject it up front instead.
+            if name == 'business_hours':
+                days = [values.get('day') for _id, values in cleaned]
+                if len(days) != len(set(days)):
+                    errors[name] = 'Each weekday may only appear once.'
+                    continue
+
+            # Sync by id rather than delete-all-then-recreate. Recreating would
+            # mint new primary keys on every save, throwing away any file
+            # already uploaded against a row (a promotion's banner image) and
+            # breaking anything that references it.
+            # Only applied once every row validated, so a bad row never leaves
+            # the section half-written.
+            #
+            # Deletes run BEFORE the inserts: moving an existing weekday onto a
+            # new row would otherwise collide with the row it replaces, which
+            # is still present until the cleanup at the end.
+            kept = {row_id for row_id, _values in cleaned if row_id is not None}
+            related.exclude(pk__in=kept).delete()
+            for row_id, values in cleaned:
+                if row_id is None:
+                    model.objects.create(vendor=shop, **values)
+                else:
+                    model.objects.filter(pk=row_id, vendor=shop).update(**values)
 
     if errors:
         return Response(errors, status=status.HTTP_400_BAD_REQUEST)
