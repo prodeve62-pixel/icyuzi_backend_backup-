@@ -1,7 +1,10 @@
 """Smoke test for the storefront endpoint — runs on the SQLite test settings."""
 from datetime import date, time, timedelta
 
+import tempfile
+
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient, APITestCase
@@ -22,6 +25,9 @@ _GIF_BYTES = (
 )
 
 
+# Upload tests write real files. Without a temp MEDIA_ROOT they land in the
+# repo's media/ directory and get committed by accident.
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp(prefix='icyuzi-test-media-'))
 class StorefrontTests(APITestCase):
     def setUp(self):
         # JWT-only auth: DRF ignores Django sessions here, so authenticate
