@@ -1,12 +1,58 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink, UserSettings
+from .models import (
+    User, VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink,
+    UserSettings, VendorGalleryImage, VendorFaq, VendorHighlight, VendorBusinessHour,
+    VendorPolicy, VendorPromotion, VendorFollower, VendorNewsletterSubscriber,
+)
 
 
 class VendorSocialLinkInline(admin.TabularInline):
     model = VendorSocialLink
     extra = 0
     fields = ('platform', 'url', 'label', 'order')
+
+
+# ── Storefront section inlines ──────────────────────────────────────────
+# Each of these is optional. A shop with no rows in a given inline simply
+# does not render that section on its public storefront page.
+
+class VendorGalleryImageInline(admin.TabularInline):
+    model = VendorGalleryImage
+    extra = 0
+    fields = ('image', 'caption_en', 'caption_rw', 'order')
+
+
+class VendorFaqInline(admin.TabularInline):
+    model = VendorFaq
+    extra = 0
+    fields = ('question_en', 'answer_en', 'question_rw', 'answer_rw', 'order')
+
+
+class VendorHighlightInline(admin.TabularInline):
+    model = VendorHighlight
+    extra = 0
+    fields = ('icon', 'title_en', 'subtitle_en', 'title_rw', 'subtitle_rw', 'order')
+
+
+class VendorBusinessHourInline(admin.TabularInline):
+    model = VendorBusinessHour
+    extra = 0
+    max_num = 7
+    fields = ('day', 'opens_at', 'closes_at', 'is_closed')
+
+
+class VendorPolicyInline(admin.TabularInline):
+    model = VendorPolicy
+    extra = 0
+    fields = ('kind', 'title_en', 'body_en', 'title_rw', 'body_rw', 'order')
+
+
+class VendorPromotionInline(admin.TabularInline):
+    model = VendorPromotion
+    extra = 0
+    fields = ('placement', 'badge_en', 'title_en', 'subtitle_en', 'image',
+              'cta_label_en', 'cta_url', 'starts_at', 'ends_at', 'is_active', 'order')
 
 class VendorProfileInline(admin.StackedInline):
     model = VendorProfile
@@ -123,7 +169,11 @@ class VendorProfileAdmin(admin.ModelAdmin):
     list_editable = ('is_approved',)
     search_fields = ('shop_name', 'user__username', 'user__email', 'website_url')
     actions = ['approve_shops', 'unapprove_shops', 'mark_wholesale', 'mark_retail', 'mark_both']
-    inlines = (VendorSocialLinkInline,)
+    inlines = (
+        VendorSocialLinkInline, VendorPromotionInline, VendorHighlightInline,
+        VendorBusinessHourInline, VendorFaqInline, VendorGalleryImageInline,
+        VendorPolicyInline,
+    )
     fieldsets = (
         ('Shop identity', {
             'fields': ('user', 'shop_name', 'handle', 'shop_type',
@@ -150,6 +200,15 @@ class VendorProfileAdmin(admin.ModelAdmin):
         }),
         ('Storefront stats', {
             'fields': ('experience_years', 'response_time_minutes', 'view_count'),
+        }),
+        ('Storefront presentation', {
+            'description': 'Optional. Everything here drives the premium shop-details '
+                           'page — each field is rendered only when filled in, so a blank '
+                           'video URL means the whole video section disappears.',
+            'fields': ('slogan_en', 'slogan_rw', 'founded_year', 'email_public',
+                       'payment_methods', 'delivery_coverage_en', 'delivery_coverage_rw',
+                       'video_url', 'video_title_en', 'video_title_rw', 'video_thumbnail',
+                       'newsletter_enabled'),
         }),
         ('Internal', {
             'classes': ('collapse',),
@@ -201,3 +260,18 @@ class TargetedPremiumBrandAdmin(admin.ModelAdmin):
     list_editable = ('is_active',)
     search_fields = ('name',)
     fields = ('name', 'logo', 'cover_image', 'is_active')
+
+
+@admin.register(VendorFollower)
+class VendorFollowerAdmin(admin.ModelAdmin):
+    list_display = ('vendor', 'user', 'created_at')
+    search_fields = ('vendor__shop_name', 'user__username', 'user__email')
+    list_filter = ('created_at',)
+    autocomplete_fields = ('user',)
+
+
+@admin.register(VendorNewsletterSubscriber)
+class VendorNewsletterSubscriberAdmin(admin.ModelAdmin):
+    list_display = ('email', 'vendor', 'created_at')
+    search_fields = ('email', 'vendor__shop_name')
+    list_filter = ('created_at',)

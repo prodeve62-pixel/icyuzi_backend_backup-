@@ -29,8 +29,8 @@ Agent context for Claude Code. Read this before touching any file.
 
 | App | Purpose |
 |---|---|
-| `users` | Custom `User` model, `VendorProfile`, roles, JWT auth, 2FA, Google OAuth, subscriptions |
-| `products` | `Product`, `Category`, `ProductComment`, `Review`; `ShopViewSet` = vendor profile public API |
+| `users` | Custom `User` model, `VendorProfile`, roles, JWT auth, 2FA, Google OAuth, subscriptions, storefront content models |
+| `products` | `Product`, `Category`, `ProductComment`, `Review`; `ShopViewSet` = vendor profile public API; `storefront.py` = the shop-details page API |
 | `orders` | `Order`, `OrderItem`, `OrderStatusHistory`; guest checkout + WhatsApp orders |
 | `analytics` | Admin analytics dashboard — vendor performance, revenue, WhatsApp metrics |
 | `agents` | Admin-only APIs: storage migration (Cloudinary→R2), broadcast email, agent territory |
@@ -55,11 +55,13 @@ Agent context for Claude Code. Read this before touching any file.
 | `config/settings.py` | All settings. `SECRET_KEY` from env; fails at startup in production if missing. |
 | `config/urls.py` | Root URL conf. Admin is at `/icyuzi-secure-portal-77X/` (NOT `/admin/`). |
 | `config/storage.py` | `R2MediaStorage` — custom backend; `.url()` returns Cloudinary URLs unchanged. |
-| `users/models.py` | `User` (AbstractUser + role/2FA fields), `VendorProfile`, `VendorSubscription` |
+| `users/models.py` | `User` (AbstractUser + role/2FA fields), `VendorProfile`, `VendorSubscription`, and the storefront content models (gallery, FAQs, highlights, hours, policies, promotions, followers, newsletter). |
+| `users/storefront_serializers.py` | Serializers for the storefront content models. Kept out of `users/serializers.py` so `products/storefront.py` can import them without the auth serializer graph. |
 | `users/permissions.py` | All custom permission classes: `IsAdminRole`, `IsOwnerOrReadOnly`, `require_role()`, etc. |
 | `users/throttles.py` | `AuthRateThrottle` — 5/min per IP, applied to login/register/2fa-login. |
 | `users/serializers.py` | `RegisterSerializer` — only `CUSTOMER`/`VENDOR` allowed at registration. |
 | `products/views.py` | `ProductViewSet`, `ShopViewSet`, `CategoryViewSet`. Shop visibility enforced via `_public_shop_q()`. |
+| `products/storefront.py` | The whole shop-details page: `GET /api/shops/<pk>/storefront/`, follow, newsletter, gallery, promotion images, and the owner-only section editor. |
 | `products/filters.py` | `ProductFilter` — DRF filter class for product list. |
 | `products/pagination.py` | `FlexiblePageNumberPagination`, `AdminPagination`, `StandardResultsSetPagination` |
 | `orders/views.py` | `OrderViewSet` — guest checkout supported; only admins can delete orders. |
@@ -114,6 +116,60 @@ A shop is publicly visible when:
 2. `is_approved=False AND created_at >= now - 24h` (free trial)
 
 Expired shops (`is_approved=True`, lapsed subscription) never re-enter the trial window.
+
+---
+
+## Storefront API (`products/storefront.py`)
+
+The public shop-details page is a **headless storefront**: the frontend assumes
+nothing exists and renders a section only when this API returns data for it.
+
+```
+GET  /api/shops/<pk>/storefront/                  full page payload (public)
+GET  /api/shops/handle/<handle>/storefront/       same, resolved by vanity handle
+POST /api/shops/<pk>/follow/                      toggle follow (auth)
+POST /api/shops/<pk>/newsletter/                  subscribe an email (public, opt-in only)
+GET/POST   /api/shops/<pk>/gallery/               list / upload gallery images
+PATCH/DELETE /api/shops/<pk>/gallery/<image_pk>/  caption + order / remove
+POST/DELETE  /api/shops/<pk>/promotions/<id>/image/   banner image
+GET/PUT  /api/shops/<pk>/storefront/content/      owner-only section editor
+```
+
+### The `sections` map
+
+The payload's `sections` dict is the **single source of truth for "does this
+section render?"**. The frontend builds its sticky nav tabs from it instead of
+re-deriving an emptiness rule per section. Add a section → add its flag here,
+or the tab will never appear.
+
+### Content editor semantics
+
+`PUT .../storefront/content/` accepts any subset of the section keys; omitted
+sections are untouched. Each section present is **synced by id**: rows with a
+known id are updated in place, rows without one are created, rows no longer
+listed are deleted.
+
+- Do **not** revert this to delete-all-then-recreate. New primary keys would
+  orphan the banner image uploaded against a promotion.
+- An id belonging to another shop is ignored, not honoured.
+- Deletes run **before** inserts — `VendorBusinessHour` is unique on
+  `(vendor, day)`, so moving a weekday onto a new row collides otherwise.
+
+### Storefront querysets
+
+`_shop_products_qs()` excludes imageless products, matching what the paginated
+grid asks for with `?require_images=true`. Without it a product mid-upload
+shows as a blank card in the Featured rail while the grid correctly hides it.
+
+Per-category counts must use `Count('id', distinct=True)` off a **clean**
+queryset — the join to `images` fans a product with N images into N rows.
+
+Featured / New Arrivals are suppressed below `MIN_PRODUCTS_FOR_RAILS` (4), and
+Featured is capped at half the catalogue so New Arrivals still has something
+left. New Arrivals excludes anything already featured.
+
+Tests: `products/test_storefront.py` (18). The class sets a temp `MEDIA_ROOT` —
+keep it, or upload tests write into the repo's `media/`.
 
 ---
 
@@ -345,3 +401,6 @@ python manage.py collectstatic --noinput
 | The rule-based path in `chat/views.py` | `classify_intent` + `handle_*` are the assistant's fallback when MCP is down or every credential is rate limited. Deleting them means the chat box goes dark under load. |
 | The `/api/chat/` response shape | The live `FloatingChatbot.jsx` reads `text`, `products`, `shops`, `suggestions`, `corrected_query`, `session_id`, `assistant_busy`. Adding a model/provider field would break the "user never sees the model" requirement. |
 | Admin URL `/icyuzi-secure-portal-77X/` | Must also update `railway.toml` healthcheckPath if changed. |
+| The `sections` map in `products/storefront.py` | The frontend builds its storefront nav tabs from it and gates every section on it. Dropping a key silently removes that section from the live page. |
+| Id-aware sync in `storefront_content` | Reverting to delete-and-recreate mints new PKs on every save and orphans promotion banner images. |
+| `_shop_products_qs()` excluding imageless products | Keeps the Featured / New Arrivals rails consistent with the product grid's `?require_images=true`. Removing it puts blank cards on live storefronts. |

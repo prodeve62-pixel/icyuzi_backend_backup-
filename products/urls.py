@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import ProductViewSet, CategoryViewSet, PublicCategoryViewSet, AdminCategoryViewSet, ShopViewSet, ProductCommentsView, ReviewListCreateView, VendorReviewListCreateView, sitemap_data, bulk_upload_products
+from . import storefront
 
 router = DefaultRouter()
 router.register(r'shops', ShopViewSet, basename='shop')
@@ -32,6 +33,24 @@ urlpatterns = [
     path('vendors/<int:pk>/track-brand-visit/', ShopViewSet.as_view({'post': 'track_brand_visit'}), name='vendor-track-brand-visit'),
     # Underscore alias so the frontend can use either form.
     path('vendors/<int:pk>/track_brand_visit/', ShopViewSet.as_view({'post': 'track_brand_visit'}), name='vendor-track-brand-visit-us'),
+    # ── Storefront (premium shop-details page) ────────────────────────────
+    # One call returns every section the page renders. The handle variant
+    # resolves the vanity URL and fetches the page in a single round trip.
+    # These must precede the router so /shops/<pk>/… isn't swallowed by the
+    # ViewSet's detail route.
+    path('shops/<int:pk>/storefront/', storefront.storefront_by_id, name='shop-storefront'),
+    path('shops/handle/<str:handle>/storefront/', storefront.storefront_by_handle, name='shop-storefront-by-handle'),
+    path('shops/<int:pk>/storefront/content/', storefront.storefront_content, name='shop-storefront-content'),
+    path('shops/<int:pk>/gallery/', storefront.gallery_collection, name='shop-gallery'),
+    path('shops/<int:pk>/gallery/<int:image_pk>/', storefront.gallery_item, name='shop-gallery-item'),
+    path('shops/<int:pk>/promotions/<int:promotion_pk>/image/', storefront.promotion_image, name='shop-promotion-image'),
+    path('shops/<int:pk>/follow/', storefront.toggle_follow, name='shop-follow'),
+    path('shops/<int:pk>/newsletter/', storefront.newsletter_subscribe, name='shop-newsletter'),
+    # /api/vendors/ aliases so either namespace works, matching the existing
+    # review / whatsapp-tracking endpoints.
+    path('vendors/<int:pk>/storefront/', storefront.storefront_by_id, name='vendor-storefront'),
+    path('vendors/<int:pk>/follow/', storefront.toggle_follow, name='vendor-follow'),
+    path('vendors/<int:pk>/newsletter/', storefront.newsletter_subscribe, name='vendor-newsletter'),
     # Shop (vendor) reviews — <pk> is the VendorProfile id. Exposed under both
     # /shops/ (canonical) and /vendors/ (alias) so either namespace works.
     path('shops/<int:pk>/reviews/', VendorReviewListCreateView.as_view(), name='shop-reviews'),
