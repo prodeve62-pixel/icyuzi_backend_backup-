@@ -17,7 +17,7 @@ from .models import (
     ServiceFaq, ServicePortfolioItem,
 )
 from .serializers import (
-    ProductSerializer, CategorySerializer, AdminCategorySerializer,
+    ProductSerializer, ProductListSerializer, CategorySerializer, AdminCategorySerializer,
     ProductCommentSerializer, ReviewSerializer, VendorReviewSerializer,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -85,6 +85,69 @@ def _safe_counter_bump(model, field, **filter_kwargs):
     return False
 from .filters import ProductFilter
 from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination, InfiniteScrollPagination
+
+
+# Nested detail collections serialized by ProductSerializer. Without an
+# explicit prefetch every one of them costs a query PER PRODUCT — 7 queries
+# per card, 168 on a 24-product page.
+_PRODUCT_NESTED_RELATIONS = (
+    'images', 'specs', 'highlights', 'languages', 'variants',
+    'packages', 'packages__features', 'faqs', 'portfolio',
+)
+
+
+def _optimize_product_read_qs(queryset):
+    """select_related + prefetch_related + defer for any read path.
+
+    `Product.embedding` is a 768-float JSON column (~9 KB per row) used only by
+    the AI assistant's hybrid search. Django's default SELECT * pulls it into
+    every product listing and then throws it away — 221 KB of pure waste per
+    24-product page, fetched over the network from MySQL. Defer it; the
+    assistant's own queryset asks for it explicitly.
+    """
+    return (
+        queryset
+        .select_related('vendor', 'vendor__vendor_profile', 'category')
+        .prefetch_related(*_PRODUCT_NESTED_RELATIONS)
+        .defer('embedding')
+    )
+
+
+def _annotate_product_card_aggregates(queryset):
+    """Fold the three per-row aggregate fields into the main query.
+
+    `rating`, `review_count` and `sold_count` are SerializerMethodFields that
+    each run their own query per product. Annotating them here computes all
+    three in the single list query instead of 3 x page_size extra round trips.
+
+    Subqueries (not JOIN + GROUP BY) so the multi-valued `reviews` and
+    `order_items` relations can't fan the product rows out against each other.
+    """
+    from orders.models import OrderItem
+
+    reviews = Review.objects.filter(product=OuterRef('pk')).order_by().values('product')
+    sold = (
+        OrderItem.objects
+        .filter(product=OuterRef('pk'))
+        .order_by()
+        .values('product')
+        .annotate(n=Count('order_id', distinct=True))
+        .values('n')
+    )
+    return queryset.annotate(
+        _rating_avg=Subquery(
+            reviews.annotate(a=models.Avg('rating')).values('a')[:1],
+            output_field=models.FloatField(),
+        ),
+        _review_count=Coalesce(
+            Subquery(
+                reviews.annotate(c=Count('id')).values('c')[:1],
+                output_field=IntegerField(),
+            ),
+            0,
+        ),
+        _sold_count=Coalesce(Subquery(sold[:1], output_field=IntegerField()), 0),
+    )
 
 
 def _public_shop_q():
@@ -960,6 +1023,16 @@ class ProductViewSet(viewsets.ModelViewSet):
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
+
+    def get_serializer_class(self):
+        """Lean, annotation-backed serializer for the list/feed grids.
+
+        Detail and write paths keep the full ProductSerializer — the product
+        page still renders vendor_rating, completed_orders and top_products.
+        """
+        if self.action in ('list', 'feed'):
+            return ProductListSerializer
+        return ProductSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
@@ -1008,9 +1081,9 @@ class ProductViewSet(viewsets.ModelViewSet):
                     return _write_qs
                 return _write_qs.filter(vendor=user)
 
-            queryset = Product.objects.select_related(
-                'vendor', 'vendor__vendor_profile', 'category'
-            ).prefetch_related('images')
+            queryset = _optimize_product_read_qs(Product.objects.all())
+            if self.action == 'list':
+                queryset = _annotate_product_card_aggregates(queryset)
             user = getattr(self.request, 'user', None)
 
             # ADMIN and CATALOG_MANAGER see ALL products regardless of shop visibility
@@ -1594,13 +1667,15 @@ class ProductViewSet(viewsets.ModelViewSet):
         live_visible_vendor_ids = VendorProfile.objects.filter(
             _public_shop_q()
         ).values('user_id')
-        products = (
-            Product.objects
-            .filter(id__in=page_ids, is_active=True, vendor_id__in=live_visible_vendor_ids)
-            .select_related('vendor', 'vendor__vendor_profile', 'category')
-            .prefetch_related('images')
-            .order_by(preserved_order)
-        )
+        products = _annotate_product_card_aggregates(
+            _optimize_product_read_qs(
+                Product.objects.filter(
+                    id__in=page_ids,
+                    is_active=True,
+                    vendor_id__in=live_visible_vendor_ids,
+                )
+            )
+        ).order_by(preserved_order)
 
         serializer = self.get_serializer(products, many=True)
         return paginator.get_paginated_response(serializer.data)

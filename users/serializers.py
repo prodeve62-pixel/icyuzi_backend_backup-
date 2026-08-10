@@ -958,6 +958,62 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             return []
 
 
+class ProductCardVendorProfileSerializer(VendorProfileSerializer):
+    """Lean vendor profile for product LIST payloads.
+
+    The full `VendorProfileSerializer` is nested once per product card. Several
+    of its fields run their own query per row, so a 24-product page paid for
+    them 24 times over:
+
+        latest_subscription   1 query/row   (subscriptions -> APPROVED -> latest)
+        top_products          1 query/row   (+1 for that product's images)
+        total_visits          2 queries/row (SUM of the vendor's product views)
+        visit_breakdown       shares the same aggregate
+        social_links          1 query/row
+        follower_count        1 query/row
+        completed_orders      1 query/row   (distinct OrderItem.order_id)
+        vendor_rating         1 query/row
+        vendor_review_count   1 query/row
+
+    None of them are read on a product card — `git grep vendor_profile\\.` over
+    the frontend shows the card only uses shop_name, handle, id, phone_number,
+    whatsapp_number, payment_phone, payment_name, district_name_en and province.
+    `completed_orders` is read only on the service DETAIL page, which keeps the
+    full serializer.
+
+    Everything the frontend does read is retained, so this is a strict subset —
+    no card loses a field. The detail/retrieve path is untouched.
+
+    This mirrors the decision already documented on `VendorProfileSerializer`'s
+    storefront block: heavy per-row collections belong on the detail endpoint,
+    not on every row of a list page.
+    """
+
+    class Meta(VendorProfileSerializer.Meta):
+        fields = [
+            'id', 'user_id', 'username', 'email', 'owner_name',
+            'shop_name', 'profile_image',
+            'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
+            'address', 'description_en', 'description_rw',
+            'is_approved', 'is_featured', 'is_verified',
+            'subscription_expiry', 'vendor_tier',
+            'shop_type', 'is_wholesale', 'does_retail', 'does_wholesale',
+            'handle', 'view_count', 'product_count', 'total_views',
+            'created_at', 'trial_expiry', 'is_active_subscription',
+            'has_accepted_kinyarwanda_terms', 'has_accepted_terms',
+            'category', 'category_name_en', 'category_name_rw', 'category_slug',
+            'province', 'district', 'sector',
+            'latitude', 'longitude',
+            'province_name_en', 'province_name_rw',
+            'district_name_en', 'district_name_rw',
+            'sector_name_en', 'sector_name_rw',
+            'subscription_status', 'has_full_access',
+            'experience_years', 'response_time_minutes',
+            'business_type', 'website_url', 'booking_url',
+            'slogan_en', 'slogan_rw',
+        ]
+
+
 class UserSettingsSerializer(serializers.ModelSerializer):
     """Read/write serializer for per-user app preferences (theme, language,
     notifications, shopping filters). Shared by the mobile app and the website."""
