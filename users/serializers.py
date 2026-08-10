@@ -1014,6 +1014,93 @@ class ProductCardVendorProfileSerializer(VendorProfileSerializer):
         ]
 
 
+class ShopCardSerializer(VendorProfileSerializer):
+    """Lean vendor profile for the shop LIST payload (`GET /api/shops/`).
+
+    Same problem as ProductCardVendorProfileSerializer, on a different
+    endpoint: the homepage asks for 60 shops (src/app/page.js) and each row
+    ran ~12 queries — 603 for one page, ~0.9-1.5 s of MySQL round trips.
+
+    Two fixes here:
+
+    1. Drop the fields no shop card reads — top_products, total_visits,
+       visit_breakdown, completed_orders, vendor_rating, vendor_review_count,
+       social_links, follower_count, is_following, billing_status. That is 452
+       of the 603 queries. Verified by grepping `shop.<field>` access across
+       the frontend's home, shops and ShopCard components.
+
+    2. Resolve the subscription-derived fields from the prefetch cache instead
+       of re-querying. `ShopViewSet.queryset` already does
+       prefetch_related('subscriptions'), but the parent's
+       `obj.subscriptions.filter(...)` issues a fresh query — calling .filter()
+       on a prefetched manager never uses the cache. Sorting the cached list in
+       Python reuses it and drops the remaining ~151 subscription queries.
+
+    `latest_subscription`, `plan_name` and `subscription_status` are KEPT — the
+    /shops page reads `shop.latest_subscription.package` for the tier badge.
+    """
+
+    class Meta(VendorProfileSerializer.Meta):
+        fields = [f for f in VendorProfileSerializer.Meta.fields if f not in {
+            'top_products', 'total_visits', 'visit_breakdown',
+            'completed_orders', 'vendor_rating', 'vendor_review_count',
+            'social_links', 'social_links_data',
+            'follower_count', 'is_following', 'billing_status',
+        }]
+
+    def _cached_latest_approved(self, obj):
+        """Latest APPROVED subscription, read from the prefetch cache.
+
+        `obj.subscriptions.all()` hits the prefetched result set; .filter()
+        would not. Falls back to a query only when the relation was not
+        prefetched (e.g. a caller instantiating this serializer directly).
+        """
+        try:
+            cache = getattr(obj, '_prefetched_objects_cache', None) or {}
+            if 'subscriptions' in cache:
+                approved = [s for s in cache['subscriptions'] if s.status == 'APPROVED']
+                if not approved:
+                    return None
+                return max(
+                    approved,
+                    key=lambda s: (s.created_at is not None, s.created_at),
+                )
+            return obj.subscriptions.filter(status='APPROVED').order_by('-created_at').first()
+        except Exception:
+            return None
+
+    def get_latest_subscription(self, obj):
+        latest = self._cached_latest_approved(obj)
+        if latest is None:
+            return None
+        try:
+            return VendorSubscriptionSerializer(latest).data
+        except Exception:
+            return None
+
+    def get_plan_name(self, obj):
+        _LABELS = {
+            'STANDARD':   'Basic',
+            'PREMIUM':    'VIP',
+            'BUSINESS':   'Enterprise',
+            'FREE_TRIAL': 'Free Trial',
+            'BASIC':      'Basic (legacy)',
+        }
+        try:
+            from django.utils import timezone
+            from datetime import timedelta
+            today = timezone.now().date()
+            if not obj.is_approved and obj.created_at and obj.created_at >= timezone.now() - timedelta(hours=24):
+                return 'Free Trial'
+            if obj.is_approved and obj.subscription_expiry and obj.subscription_expiry >= today:
+                latest = self._cached_latest_approved(obj)
+                if latest:
+                    return _LABELS.get(latest.package, latest.package)
+            return None
+        except Exception:
+            return None
+
+
 class UserSettingsSerializer(serializers.ModelSerializer):
     """Read/write serializer for per-user app preferences (theme, language,
     notifications, shopping filters). Shared by the mobile app and the website."""

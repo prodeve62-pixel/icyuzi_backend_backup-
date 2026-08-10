@@ -29,7 +29,9 @@ from datetime import timedelta
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
 from users.models import VendorProfile, TargetedPremiumBrand
-from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
+from users.serializers import (
+    VendorProfileSerializer, ShopCardSerializer, TargetedPremiumBrandSerializer,
+)
 from rest_framework.exceptions import PermissionDenied
 
 import logging as _stdlib_logging
@@ -345,6 +347,19 @@ class ShopViewSet(viewsets.ModelViewSet):
         total_views=_shop_total_views_expr(),
     )
     serializer_class = VendorProfileSerializer
+
+    def get_serializer_class(self):
+        """Lean card serializer for the shop directory listing.
+
+        The homepage requests 60 shops at once; the full profile costs ~12
+        queries per row. `retrieve` and the write paths keep the full
+        serializer so the storefront still gets top_products, social_links,
+        vendor_rating and the visit breakdown.
+        """
+        if getattr(self, 'action', None) == 'list':
+            return ShopCardSerializer
+        return VendorProfileSerializer
+
     # Search is handled manually in `get_queryset` so we can span products,
     # location (province/district/sector), category and physical address —
     # not just the shop_name. See `_apply_shop_search()` below.
