@@ -17,7 +17,8 @@ from .models import (
     ServiceFaq, ServicePortfolioItem,
 )
 from .serializers import (
-    ProductSerializer, ProductListSerializer, CategorySerializer, AdminCategorySerializer,
+    ProductSerializer, ProductListSerializer, CategorySerializer,
+    ShopCategorySerializer, AdminCategorySerializer,
     ProductCommentSerializer, ReviewSerializer, VendorReviewSerializer,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -920,6 +921,26 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     authentication_classes = []
     pagination_class = None
 
+    @staticmethod
+    def _wants_shops_only(request):
+        """True when the caller asked for shop-bearing categories only.
+
+        `GET /api/categories/?has_shops=true` — used by the shop directory,
+        whose filter chips must reflect categories that actually contain
+        SHOPS. Without it the chips are built from `product_count`, so a
+        category with products but no shop of its own still renders a chip
+        that filters the shop grid down to nothing.
+        """
+        flag = (request.query_params.get('has_shops') or '').strip().lower()
+        return flag in ('1', 'true', 'yes')
+
+    def get_serializer_class(self):
+        # The shop directory never reads homepage_products, and that field
+        # costs one random-ordered product query per category.
+        if self._wants_shops_only(self.request):
+            return ShopCategorySerializer
+        return CategorySerializer
+
     def get_queryset(self):
         # The previous implementation joined Category → Product → User →
         # VendorProfile twice (once per branch of the visibility Q) and
@@ -933,7 +954,26 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
         visible_vendor_ids = VendorProfile.objects.filter(
             _public_shop_q()
         ).values('user_id')
-        return (
+
+        # shop_count counts publicly visible VendorProfiles whose OWN category
+        # is this row (VendorProfile.category, related_name='vendor_shops') —
+        # a different question from product_count.
+        #
+        # Deliberately a Subquery, not a second Count(). Two Count()s over
+        # different multi-valued relations on one queryset join both tables and
+        # multiply the rows against each other, so each count comes back
+        # inflated by the other's cardinality. distinct=True masks that but
+        # makes the query far heavier; a subquery avoids the fan-out entirely.
+        shop_count_sq = (
+            VendorProfile.objects
+            .filter(_public_shop_q(), category=OuterRef('pk'))
+            .order_by()
+            .values('category')
+            .annotate(n=Count('id'))
+            .values('n')[:1]
+        )
+
+        qs = (
             Category.objects
             .annotate(
                 product_count=Count(
@@ -944,9 +984,18 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                     ),
                     distinct=True,
                 ),
+                shop_count=Coalesce(
+                    Subquery(shop_count_sq, output_field=IntegerField()), 0
+                ),
             )
-            .order_by('-product_count', 'name_en')
         )
+
+        if self._wants_shops_only(self.request):
+            # Busiest shop categories first — the chip row is horizontally
+            # scrollable, so the most useful filters should need no scrolling.
+            return qs.filter(shop_count__gt=0).order_by('-shop_count', 'name_en')
+
+        return qs.order_by('-product_count', 'name_en')
 
     def list(self, request, *args, **kwargs):
         # Defense in depth: if the annotated query fails (lock wait,

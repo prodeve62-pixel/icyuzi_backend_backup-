@@ -113,12 +113,16 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     product_count = serializers.IntegerField(read_only=True, default=0)
+    # Number of publicly visible SHOPS in this category (VendorProfile.category),
+    # as opposed to product_count which counts products. The shop directory
+    # filters and labels its category chips with this.
+    shop_count = serializers.IntegerField(read_only=True, default=0)
     homepage_products = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
         fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image',
-                  'product_count', 'homepage_products']
+                  'product_count', 'shop_count', 'homepage_products']
 
     def get_name(self, obj):
         return obj.name_en
@@ -159,6 +163,19 @@ class CategorySerializer(serializers.ModelSerializer):
                 getattr(obj, 'id', '?'), e,
             )
             return []
+
+
+class ShopCategorySerializer(CategorySerializer):
+    """Category row for the shop directory's filter chips.
+
+    Same as CategorySerializer minus `homepage_products`, which runs a
+    random-ordered product query PER CATEGORY (`order_by('?')[:6]`). The shop
+    directory renders chip labels only — it never reads that field — so paying
+    for one such query per category on every /shops load is pure waste.
+    """
+
+    class Meta(CategorySerializer.Meta):
+        fields = [f for f in CategorySerializer.Meta.fields if f != 'homepage_products']
 
 
 class AdminCategorySerializer(serializers.ModelSerializer):
