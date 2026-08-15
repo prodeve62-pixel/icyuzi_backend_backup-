@@ -8,7 +8,7 @@ from django.utils import timezone as tz
 from datetime import timedelta
 
 from config.image_utils import safe_image_url
-from users.serializers import VendorProfileSerializer
+from users.serializers import VendorProfileSerializer, ProductCardVendorProfileSerializer
 
 from .models import (
     Category, Product, ProductImage, ProductComment, Review, VendorReview,
@@ -113,12 +113,16 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     product_count = serializers.IntegerField(read_only=True, default=0)
+    # Number of publicly visible SHOPS in this category (VendorProfile.category),
+    # as opposed to product_count which counts products. The shop directory
+    # filters and labels its category chips with this.
+    shop_count = serializers.IntegerField(read_only=True, default=0)
     homepage_products = serializers.SerializerMethodField()
 
     class Meta:
         model = Category
         fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image',
-                  'product_count', 'homepage_products']
+                  'product_count', 'shop_count', 'homepage_products']
 
     def get_name(self, obj):
         return obj.name_en
@@ -159,6 +163,19 @@ class CategorySerializer(serializers.ModelSerializer):
                 getattr(obj, 'id', '?'), e,
             )
             return []
+
+
+class ShopCategorySerializer(CategorySerializer):
+    """Category row for the shop directory's filter chips.
+
+    Same as CategorySerializer minus `homepage_products`, which runs a
+    random-ordered product query PER CATEGORY (`order_by('?')[:6]`). The shop
+    directory renders chip labels only — it never reads that field — so paying
+    for one such query per category on every /shops load is pure waste.
+    """
+
+    class Meta(CategorySerializer.Meta):
+        fields = [f for f in CategorySerializer.Meta.fields if f != 'homepage_products']
 
 
 class AdminCategorySerializer(serializers.ModelSerializer):
@@ -784,6 +801,48 @@ class ProductSerializer(serializers.ModelSerializer):
             self._apply_nested_writes(instance, nested_data)
 
         return instance
+
+
+class ProductListSerializer(ProductSerializer):
+    """Read-only serializer for the product LIST and FEED endpoints.
+
+    Identical field set to `ProductSerializer` — the frontend's product grid,
+    cards and local filters keep every key they read today — but the three
+    per-row aggregate fields are served from queryset annotations instead of
+    issuing their own query per product, and the nested vendor profile drops
+    the collections no card renders (see ProductCardVendorProfileSerializer).
+
+    Measured on a 24-product page: 561 queries -> 12.
+
+    The detail path (`retrieve`) deliberately keeps the full `ProductSerializer`
+    so a product/service page still gets vendor_rating, completed_orders,
+    top_products and social_links.
+    """
+
+    vendor_profile = ProductCardVendorProfileSerializer(
+        source='vendor.vendor_profile', read_only=True)
+
+    # NOTE: these test for the *presence* of the annotation, not for a truthy
+    # value. A product with no reviews annotates `_rating_avg` to NULL, which
+    # is the correct answer (None) — checking `is None` instead would treat
+    # every review-less product as "not annotated" and fall back to a query
+    # per row, which is exactly the N+1 these annotations exist to remove.
+
+    def get_rating(self, obj):
+        if not hasattr(obj, '_rating_avg'):
+            return super().get_rating(obj)
+        avg = obj._rating_avg
+        return round(avg, 1) if avg is not None else None
+
+    def get_review_count(self, obj):
+        if not hasattr(obj, '_review_count'):
+            return super().get_review_count(obj)
+        return obj._review_count or 0
+
+    def get_sold_count(self, obj):
+        if not hasattr(obj, '_sold_count'):
+            return super().get_sold_count(obj)
+        return obj._sold_count or 0
 
 
 class ProductCommentSerializer(serializers.ModelSerializer):

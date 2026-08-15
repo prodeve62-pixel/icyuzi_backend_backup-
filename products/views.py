@@ -17,7 +17,8 @@ from .models import (
     ServiceFaq, ServicePortfolioItem,
 )
 from .serializers import (
-    ProductSerializer, CategorySerializer, AdminCategorySerializer,
+    ProductSerializer, ProductListSerializer, CategorySerializer,
+    ShopCategorySerializer, AdminCategorySerializer,
     ProductCommentSerializer, ReviewSerializer, VendorReviewSerializer,
 )
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -29,7 +30,9 @@ from datetime import timedelta
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import get_user_model
 from users.models import VendorProfile, TargetedPremiumBrand
-from users.serializers import VendorProfileSerializer, TargetedPremiumBrandSerializer
+from users.serializers import (
+    VendorProfileSerializer, ShopCardSerializer, TargetedPremiumBrandSerializer,
+)
 from rest_framework.exceptions import PermissionDenied
 
 import logging as _stdlib_logging
@@ -85,6 +88,69 @@ def _safe_counter_bump(model, field, **filter_kwargs):
     return False
 from .filters import ProductFilter
 from .pagination import FlexiblePageNumberPagination, AdminPagination, StandardResultsSetPagination, InfiniteScrollPagination
+
+
+# Nested detail collections serialized by ProductSerializer. Without an
+# explicit prefetch every one of them costs a query PER PRODUCT — 7 queries
+# per card, 168 on a 24-product page.
+_PRODUCT_NESTED_RELATIONS = (
+    'images', 'specs', 'highlights', 'languages', 'variants',
+    'packages', 'packages__features', 'faqs', 'portfolio',
+)
+
+
+def _optimize_product_read_qs(queryset):
+    """select_related + prefetch_related + defer for any read path.
+
+    `Product.embedding` is a 768-float JSON column (~9 KB per row) used only by
+    the AI assistant's hybrid search. Django's default SELECT * pulls it into
+    every product listing and then throws it away — 221 KB of pure waste per
+    24-product page, fetched over the network from MySQL. Defer it; the
+    assistant's own queryset asks for it explicitly.
+    """
+    return (
+        queryset
+        .select_related('vendor', 'vendor__vendor_profile', 'category')
+        .prefetch_related(*_PRODUCT_NESTED_RELATIONS)
+        .defer('embedding')
+    )
+
+
+def _annotate_product_card_aggregates(queryset):
+    """Fold the three per-row aggregate fields into the main query.
+
+    `rating`, `review_count` and `sold_count` are SerializerMethodFields that
+    each run their own query per product. Annotating them here computes all
+    three in the single list query instead of 3 x page_size extra round trips.
+
+    Subqueries (not JOIN + GROUP BY) so the multi-valued `reviews` and
+    `order_items` relations can't fan the product rows out against each other.
+    """
+    from orders.models import OrderItem
+
+    reviews = Review.objects.filter(product=OuterRef('pk')).order_by().values('product')
+    sold = (
+        OrderItem.objects
+        .filter(product=OuterRef('pk'))
+        .order_by()
+        .values('product')
+        .annotate(n=Count('order_id', distinct=True))
+        .values('n')
+    )
+    return queryset.annotate(
+        _rating_avg=Subquery(
+            reviews.annotate(a=models.Avg('rating')).values('a')[:1],
+            output_field=models.FloatField(),
+        ),
+        _review_count=Coalesce(
+            Subquery(
+                reviews.annotate(c=Count('id')).values('c')[:1],
+                output_field=IntegerField(),
+            ),
+            0,
+        ),
+        _sold_count=Coalesce(Subquery(sold[:1], output_field=IntegerField()), 0),
+    )
 
 
 def _public_shop_q():
@@ -282,6 +348,19 @@ class ShopViewSet(viewsets.ModelViewSet):
         total_views=_shop_total_views_expr(),
     )
     serializer_class = VendorProfileSerializer
+
+    def get_serializer_class(self):
+        """Lean card serializer for the shop directory listing.
+
+        The homepage requests 60 shops at once; the full profile costs ~12
+        queries per row. `retrieve` and the write paths keep the full
+        serializer so the storefront still gets top_products, social_links,
+        vendor_rating and the visit breakdown.
+        """
+        if getattr(self, 'action', None) == 'list':
+            return ShopCardSerializer
+        return VendorProfileSerializer
+
     # Search is handled manually in `get_queryset` so we can span products,
     # location (province/district/sector), category and physical address —
     # not just the shop_name. See `_apply_shop_search()` below.
@@ -842,6 +921,26 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     authentication_classes = []
     pagination_class = None
 
+    @staticmethod
+    def _wants_shops_only(request):
+        """True when the caller asked for shop-bearing categories only.
+
+        `GET /api/categories/?has_shops=true` — used by the shop directory,
+        whose filter chips must reflect categories that actually contain
+        SHOPS. Without it the chips are built from `product_count`, so a
+        category with products but no shop of its own still renders a chip
+        that filters the shop grid down to nothing.
+        """
+        flag = (request.query_params.get('has_shops') or '').strip().lower()
+        return flag in ('1', 'true', 'yes')
+
+    def get_serializer_class(self):
+        # The shop directory never reads homepage_products, and that field
+        # costs one random-ordered product query per category.
+        if self._wants_shops_only(self.request):
+            return ShopCategorySerializer
+        return CategorySerializer
+
     def get_queryset(self):
         # The previous implementation joined Category → Product → User →
         # VendorProfile twice (once per branch of the visibility Q) and
@@ -855,7 +954,26 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
         visible_vendor_ids = VendorProfile.objects.filter(
             _public_shop_q()
         ).values('user_id')
-        return (
+
+        # shop_count counts publicly visible VendorProfiles whose OWN category
+        # is this row (VendorProfile.category, related_name='vendor_shops') —
+        # a different question from product_count.
+        #
+        # Deliberately a Subquery, not a second Count(). Two Count()s over
+        # different multi-valued relations on one queryset join both tables and
+        # multiply the rows against each other, so each count comes back
+        # inflated by the other's cardinality. distinct=True masks that but
+        # makes the query far heavier; a subquery avoids the fan-out entirely.
+        shop_count_sq = (
+            VendorProfile.objects
+            .filter(_public_shop_q(), category=OuterRef('pk'))
+            .order_by()
+            .values('category')
+            .annotate(n=Count('id'))
+            .values('n')[:1]
+        )
+
+        qs = (
             Category.objects
             .annotate(
                 product_count=Count(
@@ -866,9 +984,18 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
                     ),
                     distinct=True,
                 ),
+                shop_count=Coalesce(
+                    Subquery(shop_count_sq, output_field=IntegerField()), 0
+                ),
             )
-            .order_by('-product_count', 'name_en')
         )
+
+        if self._wants_shops_only(self.request):
+            # Busiest shop categories first — the chip row is horizontally
+            # scrollable, so the most useful filters should need no scrolling.
+            return qs.filter(shop_count__gt=0).order_by('-shop_count', 'name_en')
+
+        return qs.order_by('-product_count', 'name_en')
 
     def list(self, request, *args, **kwargs):
         # Defense in depth: if the annotated query fails (lock wait,
@@ -960,6 +1087,16 @@ class ProductViewSet(viewsets.ModelViewSet):
     serializer_class = ProductSerializer
     permission_classes = [AllowAny]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
+
+    def get_serializer_class(self):
+        """Lean, annotation-backed serializer for the list/feed grids.
+
+        Detail and write paths keep the full ProductSerializer — the product
+        page still renders vendor_rating, completed_orders and top_products.
+        """
+        if self.action in ('list', 'feed'):
+            return ProductListSerializer
+        return ProductSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_class = ProductFilter
     search_fields = ['name_en', 'name_rw', 'description_en', 'description_rw']
@@ -1008,9 +1145,9 @@ class ProductViewSet(viewsets.ModelViewSet):
                     return _write_qs
                 return _write_qs.filter(vendor=user)
 
-            queryset = Product.objects.select_related(
-                'vendor', 'vendor__vendor_profile', 'category'
-            ).prefetch_related('images')
+            queryset = _optimize_product_read_qs(Product.objects.all())
+            if self.action == 'list':
+                queryset = _annotate_product_card_aggregates(queryset)
             user = getattr(self.request, 'user', None)
 
             # ADMIN and CATALOG_MANAGER see ALL products regardless of shop visibility
@@ -1594,13 +1731,15 @@ class ProductViewSet(viewsets.ModelViewSet):
         live_visible_vendor_ids = VendorProfile.objects.filter(
             _public_shop_q()
         ).values('user_id')
-        products = (
-            Product.objects
-            .filter(id__in=page_ids, is_active=True, vendor_id__in=live_visible_vendor_ids)
-            .select_related('vendor', 'vendor__vendor_profile', 'category')
-            .prefetch_related('images')
-            .order_by(preserved_order)
-        )
+        products = _annotate_product_card_aggregates(
+            _optimize_product_read_qs(
+                Product.objects.filter(
+                    id__in=page_ids,
+                    is_active=True,
+                    vendor_id__in=live_visible_vendor_ids,
+                )
+            )
+        ).order_by(preserved_order)
 
         serializer = self.get_serializer(products, many=True)
         return paginator.get_paginated_response(serializer.data)
