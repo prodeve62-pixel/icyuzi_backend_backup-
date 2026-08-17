@@ -1,5 +1,14 @@
-"""Tests for the runtime maintenance switch (`/api/settings/maintenance/`)."""
+"""Tests for the runtime maintenance switch and the start-up database gate."""
+import time
+from io import StringIO
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db.backends.base.base import BaseDatabaseWrapper
+from django.db.utils import OperationalError
+from django.test import TestCase
 from rest_framework.test import APIClient, APITestCase
 
 from .models import PlatformSettings
@@ -90,3 +99,25 @@ class MaintenanceModeTests(APITestCase):
             res = client.post(URL, payload, format='json')
             self.assertEqual(res.status_code, 400, payload)
         self.assertIs(PlatformSettings.get_solo().maintenance_mode, False)
+
+
+class WaitForDbCommandTests(TestCase):
+    """`wait_for_db` gates container start, so both outcomes must be exact."""
+
+    def test_returns_immediately_when_the_database_answers(self):
+        out = StringIO()
+        started = time.monotonic()
+        call_command('wait_for_db', '--timeout', '5', '--interval', '1', stdout=out)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertIn('reachable', out.getvalue())
+
+    def test_gives_up_with_the_last_error_instead_of_hanging(self):
+        """A database that never comes back must fail the boot, not stall it."""
+        boom = OperationalError('name or service not known')
+        with patch.object(BaseDatabaseWrapper, 'ensure_connection', side_effect=boom):
+            with self.assertRaises(CommandError) as ctx:
+                call_command(
+                    'wait_for_db', '--timeout', '0.2', '--interval', '0.1',
+                    stdout=StringIO(), stderr=StringIO(),
+                )
+        self.assertIn('name or service not known', str(ctx.exception))
