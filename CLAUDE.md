@@ -43,7 +43,7 @@ Agent context for Claude Code. Read this before touching any file.
 | `assistant` | AI provider credential pool + rate-limit-aware router. Admin-managed models/keys; no redeploy to add one. |
 | `shares` | Social share event tracking |
 | `reports` | User-submitted content reports |
-| `app_settings` | Dynamic site-wide settings managed from admin |
+| `app_settings` | Dynamic site-wide settings managed from admin — APK download link + the runtime maintenance switch |
 | `config` | Django settings, root URLs, WSGI, R2 storage backend, image utils |
 
 ---
@@ -67,6 +67,7 @@ Agent context for Claude Code. Read this before touching any file.
 | `orders/views.py` | `OrderViewSet` — guest checkout supported; only admins can delete orders. |
 | `analytics/views.py` | `AnalyticsDashboardView` — uses `OrderItem`-based counting to avoid timezone bugs. |
 | `agents/storage_views.py` | `StorageStatsView`, `StorageMigrateView` — Cloudinary→R2 batch migration. |
+| `app_settings/views.py` | `AppDownloadView` + `MaintenanceModeView` — the maintenance switch the frontend's edge middleware polls. |
 | `notifications/email_broadcast.py` | `BroadcastEmailView` — three campaign types, runs in daemon thread. |
 | `assistant/models.py` | `AIProviderCredential` (the pool), `AIRequestLog` (per-attempt trace). |
 | `assistant/router.py` | `run_completion()` — failover across credentials on real 429s. Never predicts a rate limit. |
@@ -260,6 +261,29 @@ Returns 202 immediately; emails send in a daemon thread (`threading.Thread(daemo
 
 ---
 
+## Maintenance Switch
+
+`GET /api/settings/maintenance/` — **public and unauthenticated on purpose**: the
+frontend's edge middleware calls it for every visitor (behind a 30s per-isolate
+cache) to decide whether to serve the site or the `/maintenance` notice. Returns
+`{ enabled, maintenance_mode, since, updated_at, updated_by }` — `enabled` and
+`maintenance_mode` are the same value under two names, because the deployed
+frontend middleware reads `maintenance_mode` and this API deploys separately
+from it. Dropping either key silently stops the notice working for one reader.
+
+`POST|PUT|PATCH /api/settings/maintenance/` — admin only (`IsAdminRole`), body
+`{"enabled": true|false}`. Anything that isn't recognisably a boolean is a 400,
+so a typo can never read as "yes, take the site down".
+
+The flag lives on the `PlatformSettings` singleton, so admins flip it from
+`/dashboard/admin/maintenance` with no redeploy. `set_maintenance()` stamps
+`maintenance_started_at` only on the off→on edge, so re-saving while it is
+already on doesn't restart the clock the dashboard shows.
+
+Tests: `app_settings/tests.py` (6).
+
+---
+
 ## Storage Migration (Cloudinary → R2)
 
 `GET /api/admin/storage/stats/` — counts files per model/field, split by Cloudinary vs R2.
@@ -401,6 +425,7 @@ python manage.py collectstatic --noinput
 | The rule-based path in `chat/views.py` | `classify_intent` + `handle_*` are the assistant's fallback when MCP is down or every credential is rate limited. Deleting them means the chat box goes dark under load. |
 | The `/api/chat/` response shape | The live `FloatingChatbot.jsx` reads `text`, `products`, `shops`, `suggestions`, `corrected_query`, `session_id`, `assistant_busy`. Adding a model/provider field would break the "user never sees the model" requirement. |
 | Admin URL `/icyuzi-secure-portal-77X/` | Must also update `railway.toml` healthcheckPath if changed. |
+| `GET /api/settings/maintenance/` being public | The frontend middleware calls it anonymously on the edge for every visitor. Putting auth on it makes every lookup fail, and the middleware fails open — the maintenance notice would silently stop working. |
 | The `sections` map in `products/storefront.py` | The frontend builds its storefront nav tabs from it and gates every section on it. Dropping a key silently removes that section from the live page. |
 | Id-aware sync in `storefront_content` | Reverting to delete-and-recreate mints new PKs on every save and orphans promotion banner images. |
 | `_shop_products_qs()` excluding imageless products | Keeps the Featured / New Arrivals rails consistent with the product grid's `?require_images=true`. Removing it puts blank cards on live storefronts. |
