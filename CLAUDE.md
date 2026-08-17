@@ -280,7 +280,7 @@ The flag lives on the `PlatformSettings` singleton, so admins flip it from
 `maintenance_started_at` only on the off→on edge, so re-saving while it is
 already on doesn't restart the clock the dashboard shows.
 
-Tests: `app_settings/tests.py` (6).
+Tests: `app_settings/tests.py` (9 — the switch, plus the `wait_for_db` start gate).
 
 ---
 
@@ -406,7 +406,8 @@ python manage.py collectstatic --noinput
 
 ## Deployment Notes
 
-- Railway runs `python manage.py migrate --noinput && gunicorn ...` at container startup.
+- Railway runs `python manage.py wait_for_db && python manage.py migrate --noinput && gunicorn ...` at container startup.
+- `wait_for_db` exists because Railway's private DNS (`mysql.railway.internal`) can resolve a moment *after* the container starts. Losing that race killed the boot with `(2003, "Can't connect to MySQL server ... Name or service not known")`, and once `restartPolicyMaxRetries` was spent the whole API answered "Application not found". It retries for 90s, then exits non-zero with the last error — it is a pause for a slow network, not a cure for a stopped database.
 - Migrations do NOT run during the build step — the private MySQL network is unavailable then.
 - `healthcheckPath` in `railway.toml` should be updated from `/admin/login/` to `/icyuzi-secure-portal-77X/login/` (the admin URL was changed for security).
 - Media served from R2 in production. No `MEDIA_URL` serving is needed from Django itself, but the `re_path(r'^media/...')` fallback is kept for local dev.
