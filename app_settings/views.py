@@ -90,6 +90,11 @@ class MaintenanceModeView(APIView):
     def _payload(obj):
         return {
             'enabled': obj.maintenance_mode,
+            # Same value under the name the live frontend middleware reads
+            # (icyuzi-frontend main, PR #750). Both keys ship on purpose: the
+            # edge reader and this endpoint deploy independently, so the
+            # payload has to satisfy the reader that is already out there.
+            'maintenance_mode': obj.maintenance_mode,
             'since': obj.maintenance_started_at,
             'updated_at': obj.updated_at,
             'updated_by': (

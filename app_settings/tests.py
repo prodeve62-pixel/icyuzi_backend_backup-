@@ -30,6 +30,19 @@ class MaintenanceModeTests(APITestCase):
         self.assertIs(res.data['enabled'], False)
         self.assertIsNone(res.data['since'])
 
+    def test_payload_carries_the_key_the_deployed_middleware_reads(self):
+        """
+        The live edge middleware reads `maintenance_mode`; this endpoint's own
+        name for it is `enabled`. Dropping either key silently stops the
+        maintenance notice working for one of the two readers.
+        """
+        client = self._as(self.admin)
+        for expected in (True, False):
+            client.post(URL, {'enabled': expected}, format='json')
+            body = self.client.get(URL).data
+            self.assertIs(body['enabled'], expected)
+            self.assertIs(body['maintenance_mode'], expected)
+
     # ── Writing ────────────────────────────────────────────────────────────
     def test_anonymous_cannot_flip_the_switch(self):
         res = self.client.post(URL, {'enabled': True}, format='json')

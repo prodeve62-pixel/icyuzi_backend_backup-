@@ -266,7 +266,10 @@ Returns 202 immediately; emails send in a daemon thread (`threading.Thread(daemo
 `GET /api/settings/maintenance/` — **public and unauthenticated on purpose**: the
 frontend's edge middleware calls it for every visitor (behind a 30s per-isolate
 cache) to decide whether to serve the site or the `/maintenance` notice. Returns
-`{ enabled, since, updated_at, updated_by }`.
+`{ enabled, maintenance_mode, since, updated_at, updated_by }` — `enabled` and
+`maintenance_mode` are the same value under two names, because the deployed
+frontend middleware reads `maintenance_mode` and this API deploys separately
+from it. Dropping either key silently stops the notice working for one reader.
 
 `POST|PUT|PATCH /api/settings/maintenance/` — admin only (`IsAdminRole`), body
 `{"enabled": true|false}`. Anything that isn't recognisably a boolean is a 400,
