@@ -1,4 +1,5 @@
 """Tests for the runtime maintenance switch and the start-up database gate."""
+import socket
 import time
 from io import StringIO
 from unittest.mock import patch
@@ -6,6 +7,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connections
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.utils import OperationalError
 from django.test import TestCase
@@ -110,6 +112,31 @@ class WaitForDbCommandTests(TestCase):
         call_command('wait_for_db', '--timeout', '5', '--interval', '1', stdout=out)
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertIn('reachable', out.getvalue())
+
+    def test_announces_the_host_it_is_waiting_on(self):
+        """
+        This line is how you tell a Custom Start Command is overriding
+        railway.toml: if it is absent from the deploy log, wait_for_db never
+        ran. It also shows which host DATABASE_URL resolved to.
+        """
+        out = StringIO()
+        call_command('wait_for_db', '--timeout', '5', stdout=out)
+        self.assertIn('wait_for_db: waiting up to', out.getvalue())
+
+    def test_failure_says_whether_dns_resolved(self):
+        """A name that doesn't resolve and a database that won't accept
+        connections need different fixes, so the error must separate them."""
+        boom = OperationalError('nope')
+        host = {'HOST': 'mysql.railway.internal', 'PORT': '3306'}
+        with patch.dict(connections['default'].settings_dict, host), \
+                patch.object(BaseDatabaseWrapper, 'ensure_connection', side_effect=boom), \
+                patch('socket.getaddrinfo', side_effect=socket.gaierror('Name or service not known')):
+            with self.assertRaises(CommandError) as ctx:
+                call_command(
+                    'wait_for_db', '--timeout', '0.2', '--interval', '0.1',
+                    stdout=StringIO(), stderr=StringIO(),
+                )
+        self.assertIn('does not resolve', str(ctx.exception))
 
     def test_gives_up_with_the_last_error_instead_of_hanging(self):
         """A database that never comes back must fail the boot, not stall it."""

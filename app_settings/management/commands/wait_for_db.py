@@ -18,11 +18,32 @@ Waiting here turns that race into a pause. It is not a cure for a database
 that is genuinely stopped or deleted: after --timeout seconds this exits
 non-zero with the last error, which is the honest outcome.
 """
+import socket
 import time
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connections
 from django.db.utils import Error as DatabaseError
+
+
+def _dns_status(host, port):
+    """
+    Say whether the hostname resolves at all.
+
+    This is the whole diagnosis in one line. `Name or service not known` on a
+    `*.railway.internal` host means the private network isn't up *or* the name
+    is wrong — a database that is merely slow to accept connections resolves
+    fine and fails later, at the TCP stage. Printing which of the two we're
+    looking at turns "it failed again" into a decidable question.
+    """
+    if not host:
+        return 'no host in DATABASE_URL (using the sqlite fallback?)'
+    try:
+        infos = socket.getaddrinfo(host, port or None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        return f'DNS lookup of {host} FAILED ({exc}) — the name does not resolve'
+    addresses = sorted({info[4][0] for info in infos})
+    return f'DNS lookup of {host} OK -> {", ".join(addresses)}'
 
 
 class Command(BaseCommand):
@@ -52,6 +73,20 @@ class Command(BaseCommand):
         attempt = 0
         last_error = None
 
+        # Announce the target before the first attempt. Two reasons: the line
+        # proves this command is in the running start command at all (if it is
+        # missing from the logs, a dashboard Custom Start Command is
+        # overriding railway.toml and the Procfile), and it shows which host
+        # DATABASE_URL actually points at — a stale hostname from a recreated
+        # database service looks exactly like a network outage otherwise.
+        settings_dict = connections[alias].settings_dict
+        host = settings_dict.get('HOST') or ''
+        port = settings_dict.get('PORT') or ''
+        self.stdout.write(
+            f'wait_for_db: waiting up to {timeout:.0f}s for database "{alias}" '
+            f'at {host or "(no host)"}:{port or "(default port)"}'
+        )
+
         while True:
             attempt += 1
             connection = connections[alias]
@@ -73,10 +108,15 @@ class Command(BaseCommand):
             if time.monotonic() + interval >= deadline:
                 raise CommandError(
                     f'Database "{alias}" unreachable after {timeout:.0f}s '
-                    f'({attempt} attempts). Last error: {last_error}'
+                    f'({attempt} attempts). {_dns_status(host, port)}. '
+                    f'Last error: {last_error}'
                 )
 
             self.stderr.write(
                 f'Database "{alias}" not ready (attempt {attempt}): {last_error}'
             )
+            # Only on the first failure — enough to diagnose, not enough to
+            # bury the real error under repeated lookups.
+            if attempt == 1:
+                self.stderr.write(f'  {_dns_status(host, port)}')
             time.sleep(interval)
