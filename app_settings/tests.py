@@ -1,0 +1,79 @@
+"""Tests for the runtime maintenance switch (`/api/settings/maintenance/`)."""
+from django.contrib.auth import get_user_model
+from rest_framework.test import APIClient, APITestCase
+
+from .models import PlatformSettings
+
+User = get_user_model()
+
+URL = '/api/settings/maintenance/'
+
+
+class MaintenanceModeTests(APITestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(
+            username='boss', email='boss@icyuzi.rw', password='pw', role='ADMIN')
+        self.customer = User.objects.create_user(
+            username='buyer', email='buyer@icyuzi.rw', password='pw', role='CUSTOMER')
+
+    def _as(self, user):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    # ── Reading ────────────────────────────────────────────────────────────
+    def test_get_is_public_and_defaults_to_live(self):
+        """The edge middleware calls this anonymously for every visitor."""
+        res = self.client.get(URL)
+        self.assertEqual(res.status_code, 200)
+        self.assertIs(res.data['enabled'], False)
+        self.assertIsNone(res.data['since'])
+
+    # ── Writing ────────────────────────────────────────────────────────────
+    def test_anonymous_cannot_flip_the_switch(self):
+        res = self.client.post(URL, {'enabled': True}, format='json')
+        self.assertIn(res.status_code, (401, 403))
+        self.assertIs(PlatformSettings.get_solo().maintenance_mode, False)
+
+    def test_customer_cannot_flip_the_switch(self):
+        res = self._as(self.customer).post(URL, {'enabled': True}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertIs(PlatformSettings.get_solo().maintenance_mode, False)
+
+    def test_admin_turns_maintenance_on_and_off(self):
+        client = self._as(self.admin)
+
+        res = client.post(URL, {'enabled': True}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertIs(res.data['enabled'], True)
+        self.assertIsNotNone(res.data['since'])
+
+        obj = PlatformSettings.get_solo()
+        self.assertIs(obj.maintenance_mode, True)
+        self.assertEqual(obj.maintenance_updated_by, self.admin)
+
+        # Anonymous visitors — i.e. the middleware — see the new state.
+        self.assertIs(self.client.get(URL).data['enabled'], True)
+
+        res = client.post(URL, {'enabled': False}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertIs(res.data['enabled'], False)
+        self.assertIsNone(res.data['since'])
+        self.assertIs(PlatformSettings.get_solo().maintenance_mode, False)
+
+    def test_started_at_is_not_restarted_by_a_repeat_on(self):
+        client = self._as(self.admin)
+        client.post(URL, {'enabled': True}, format='json')
+        first = PlatformSettings.get_solo().maintenance_started_at
+
+        client.post(URL, {'enabled': True}, format='json')
+        self.assertEqual(PlatformSettings.get_solo().maintenance_started_at, first)
+
+    def test_missing_or_junk_enabled_is_rejected(self):
+        """A typo must never be readable as 'yes, take the site down'."""
+        client = self._as(self.admin)
+        for payload in ({}, {'enabled': 'maybe'}, {'enabled': None}):
+            res = client.post(URL, payload, format='json')
+            self.assertEqual(res.status_code, 400, payload)
+        self.assertIs(PlatformSettings.get_solo().maintenance_mode, False)
