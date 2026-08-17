@@ -155,6 +155,47 @@ class StorefrontTests(APITestCase):
         # Sections absent from the body are untouched.
         self.assertEqual(self.shop.highlights.count(), 1)
 
+    def test_vendor_can_edit_social_links(self):
+        """The storefront renders "Connect With Us", so the vendor must be able
+        to fill it without an admin — same rule as every other section."""
+        from users.models import VendorSocialLink
+        url = f'/api/shops/{self.shop.pk}/storefront/content/'
+        self.client.force_authenticate(self.vendor)
+
+        res = self.client.put(url, {'social_links': [
+            {'platform': 'INSTAGRAM', 'url': 'https://instagram.com/madeinrwanda', 'order': 0},
+            {'platform': 'TIKTOK', 'url': 'https://tiktok.com/@madeinrwanda', 'label': 'Our TikTok', 'order': 1},
+        ]}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            [(l.platform, l.label) for l in self.shop.social_links.all()],
+            [('INSTAGRAM', ''), ('TIKTOK', 'Our TikTok')],
+        )
+
+        # Rows keep their id across an edit, and dropped rows are removed.
+        kept = self.shop.social_links.first()
+        res = self.client.put(url, {'social_links': [
+            {'id': kept.id, 'platform': 'INSTAGRAM', 'url': 'https://instagram.com/mir', 'order': 0},
+        ]}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.shop.social_links.count(), 1)
+        self.assertEqual(self.shop.social_links.first().id, kept.id)
+
+        # And the public payload reflects it.
+        self.client.force_authenticate(None)
+        body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').data
+        self.assertEqual(len(body['social_links']), 1)
+        self.assertTrue(body['sections']['social'])
+
+    def test_social_links_are_owner_only(self):
+        url = f'/api/shops/{self.shop.pk}/storefront/content/'
+        self.client.force_authenticate(self.customer)
+        res = self.client.put(url, {'social_links': [
+            {'platform': 'FACEBOOK', 'url': 'https://facebook.com/spoof'},
+        ]}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(self.shop.social_links.count(), 0)
+
     def test_content_editor_rejects_bad_row_without_partial_write(self):
         self.client.force_authenticate(self.vendor)
         VendorFaq.objects.create(vendor=self.shop, question_en='Keep', answer_en='Keep')

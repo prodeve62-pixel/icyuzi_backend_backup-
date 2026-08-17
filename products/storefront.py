@@ -40,6 +40,7 @@ from users.models import (
     VendorPolicy,
     VendorProfile,
     VendorPromotion,
+    VendorSocialLink,
 )
 from users.serializers import VendorProfileSerializer, VendorSocialLinkSerializer
 from users.storefront_serializers import (
@@ -719,6 +720,13 @@ _CONTENT_SECTIONS = {
          'subtitle_en', 'subtitle_rw', 'cta_label_en', 'cta_label_rw',
          'cta_url', 'starts_at', 'ends_at', 'is_active', 'order'),
     ),
+    # The "Connect With Us" icons. Editable here for the same reason as every
+    # other section: the storefront renders them, so the vendor has to be able
+    # to put them there without an admin.
+    'social_links': (
+        VendorSocialLink, VendorSocialLinkSerializer,
+        ('platform', 'url', 'label', 'order'),
+    ),
 }
 
 
@@ -830,4 +838,5 @@ _RELATED_NAME = {
     'business_hours': 'business_hours',
     'policies': 'policies',
     'promotions': 'promotions',
+    'social_links': 'social_links',
 }

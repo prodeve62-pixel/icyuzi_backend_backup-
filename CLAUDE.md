@@ -134,6 +134,8 @@ GET/POST   /api/shops/<pk>/gallery/               list / upload gallery images
 PATCH/DELETE /api/shops/<pk>/gallery/<image_pk>/  caption + order / remove
 POST/DELETE  /api/shops/<pk>/promotions/<id>/image/   banner image
 GET/PUT  /api/shops/<pk>/storefront/content/      owner-only section editor
+                                                  (faqs, highlights, business_hours,
+                                                   policies, promotions, social_links)
 ```
 
 ### The `sections` map
@@ -169,7 +171,7 @@ Featured / New Arrivals are suppressed below `MIN_PRODUCTS_FOR_RAILS` (4), and
 Featured is capped at half the catalogue so New Arrivals still has something
 left. New Arrivals excludes anything already featured.
 
-Tests: `products/test_storefront.py` (18). The class sets a temp `MEDIA_ROOT` —
+Tests: `products/test_storefront.py` (20). The class sets a temp `MEDIA_ROOT` —
 keep it, or upload tests write into the repo's `media/`.
 
 ---
