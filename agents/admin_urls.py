@@ -6,6 +6,9 @@ from .admin_views import (
     admin_vendor_list, admin_grant_trial,
 )
 from .storage_views import StorageStatsView, StorageMigrateView, StorageAuditView
+from .backup_views import (
+    BackupTablesView, BackupExportView, BackupExportAllView, BackupImportView,
+)
 from notifications.email_broadcast import BroadcastEmailView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
 from orders.admin_views import AdminOrderListView, admin_order_status_update
@@ -39,6 +42,12 @@ urlpatterns = [
     path('storage/stats/', StorageStatsView.as_view(), name='admin_storage_stats'),
     path('storage/migrate/', StorageMigrateView.as_view(), name='admin_storage_migrate'),
     path('storage/audit/', StorageAuditView.as_view(), name='admin_storage_audit'),
+
+    # Database backup — CSV export / restore (superuser only)
+    path('backup/tables/', BackupTablesView.as_view(), name='admin_backup_tables'),
+    path('backup/export/', BackupExportView.as_view(), name='admin_backup_export'),
+    path('backup/export-all/', BackupExportAllView.as_view(), name='admin_backup_export_all'),
+    path('backup/import/', BackupImportView.as_view(), name='admin_backup_import'),
 
     # Email broadcast campaigns
     path('broadcast/email/', BroadcastEmailView.as_view(), name='admin_broadcast_email'),
