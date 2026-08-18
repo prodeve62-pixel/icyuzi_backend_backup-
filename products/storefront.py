@@ -718,7 +718,9 @@ _CONTENT_SECTIONS = {
         VendorPromotion, VendorPromotionSerializer,
         ('placement', 'badge_en', 'badge_rw', 'title_en', 'title_rw',
          'subtitle_en', 'subtitle_rw', 'cta_label_en', 'cta_label_rw',
-         'cta_url', 'starts_at', 'ends_at', 'is_active', 'order'),
+         'cta_url', 'perk_1_icon', 'perk_1_label_en', 'perk_1_label_rw',
+         'perk_2_icon', 'perk_2_label_en', 'perk_2_label_rw',
+         'starts_at', 'ends_at', 'is_active', 'order'),
     ),
     # The "Connect With Us" icons. Editable here for the same reason as every
     # other section: the storefront renders them, so the vendor has to be able
