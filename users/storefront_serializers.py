@@ -90,6 +90,8 @@ class VendorPromotionSerializer(serializers.ModelSerializer):
             'subtitle_en', 'subtitle_rw',
             'image',
             'cta_label_en', 'cta_label_rw', 'cta_url',
+            'perk_1_icon', 'perk_1_label_en', 'perk_1_label_rw',
+            'perk_2_icon', 'perk_2_label_en', 'perk_2_label_rw',
             'starts_at', 'ends_at',
             'is_active', 'order',
         ]

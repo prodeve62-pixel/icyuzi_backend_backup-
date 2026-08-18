@@ -196,6 +196,44 @@ class StorefrontTests(APITestCase):
         self.assertEqual(res.status_code, 403)
         self.assertEqual(self.shop.social_links.count(), 0)
 
+    def test_vendor_can_set_banner_perks(self):
+        """The two reassurance chips beside the offer ("Free Delivery in
+        Kigali") belong to the promotion, so they save with it."""
+        from users.models import VendorPromotion
+        url = f'/api/shops/{self.shop.pk}/storefront/content/'
+        self.client.force_authenticate(self.vendor)
+
+        res = self.client.put(url, {'promotions': [{
+            'placement': 'BANNER',
+            'badge_en': '20% OFF',
+            'title_en': 'ON TEAM JERSEYS',
+            'subtitle_en': 'THIS WEEKEND ONLY!',
+            'perk_1_icon': 'TRUCK', 'perk_1_label_en': 'Free Delivery in Kigali',
+            'perk_2_icon': 'SHIELD', 'perk_2_label_en': 'Quality Guaranteed',
+        }]}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+        promo = VendorPromotion.objects.get(vendor=self.shop)
+        self.assertEqual(promo.perk_1_label_en, 'Free Delivery in Kigali')
+        self.assertEqual(promo.perk_2_icon, 'SHIELD')
+
+        # And they reach the storefront payload the banner reads.
+        self.client.force_authenticate(None)
+        body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').data
+        banner = body['promotions'][0]
+        self.assertEqual(banner['perk_1_label_en'], 'Free Delivery in Kigali')
+        self.assertEqual(banner['perk_2_label_en'], 'Quality Guaranteed')
+
+    def test_banner_perks_are_optional(self):
+        """A promotion without them is still valid — the banner just closes up."""
+        url = f'/api/shops/{self.shop.pk}/storefront/content/'
+        self.client.force_authenticate(self.vendor)
+        res = self.client.put(url, {'promotions': [
+            {'placement': 'BANNER', 'title_en': 'Sale'},
+        ]}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self.shop.promotions.first().perk_1_label_en, '')
+
     def test_content_editor_rejects_bad_row_without_partial_write(self):
         self.client.force_authenticate(self.vendor)
         VendorFaq.objects.create(vendor=self.shop, question_en='Keep', answer_en='Keep')

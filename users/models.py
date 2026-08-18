@@ -858,6 +858,22 @@ class VendorPromotion(models.Model):
         max_length=500, blank=True, default='',
         help_text='Absolute URL, or a relative path like /store/myshop#products.',
     )
+    # Two short reassurances shown beside the offer — "Free Delivery in
+    # Kigali", "Quality Guaranteed". They belong to the promotion rather than
+    # the shop because they qualify this offer: free delivery may hold for the
+    # weekend sale and not in general. Icons reuse VendorHighlight.ICON_CHOICES
+    # so the storefront's existing icon map covers them, and an unrecognised
+    # slug falls back to a check mark instead of breaking the banner.
+    perk_1_icon = models.CharField(
+        max_length=20, choices=VendorHighlight.ICON_CHOICES, blank=True, default='',
+    )
+    perk_1_label_en = models.CharField(max_length=60, blank=True, default='')
+    perk_1_label_rw = models.CharField(max_length=60, blank=True, default='')
+    perk_2_icon = models.CharField(
+        max_length=20, choices=VendorHighlight.ICON_CHOICES, blank=True, default='',
+    )
+    perk_2_label_en = models.CharField(max_length=60, blank=True, default='')
+    perk_2_label_rw = models.CharField(max_length=60, blank=True, default='')
     starts_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(
         null=True, blank=True,
