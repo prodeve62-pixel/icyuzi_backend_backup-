@@ -1089,12 +1089,19 @@ class ProductViewSet(viewsets.ModelViewSet):
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def get_serializer_class(self):
-        """Lean, annotation-backed serializer for the list/feed grids.
+        """Lean, annotation-backed serializer for every card grid.
+
+        `home_categories` and `popular` render the same product card as the
+        list/feed grids, but were left on the full serializer when those two
+        were converted. That is what made the home page slow: the nested
+        VendorProfileSerializer runs ~9 queries per product and ships a 4.4 KB
+        profile with each card, so 168 cards cost ~1,500 queries and a 1.08 MB
+        payload — 13.9 s on a cold cache, measured against production.
 
         Detail and write paths keep the full ProductSerializer — the product
         page still renders vendor_rating, completed_orders and top_products.
         """
-        if self.action in ('list', 'feed'):
+        if self.action in ('list', 'feed', 'home_categories', 'popular'):
             return ProductListSerializer
         return ProductSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
@@ -1497,7 +1504,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         any unexpected exception so the homepage never breaks.
         """
         approved_only = _wants_approved_only(request)
-        _CACHE_KEY = 'products_popular_v1' + ('_approved' if approved_only else '')
+        _CACHE_KEY = 'products_popular_v2' + ('_approved' if approved_only else '')
         _CACHE_TTL = 300  # 5 minutes
 
         cached = cache.get(_CACHE_KEY)
@@ -1515,11 +1522,8 @@ class ProductViewSet(viewsets.ModelViewSet):
                 .order_by('-view_count')
                 .values_list('id', flat=True)[:50]
             )
-            products = (
-                Product.objects
-                .filter(id__in=top_ids)
-                .select_related('vendor', 'vendor__vendor_profile', 'category')
-                .prefetch_related('images')
+            products = _annotate_product_card_aggregates(
+                _optimize_product_read_qs(Product.objects.filter(id__in=top_ids))
             )
             # Sort the 50 candidates in Python — no ORDER BY RAND() filesort.
             products = list(products)
@@ -1557,7 +1561,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         ORDER BY query that times out under gunicorn on the production DB.
         """
         approved_only = _wants_approved_only(request)
-        _CACHE_KEY = 'products_home_categories_v4' + ('_approved' if approved_only else '')
+        _CACHE_KEY = 'products_home_categories_v5' + ('_approved' if approved_only else '')
         _CACHE_TTL = 300
         _MIN_PRODUCTS = 5   # a category needs at least this many items to appear
         _ROW_SIZE = 8       # products shown per category row
@@ -1638,11 +1642,15 @@ class ProductViewSet(viewsets.ModelViewSet):
                 return Response([])
 
             # ── Step 3: load the bounded set of full objects (like `popular`) ─
-            products = (
-                Product.objects
-                .filter(id__in=sampled_ids)
-                .select_related('vendor', 'vendor__vendor_profile', 'category')
-                .prefetch_related('images')
+            # Same read path as the list grid: _optimize_product_read_qs adds
+            # the eight nested collections ProductSerializer walks (specs,
+            # highlights, variants, packages, faqs, portfolio, …) and defers
+            # the 9 KB `embedding` column, while the aggregate annotations keep
+            # rating / review_count / sold_count out of per-row queries.
+            # Hand-rolling `prefetch_related('images')` here is what left this
+            # endpoint at ~7 queries per card.
+            products = _annotate_product_card_aggregates(
+                _optimize_product_read_qs(Product.objects.filter(id__in=sampled_ids))
             )
             id_to_product = {p.id: p for p in products}
 
