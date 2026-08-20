@@ -61,7 +61,7 @@ class EmailTokenObtainPairView(TokenObtainPairView):
         # cookie-based frontend can read them once Phase 2 ships.
         response = Response(data, status=status.HTTP_200_OK)
         if 'access' in data and 'refresh' in data:
-            set_jwt_cookies(response, access=data['access'], refresh=data['refresh'])
+            set_jwt_cookies(response, access=data['access'], refresh=data['refresh'], request=request)
         return response
 
 class RegisterView(generics.CreateAPIView):
@@ -360,7 +360,7 @@ def google_login(request):
         # Phase 1 cookie auth: set HttpOnly cookies in addition to the JSON
         # body so the new frontend can authenticate via cookie once Phase 2
         # ships, without breaking the current Bearer-token frontend.
-        set_jwt_cookies(response, access=access, refresh=refresh)
+        set_jwt_cookies(response, access=access, refresh=refresh, request=request)
         return response
 
     except ValueError as e:
@@ -468,7 +468,7 @@ def checkout_account(request):
         },
         status=status.HTTP_201_CREATED,
     )
-    set_jwt_cookies(response, access=access, refresh=refresh)
+    set_jwt_cookies(response, access=access, refresh=refresh, request=request)
     return response
 
 
@@ -1164,6 +1164,10 @@ def get_admin_stats(request):
         })
 
 
+
+# A user picker needs a shortlist, not the table.
+_USER_SEARCH_LIMIT = 25
+
 @api_view(['GET'])
 @permission_classes([IsStaffRole])
 def get_all_users(request):
@@ -1171,6 +1175,24 @@ def get_all_users(request):
     
     try:
         users = User.objects.all().order_by('-date_joined')
+
+        # `?search=` — the broadcast page's user picker sends it on every
+        # keystroke. It used to be ignored, so the dropdown answered every
+        # query with the same newest-first slice of the whole table and looked
+        # broken. Matching is case-insensitive across the fields an admin would
+        # actually type: name, username, email.
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            users = users.filter(
+                Q(username__icontains=search)
+                | Q(email__icontains=search)
+                | Q(first_name__icontains=search)
+                | Q(last_name__icontains=search)
+            )
+            # A picker shows a handful of rows; without a bound a two-letter
+            # query serialises the entire user table on every keystroke.
+            users = users[:_USER_SEARCH_LIMIT]
+
         user_list = []
         for u in users:
             user_list.append({
@@ -2531,7 +2553,7 @@ def twofa_login(request):
         },
     })
     # Phase 1 cookie auth: cookies + JSON body in parallel.
-    set_jwt_cookies(response, access=access, refresh=refresh)
+    set_jwt_cookies(response, access=access, refresh=refresh, request=request)
     return response
 
 
@@ -2597,7 +2619,7 @@ class CookieTokenRefreshView(TokenRefreshView):
             new_access = response.data.get('access')
             new_refresh = response.data.get('refresh')  # present only when ROTATE_REFRESH_TOKENS
             if new_access:
-                set_jwt_cookies(response, access=new_access, refresh=new_refresh)
+                set_jwt_cookies(response, access=new_access, refresh=new_refresh, request=request)
         return response
 
 
@@ -2631,7 +2653,7 @@ class LogoutView(APIView):
                 pass  # already-blacklisted / malformed tokens are fine
 
         response = Response({'detail': 'Logged out'}, status=status.HTTP_200_OK)
-        clear_jwt_cookies(response)
+        clear_jwt_cookies(response, request=request)
         return response
 
 

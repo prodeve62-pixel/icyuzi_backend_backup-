@@ -496,6 +496,15 @@ JWT_COOKIE_SECURE = not DEBUG  # only sent over HTTPS in production
 JWT_COOKIE_SAMESITE = 'None' if not DEBUG else 'Lax'
 JWT_COOKIE_DOMAIN = None
 
+# Hosts under these parents get a cookie scoped to the parent instead of to the
+# exact host, so api.icyuzi.rw and icyuzi.rw share one session. Any other host
+# (the Railway domain, localhost) still gets a host-only cookie — naming a
+# domain the response host isn't under makes the browser drop the cookie.
+JWT_COOKIE_PARENT_DOMAINS = [
+    d.strip() for d in os.environ.get('JWT_COOKIE_PARENT_DOMAINS', 'icyuzi.rw').split(',')
+    if d.strip()
+]
+
 # Jazzmin Settings
 JAZZMIN_SETTINGS = {
     "site_title": "Icyuzi Admin",
