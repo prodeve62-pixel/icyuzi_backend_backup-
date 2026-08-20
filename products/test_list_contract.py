@@ -20,18 +20,25 @@ User = get_user_model()
 # Every vendor_profile key the frontend accesses anywhere.
 FRONTEND_VENDOR_FIELDS = {
     'shop_name', 'handle', 'whatsapp_number', 'id', 'phone_number',
-    'payment_phone', 'payment_name', 'shop_type', 'is_active_subscription',
+    'shop_type', 'is_active_subscription',
     'district_name_en', 'district_name_rw', 'description_rw', 'description_en',
-    'user_id', 'total_views', 'product_count', 'email', 'province',
+    'user_id', 'total_views', 'product_count', 'province',
     'vendor_tier', 'is_verified', 'has_accepted_terms', 'experience_years',
     'created_at', 'address',
 }
 
 # Product keys ProductCard.js reads directly.
 FRONTEND_PRODUCT_FIELDS = {
-    'id', 'name_en', 'name_rw', 'images', 'vendor_id', 'vendor_email',
-    'vendor_payment_name', 'vendor_payment_phone', 'vendor_profile',
+    'id', 'name_en', 'name_rw', 'images', 'vendor_id', 'vendor_profile',
 }
+
+# Deliberately absent from LIST payloads since August 2026: the vendor's
+# mobile-money payout identity. A catalogue page published it for every vendor
+# on the page, to anyone. Checkout reads it for the one vendor being paid from
+# GET /api/shops/<vendor_user_id>/payment-details/, and the product DETAIL
+# serializer still carries it. See products/test_perf_caching.py.
+PAYOUT_FIELDS = {'vendor_email', 'vendor_payment_phone', 'vendor_payment_name'}
+PAYOUT_VENDOR_PROFILE_FIELDS = {'email', 'payment_phone', 'payment_name'}
 
 
 class ListContract(TestCase):
@@ -57,13 +64,28 @@ class ListContract(TestCase):
         return results[0]
 
     def test_list_keeps_every_field_the_full_serializer_emits(self):
-        """The lean list serializer must be field-identical to the old payload
-        at the top level — only the nested vendor_profile is trimmed."""
+        """The lean list serializer matches the detail payload at the top
+        level, except for the payout fields it deliberately withholds."""
         from products.serializers import ProductSerializer, ProductListSerializer
+        detail = set(ProductSerializer().fields)
+        listed = set(ProductListSerializer().fields)
         self.assertEqual(
-            set(ProductSerializer().fields), set(ProductListSerializer().fields),
-            'ProductListSerializer changed the top-level product field set',
+            detail - listed, PAYOUT_FIELDS,
+            'ProductListSerializer dropped a field beyond the payout set',
         )
+        self.assertFalse(
+            listed - detail,
+            'ProductListSerializer emits a field the detail serializer does not',
+        )
+
+    def test_list_withholds_the_vendor_payout_identity(self):
+        for url in ('/api/products/?require_images=true', '/api/products/feed/'):
+            card = self._card(url)
+            leaked = PAYOUT_FIELDS & set(card)
+            self.assertFalse(leaked, f'{url} published payout fields: {leaked}')
+
+            leaked_vp = PAYOUT_VENDOR_PROFILE_FIELDS & set(card['vendor_profile'] or {})
+            self.assertFalse(leaked_vp, f'{url} published payout fields in vendor_profile: {leaked_vp}')
 
     def test_card_fields_present_on_both_list_paths(self):
         for url in ('/api/products/?require_images=true', '/api/products/feed/'):

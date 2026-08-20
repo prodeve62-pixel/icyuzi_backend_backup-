@@ -17,6 +17,7 @@ from .models import (
     ServiceFaq, ServicePortfolioItem,
 )
 from .serializers import (
+    CategoryLightSerializer,
     ProductSerializer, ProductListSerializer, CategorySerializer,
     ShopCategorySerializer, AdminCategorySerializer,
     ProductCommentSerializer, ReviewSerializer, VendorReviewSerializer,
@@ -873,6 +874,39 @@ class ShopViewSet(viewsets.ModelViewSet):
         _safe_counter_bump(VendorProfile, 'whatsapp_order_count', user_id=pk)
         return Response({'status': 'success', 'message': '+1 WhatsApp order counted'})
 
+    @action(detail=True, methods=['get'], permission_classes=[AllowAny],
+            authentication_classes=[], url_path='payment-details')
+    def payment_details(self, request, pk=None):
+        """GET /api/shops/<pk>/payment-details/ — where to send payment.
+
+        `pk` is the vendor's User.id, the same convention as the two counters
+        below, so a cart line can ask with the `vendor_id` it already holds.
+
+        This exists so the vendor's mobile-money name and number stop riding
+        along on every product row in every listing. Checkout needs them for
+        the one or two vendors actually being paid; a catalogue page does not
+        need them for two hundred vendors it is merely displaying. Fetching
+        them here, at the point of payment, keeps them off the public
+        catalogue endpoints entirely.
+
+        Public because guests check out without an account.
+        """
+        shop = (
+            VendorProfile.objects
+            .filter(user_id=pk)
+            .only('id', 'shop_name', 'payment_phone', 'payment_name')
+            .first()
+        )
+        if shop is None:
+            return Response({'detail': 'Vendor not found.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response({
+            'vendor_id': int(pk),
+            'shop_name': shop.shop_name or '',
+            'payment_phone': shop.payment_phone or '',
+            'payment_name': shop.payment_name or '',
+        })
+
     @action(detail=True, methods=['post'], permission_classes=[AllowAny],
             authentication_classes=[], url_path='track-brand-visit')
     def track_brand_visit(self, request, pk=None):
@@ -905,6 +939,19 @@ class ShopViewSet(viewsets.ModelViewSet):
         return Response({'status': 'success', 'message': '+1 brand visit counted', 'source': source})
 
 
+# Category rows are read on nearly every page and change a few times a month.
+_CATEGORY_CACHE_PREFIX = 'categories_v1'
+_CATEGORY_CACHE_TTL = 600
+# Public, unauthenticated data — safe for shared caches to hold briefly.
+_CATEGORY_CACHE_HEADERS = {'Cache-Control': 'public, max-age=120, stale-while-revalidate=600'}
+
+
+def invalidate_category_cache():
+    """Drop every cached variant. Called whenever a category row changes."""
+    for shape in ('shops', 'light', 'full'):
+        cache.delete(f'{_CATEGORY_CACHE_PREFIX}_{shape}')
+
+
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Public, unpaginated category list — used by every page that needs a
@@ -934,11 +981,23 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
         flag = (request.query_params.get('has_shops') or '').strip().lower()
         return flag in ('1', 'true', 'yes')
 
+    @staticmethod
+    def _wants_light(request):
+        """`?light=1` — drop `homepage_products` from the rows.
+
+        That field runs one ORDER BY RAND() query per category. Everything
+        except the home page's category grid throws it away.
+        """
+        flag = (request.query_params.get('light') or '').strip().lower()
+        return flag in ('1', 'true', 'yes')
+
     def get_serializer_class(self):
         # The shop directory never reads homepage_products, and that field
         # costs one random-ordered product query per category.
         if self._wants_shops_only(self.request):
             return ShopCategorySerializer
+        if self._wants_light(self.request):
+            return CategoryLightSerializer
         return CategorySerializer
 
     def get_queryset(self):
@@ -998,12 +1057,30 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
         return qs.order_by('-product_count', 'name_en')
 
     def list(self, request, *args, **kwargs):
+        # Categories change a few times a month, but this endpoint is hit on
+        # the home page, the product list and the shop directory — every
+        # visitor, every visit. Serve the rendered rows from cache and let the
+        # browser and CDN hold them briefly too.
+        shops_only = self._wants_shops_only(request)
+        # ShopCategorySerializer already omits homepage_products, so `light`
+        # cannot change that variant — folding it into the key would just
+        # create a second, identical cache entry.
+        shape = 'shops' if shops_only else ('light' if self._wants_light(request) else 'full')
+        cache_key = f'{_CATEGORY_CACHE_PREFIX}_{shape}'
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached, headers=_CATEGORY_CACHE_HEADERS)
+
         # Defense in depth: if the annotated query fails (lock wait,
         # connection drop, …) return a plain alphabetical list instead
         # of 500-ing. A category dropdown without counts is far better
         # than a dashboard with no products at all.
         try:
-            return super().list(request, *args, **kwargs)
+            response = super().list(request, *args, **kwargs)
+            cache.set(cache_key, response.data, _CATEGORY_CACHE_TTL)
+            for header, value in _CATEGORY_CACHE_HEADERS.items():
+                response[header] = value
+            return response
         except Exception:
             import traceback
             _counter_logger.warning(

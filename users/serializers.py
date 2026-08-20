@@ -990,10 +990,16 @@ class ProductCardVendorProfileSerializer(VendorProfileSerializer):
     """
 
     class Meta(VendorProfileSerializer.Meta):
+        # NOTE — `email`, `payment_phone` and `payment_name` were dropped in
+        # August 2026. They are the vendor's mobile-money payout identity, and
+        # a catalogue page was handing them to anonymous visitors for every
+        # vendor on the page. Checkout, which genuinely needs them, now reads
+        # them for the one vendor being paid from
+        # `GET /api/shops/<vendor_user_id>/payment-details/`.
         fields = [
-            'id', 'user_id', 'username', 'email', 'owner_name',
+            'id', 'user_id', 'username', 'owner_name',
             'shop_name', 'profile_image',
-            'phone_number', 'payment_phone', 'payment_name', 'whatsapp_number',
+            'phone_number', 'whatsapp_number',
             'address', 'description_en', 'description_rw',
             'is_approved', 'is_featured', 'is_verified',
             'subscription_expiry', 'vendor_tier',
@@ -1046,6 +1052,8 @@ class ShopCardSerializer(VendorProfileSerializer):
             'completed_orders', 'vendor_rating', 'vendor_review_count',
             'social_links', 'social_links_data',
             'follower_count', 'is_following', 'billing_status',
+            # Payout identity and tax documents are not shop-directory data.
+            'email', 'payment_phone', 'payment_name', 'tin_number', 'tin_file',
         }]
 
     def _cached_latest_approved(self, obj):
