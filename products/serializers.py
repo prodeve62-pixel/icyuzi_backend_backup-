@@ -110,6 +110,28 @@ class ProductPreviewSerializer(serializers.ModelSerializer):
                 return None
 
 
+class CategoryLightSerializer(serializers.ModelSerializer):
+    """Category rows without `homepage_products`.
+
+    `homepage_products` costs one random-ordered product query per category,
+    so a 30-category list runs 30 of them. Only the home page's category grid
+    reads that field — the filter chips, dropdowns and signup forms that make
+    up most of the traffic to this endpoint never touch it, and ask for
+    `?light=1` instead.
+    """
+    name = serializers.SerializerMethodField()
+    product_count = serializers.IntegerField(read_only=True, default=0)
+    shop_count = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = Category
+        fields = ['id', 'name', 'name_en', 'name_rw', 'slug', 'image',
+                  'product_count', 'shop_count']
+
+    def get_name(self, obj):
+        return obj.name_en
+
+
 class CategorySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     product_count = serializers.IntegerField(read_only=True, default=0)
@@ -821,6 +843,17 @@ class ProductListSerializer(ProductSerializer):
 
     vendor_profile = ProductCardVendorProfileSerializer(
         source='vendor.vendor_profile', read_only=True)
+
+    class Meta(ProductSerializer.Meta):
+        # The vendor's payout identity is not catalogue data. A listing page
+        # was publishing `vendor_email`, `vendor_payment_phone` and
+        # `vendor_payment_name` for every vendor on the page, to anyone, signed
+        # in or not. Checkout reads them for the single vendor being paid from
+        # `GET /api/shops/<vendor_user_id>/payment-details/`; the product
+        # DETAIL serializer keeps them, so buy-now is unaffected.
+        fields = [f for f in ProductSerializer.Meta.fields if f not in {
+            'vendor_email', 'vendor_payment_phone', 'vendor_payment_name',
+        }]
 
     # NOTE: these test for the *presence* of the annotation, not for a truthy
     # value. A product with no reviews annotates `_rating_avg` to NULL, which

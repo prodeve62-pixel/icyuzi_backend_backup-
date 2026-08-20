@@ -20,6 +20,7 @@ sticky nav tabs without re-deriving emptiness rules from every collection.
 
 from datetime import timedelta
 
+from django.core.cache import cache
 from django.db.models import Avg, Count, F, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -53,7 +54,10 @@ from users.storefront_serializers import (
 )
 
 from .models import Product, VendorReview
-from .serializers import ProductSerializer, VendorReviewSerializer
+from .storefront_cache import (
+    CACHE_TTL, invalidate_storefront, storefront_cache_key,
+)
+from .serializers import ProductListSerializer, VendorReviewSerializer
 
 # How many items each storefront section returns in the initial payload. The
 # frontend lazy-loads more from the dedicated paginated endpoints
@@ -148,7 +152,11 @@ def _product_labels(product, best_seller_ids, trending_ids):
 
 
 def _serialize_products(products, request, best_seller_ids, trending_ids):
-    data = ProductSerializer(products, many=True, context={'request': request}).data
+    # ProductListSerializer, not ProductSerializer: the rails render cards, and
+    # the detail serializer pulls specs, highlights, languages, variants,
+    # service packages and a full vendor profile for every card — six extra
+    # queries per product that nothing on this page reads.
+    data = ProductListSerializer(products, many=True, context={'request': request}).data
     by_id = {p.id: p for p in products}
     for row in data:
         product = by_id.get(row.get('id'))
@@ -164,12 +172,18 @@ def _shop_products_qs(shop):
     New Arrivals rails would surface a product mid-upload as a blank card while
     the grid below correctly hid it.
     """
-    return (
-        Product.objects
-        .filter(vendor_id=shop.user_id, is_active=True, images__isnull=False)
-        .distinct()
-        .select_related('vendor', 'vendor__vendor_profile', 'category')
-        .prefetch_related('images')
+    from .views import _annotate_product_card_aggregates, _optimize_product_read_qs
+
+    # Annotated and prefetched the same way the product feed is: rating,
+    # review_count and sold_count come back with the row instead of costing a
+    # query each, and `embedding` (a 9 KB vector column the storefront never
+    # reads) stays out of the SELECT.
+    return _annotate_product_card_aggregates(
+        _optimize_product_read_qs(
+            Product.objects
+            .filter(vendor_id=shop.user_id, is_active=True, images__isnull=False)
+            .distinct()
+        )
     )
 
 
@@ -365,8 +379,17 @@ def _stats_payload(shop, shop_data, review_summary, follower_count):
     return stats
 
 
+# The public page describes a shop; it does not need the vendor's payout
+# identity or tax paperwork. Checkout reads payment details for the one vendor
+# being paid from GET /api/shops/<vendor_user_id>/payment-details/.
+_PRIVATE_SHOP_FIELDS = ('email', 'payment_phone', 'payment_name',
+                        'tin_number', 'tin_file')
+
+
 def _build_storefront(shop, request):
     shop_data = VendorProfileSerializer(shop, context={'request': request}).data
+    for field in _PRIVATE_SHOP_FIELDS:
+        shop_data.pop(field, None)
 
     products_qs = _shop_products_qs(shop)
     visible_product_count = products_qs.count()
@@ -506,6 +529,45 @@ def _build_storefront(shop, request):
 
 
 # ─────────────────────────────────────────────────────────────────────────
+#  Payload cache
+# ─────────────────────────────────────────────────────────────────────────
+
+def _is_following(shop, request):
+    user = getattr(request, 'user', None)
+    if not (user and user.is_authenticated):
+        return False
+    return VendorFollower.objects.filter(vendor=shop, user=user).exists()
+
+
+def _storefront_payload(shop, request):
+    """The page payload, served from cache when it is warm.
+
+    Building it costs ~50 queries across twenty sections, and the result is
+    identical for every visitor except one flag. So the shared part is cached
+    and `is_following` — the only per-viewer value in the payload — is layered
+    on afterwards. Caching it wholesale would show one signed-in visitor's
+    follow state to everybody else.
+    """
+    key = storefront_cache_key(shop.pk)
+    payload = cache.get(key)
+
+    if payload is None:
+        payload = _build_storefront(shop, request)
+        payload['is_following'] = False
+        if isinstance(payload.get('shop'), dict):
+            payload['shop']['is_following'] = False
+        cache.set(key, payload, CACHE_TTL)
+
+    # Django's cache backends deserialise on read, so this mutates our own
+    # copy rather than the cached object.
+    following = _is_following(shop, request)
+    payload['is_following'] = following
+    if isinstance(payload.get('shop'), dict):
+        payload['shop']['is_following'] = following
+    return payload
+
+
+# ─────────────────────────────────────────────────────────────────────────
 #  Public read endpoints
 # ─────────────────────────────────────────────────────────────────────────
 
@@ -517,7 +579,7 @@ def storefront_by_id(request, pk):
     if not _can_view(shop, request):
         return Response({'error': 'This shop is currently unavailable.'},
                         status=status.HTTP_404_NOT_FOUND)
-    return Response(_build_storefront(shop, request))
+    return Response(_storefront_payload(shop, request))
 
 
 @api_view(['GET'])
@@ -532,7 +594,7 @@ def storefront_by_handle(request, handle):
     if not _can_view(shop, request):
         return Response({'error': 'This shop is currently unavailable.'},
                         status=status.HTTP_404_NOT_FOUND)
-    return Response(_build_storefront(shop, request))
+    return Response(_storefront_payload(shop, request))
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -559,6 +621,8 @@ def toggle_follow(request, pk):
     else:
         VendorFollower.objects.create(vendor=shop, user=request.user)
         following = True
+    # follower_count is baked into the cached page.
+    invalidate_storefront(shop.pk)
     return Response({'following': following, 'follower_count': shop.followers.count()})
 
 

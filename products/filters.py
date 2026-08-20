@@ -13,7 +13,13 @@ class ProductFilter(django_filters.FilterSet):
     # validation error before the method can inspect it.
     vendor = django_filters.CharFilter(method='filter_by_vendor')
     shop   = django_filters.CharFilter(method='filter_by_vendor')
-    handle = django_filters.CharFilter(field_name='vendor__vendor_profile__handle')
+    handle = django_filters.CharFilter(
+        field_name='vendor__vendor_profile__handle', lookup_expr='iexact')
+    # VendorProfile PK, as opposed to `vendor`/`shop` which take the vendor's
+    # User id. The /shop/<id> route knows only the profile id, and being able
+    # to filter on it lets that page request its product grid at the same time
+    # as the storefront payload instead of waiting for it to come back first.
+    profile = django_filters.NumberFilter(field_name='vendor__vendor_profile__id')
 
     # ── Price range ────────────────────────────────────────────────────────
     min_price    = django_filters.NumberFilter(field_name='price', lookup_expr='gte')
@@ -84,7 +90,7 @@ class ProductFilter(django_filters.FilterSet):
         model = Product
         fields = [
             'category',
-            'shop', 'vendor', 'handle',
+            'shop', 'vendor', 'handle', 'profile',
             'shop_type', 'is_wholesale',
             'min_price', 'max_price', 'price__gte', 'price__lte',
             'is_active', 'status',
