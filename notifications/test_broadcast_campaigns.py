@@ -255,6 +255,29 @@ class NewArrivalsCampaignTests(InlineSendMixin, APITestCase):
         self._post(message='Hand-picked for you this week.')
         self.assertIn('Hand-picked for you this week.', mail.outbox[0].alternatives[0][0])
 
+    def test_no_template_commentary_leaks_into_the_email(self):
+        """A multi-line `{# … #}` is not a Django comment.
+
+        Django's `{# #}` only works on a single line, so the block note at the
+        top of the template rendered as visible text — recipients opened the
+        digest and read the implementation notes instead of the products.
+        `{% comment %}` is the multi-line form.
+        """
+        self._post()
+        html = mail.outbox[0].alternatives[0][0]
+
+        self.assertNotIn('{#', html)
+        self.assertNotIn('#}', html)
+        self.assertNotIn('{% comment', html)
+        for phrase in ('marketplace digest', 'nested tables', 'Context:', 'Outlook'):
+            self.assertNotIn(phrase, html, f'template commentary leaked: {phrase!r}')
+
+    def test_the_document_starts_at_the_doctype(self):
+        """Stray text before <html> is what Gmail showed instead of the body."""
+        self._post()
+        self.assertTrue(
+            mail.outbox[0].alternatives[0][0].lstrip().startswith('<!DOCTYPE html>'))
+
     def test_the_html_part_carries_the_product_image(self):
         """The whole point of the rich version — text-only had no pictures."""
         self._post()
