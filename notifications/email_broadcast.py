@@ -13,10 +13,26 @@ standard           Plain text/HTML email to the target group
 shop_links         Per-vendor email with their personalised shop URL
 performance_report Per-vendor HTML report with view counts, top products,
                    order stats, and WhatsApp click metrics
+new_arrivals       Marketplace digest showing products recently added by
+                   selected shops — sent to shoppers, not to vendors
+
+Audiences
+---------
+The vendor-facing campaigns address VendorProfiles via ``target_group``.
+``standard`` and ``new_arrivals`` can instead address any account through
+``audience`` (see ``_audience_emails``), because a "new arrivals" digest is
+for customers and a general announcement often goes to everyone.
+
+Delivery runs through Django's configured email backend — in production that
+is ``config.email_backend.ResendEmailBackend``, an HTTPS API call, because
+Railway blocks outbound SMTP. This is the same path the order and
+verification emails take, and it is the reason broadcasts must be sent from
+here rather than from the Next.js frontend: that frontend runs on Cloudflare
+Workers, which cannot open the raw TCP socket SMTP requires.
 """
 
 import threading
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.mail import EmailMultiAlternatives
@@ -99,6 +115,59 @@ def _vendor_queryset(target_group, vendor_ids):
         qs = qs.exclude(active_or_trial)
     # target_group == 'ALL_VENDORS' → no extra filter
     return qs
+
+
+def _audience_emails(audience):
+    """Resolve an audience key to a de-duplicated list of email addresses.
+
+    The keys mirror the admin broadcast page's audience picker. Anything
+    unrecognised raises, so a typo can never silently mail the whole database.
+    """
+    users = User.objects.filter(is_active=True).exclude(email='')
+
+    if audience == 'all_users':
+        pass
+    elif audience == 'all_vendors':
+        users = users.filter(role='VENDOR')
+    elif audience == 'all_customers':
+        users = users.filter(role='CUSTOMER')
+    elif audience == 'subscribed_vendors':
+        from users.models import VendorSubscription
+        paid_vendor_user_ids = (
+            VendorSubscription.objects
+            .filter(status='APPROVED', package__in=['STANDARD', 'PREMIUM'])
+            .values_list('vendor__user_id', flat=True)
+        )
+        users = users.filter(pk__in=paid_vendor_user_ids)
+    elif audience == 'specific_users':
+        # Addresses arrive explicitly in `specific_user_emails`.
+        return []
+    else:
+        raise ValueError(f'Unknown audience: "{audience}"')
+
+    return list(users.values_list('email', flat=True))
+
+
+def _clean_emails(raw):
+    """Keep the entries that look like addresses, lowercased."""
+    cleaned = []
+    for entry in raw or []:
+        value = str(entry or '').strip().lower()
+        if '@' in value and '.' in value.split('@')[-1] and ' ' not in value:
+            cleaned.append(value)
+    return cleaned
+
+
+def _dedupe(emails):
+    """Preserve order while dropping repeats — one person, one email."""
+    seen = set()
+    unique = []
+    for email in emails:
+        key = (email or '').strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(key)
+    return unique
 
 
 def _build_order_counts(vendor_user_ids, start_dt, end_dt):
@@ -253,6 +322,134 @@ def _run_subscription_renewal(vendors, subject, message):
         _send_email(subject, '\n'.join(text_lines), html, email)
 
 
+def _money(value):
+    """`1234567.00` → `1,234,567 RWF` — no decimals; prices here are whole francs."""
+    try:
+        return f'{int(round(float(value))):,} RWF'
+    except (TypeError, ValueError):
+        return ''
+
+
+def _new_arrival_products(shop_ids, days, limit):
+    """Recently added, publicly visible products, newest first.
+
+    Imageless products are excluded: a card with an empty grey box in a
+    marketing email reads as a broken email, not as a product.
+    """
+    from django.db.models import Prefetch
+    from products.views import _public_shop_q
+    from products.models import ProductImage
+
+    visible_vendor_user_ids = (
+        VendorProfile.objects.filter(_public_shop_q()).values_list('user_id', flat=True)
+    )
+
+    qs = (
+        Product.objects
+        .filter(
+            is_active=True,
+            vendor_id__in=visible_vendor_user_ids,
+            created_at__gte=timezone.now() - timedelta(days=days),
+        )
+        .exclude(images__isnull=True)
+        .select_related('vendor__vendor_profile')
+        .prefetch_related(Prefetch('images', queryset=ProductImage.objects.order_by('-is_main', 'id')))
+        .distinct()
+        .order_by('-created_at')
+    )
+
+    if shop_ids:
+        vendor_user_ids = (
+            VendorProfile.objects.filter(pk__in=shop_ids).values_list('user_id', flat=True)
+        )
+        qs = qs.filter(vendor_id__in=list(vendor_user_ids))
+
+    return list(qs[:limit])
+
+
+def _new_arrival_cards(products):
+    """Flatten products into the plain dicts the template renders."""
+    from config.image_utils import safe_image_url
+
+    cards, shops, seen_shops = [], [], set()
+    for product in products:
+        profile = getattr(product.vendor, 'vendor_profile', None)
+        shop_name = getattr(profile, 'shop_name', '') or 'Icyuzi seller'
+
+        image_url = ''
+        images = list(product.images.all())
+        if images:
+            image_url = safe_image_url(images[0].image) or ''
+
+        original = product.original_price
+        # Only show a struck-through price when it is genuinely higher.
+        show_original = original is not None and float(original) > float(product.price)
+
+        cards.append({
+            'name': product.name_en or product.name_rw,
+            'url': f'{FRONTEND_URL}/products/{product.pk}',
+            'image_url': image_url,
+            'price_label': _money(product.price),
+            'original_price_label': _money(original) if show_original else '',
+            'shop_name': shop_name,
+        })
+
+        if profile and profile.pk not in seen_shops:
+            seen_shops.add(profile.pk)
+            handle = profile.handle or str(profile.pk)
+            shops.append({'name': shop_name, 'url': f'{FRONTEND_URL}/@{handle}'})
+
+    return cards, shops
+
+
+def _run_new_arrivals(emails, subject, message, shop_ids, days, limit):
+    """Send one marketplace digest of newly listed products to every recipient.
+
+    The body is identical for everyone, so it is rendered once and reused.
+    Rendering per recipient would multiply template work by the audience size
+    for no visible gain — there is nothing personal in this email.
+    """
+    products = _new_arrival_products(shop_ids, days, limit)
+    if not products:
+        print('[broadcast-email] new_arrivals: no products matched — nothing sent.')
+        return
+
+    cards, shops = _new_arrival_cards(products)
+    window_label = f'Last {days} days' if days else ''
+
+    html = render_to_string('notifications/new_arrivals_email.html', {
+        'recipient_name': '',
+        'message': message,
+        'products': cards,
+        'shops': shops,
+        'browse_url': f'{FRONTEND_URL}/products',
+        'frontend_url': FRONTEND_URL,
+        'window_label': window_label,
+    })
+
+    text_lines = ['New arrivals on Icyuzi Market', '']
+    if message:
+        text_lines += [message, '']
+    text_lines += [f'- {c["name"]} — {c["price_label"]} ({c["shop_name"]})\n  {c["url"]}' for c in cards]
+    text_lines += ['', f'Browse all: {FRONTEND_URL}/products']
+    text = '\n'.join(text_lines)
+
+    for email in emails:
+        _send_email(subject, text, html, email)
+
+
+def _run_standard_to_emails(emails, subject, message):
+    """`standard`, addressed to arbitrary accounts rather than to vendors."""
+    html = render_to_string('notifications/standard_email.html', {
+        'message': message,
+        'frontend_url': FRONTEND_URL,
+    })
+    # The vendor variant personalises this token; there is no shop name here.
+    html = html.replace('{{ vendor_name }}', 'there')
+    for email in emails:
+        _send_email(subject, message, html, email)
+
+
 def _run_performance_report(vendors, subject, start_dt, end_dt):
     # Pre-compute order counts in two queries across all vendors
     user_ids = [vp.user_id for vp in vendors]
@@ -326,12 +523,26 @@ class BroadcastEmailView(APIView):
     Payload
     -------
     campaign_type   str   'standard' | 'shop_links' | 'performance_report'
+                          | 'subscription_renewal' | 'new_arrivals'
     subject         str   Email subject line
     message         str   Body text (used in standard and shop_links)
     target_group    str   'ALL_VENDORS' | 'ACTIVE' (default ALL_VENDORS)
     vendor_ids      list  Optional — restrict to specific VendorProfile PKs
     start_date      str   YYYY-MM-DD (performance_report only)
     end_date        str   YYYY-MM-DD (performance_report only)
+
+    audience             str   'all_users' | 'all_vendors' | 'all_customers'
+                               | 'subscribed_vendors' | 'specific_users'.
+                               Applies to standard and new_arrivals; when
+                               omitted those fall back to the vendor
+                               target_group, preserving the original behaviour.
+    specific_user_emails list  Explicit addresses (audience='specific_users')
+    extra_emails         list  Addresses merged into any audience
+    shop_ids             list  VendorProfile PKs to source products from
+                               (new_arrivals; empty = every visible shop)
+    days                 int   How far back to look for new products (1–90,
+                               default 14)
+    max_products         int   Cards in the digest (1–24, default 8)
 
     Response
     --------
@@ -344,7 +555,23 @@ class BroadcastEmailView(APIView):
         'shop_links',
         'performance_report',
         'subscription_renewal',
+        'new_arrivals',
     )
+
+    # Campaigns that address arbitrary accounts rather than VendorProfiles.
+    AUDIENCE_CAMPAIGNS = ('standard', 'new_arrivals')
+
+    DEFAULT_DAYS = 14
+    DEFAULT_MAX_PRODUCTS = 8
+
+    @staticmethod
+    def _bounded_int(value, default, low, high):
+        """Clamp rather than reject: an out-of-range slider is not a typo
+        worth failing a whole campaign over."""
+        try:
+            return max(low, min(high, int(value)))
+        except (TypeError, ValueError):
+            return default
 
     def post(self, request):
         campaign_type = (request.data.get('campaign_type') or '').strip().lower()
@@ -362,6 +589,10 @@ class BroadcastEmailView(APIView):
             errors['subject'] = 'This field is required.'
         if campaign_type == 'standard' and not message:
             errors['message'] = 'Required for standard broadcasts.'
+        if campaign_type == 'new_arrivals' and not (request.data.get('audience') or '').strip():
+            # Without one there is no recipient list — the vendor fallback
+            # below has no branch for this campaign and would send nothing.
+            errors['audience'] = 'Required for new-arrivals digests.'
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -371,6 +602,50 @@ class BroadcastEmailView(APIView):
             # Include the full end day
             end_dt = end_dt.replace(hour=23, minute=59, second=59)
 
+        audience = (request.data.get('audience') or '').strip().lower()
+
+        # --- Account-addressed campaigns (standard, new_arrivals) -----------
+        if audience and campaign_type in self.AUDIENCE_CAMPAIGNS:
+            try:
+                emails = _audience_emails(audience)
+            except ValueError as exc:
+                return Response({'audience': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+            emails += _clean_emails(request.data.get('specific_user_emails'))
+            emails += _clean_emails(request.data.get('extra_emails'))
+            emails = _dedupe(emails)
+
+            if not emails:
+                return Response({'detail': 'No recipients match the selected audience.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+
+            days = self._bounded_int(request.data.get('days'), self.DEFAULT_DAYS, 1, 90)
+            max_products = self._bounded_int(
+                request.data.get('max_products'), self.DEFAULT_MAX_PRODUCTS, 1, 24)
+            shop_ids = [i for i in (request.data.get('shop_ids') or []) if str(i).isdigit()]
+
+            if campaign_type == 'new_arrivals':
+                # Fail loudly here rather than silently sending nothing from
+                # inside the background thread.
+                if not _new_arrival_products(shop_ids, days, max_products):
+                    return Response(
+                        {'detail': 'No new products found for the selected shops and date window.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            def _run_audience():
+                if campaign_type == 'new_arrivals':
+                    _run_new_arrivals(emails, subject, message, shop_ids, days, max_products)
+                else:
+                    _run_standard_to_emails(emails, subject, message)
+
+            threading.Thread(target=_run_audience, daemon=True).start()
+            return Response(
+                {'queued': len(emails), 'campaign_type': campaign_type, 'audience': audience},
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        # --- Vendor-addressed campaigns ------------------------------------
         vendors = list(_vendor_queryset(target_group, vendor_ids))
         if not vendors:
             return Response({'detail': 'No vendors match the target criteria.'},
