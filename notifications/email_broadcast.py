@@ -352,7 +352,7 @@ def _new_arrival_products(shop_ids, days, limit):
             created_at__gte=timezone.now() - timedelta(days=days),
         )
         .exclude(images__isnull=True)
-        .select_related('vendor__vendor_profile')
+        .select_related('vendor__vendor_profile', 'category')
         .prefetch_related(Prefetch('images', queryset=ProductImage.objects.order_by('-is_main', 'id')))
         .distinct()
         .order_by('-created_at')
@@ -372,9 +372,13 @@ def _new_arrival_cards(products):
     from config.image_utils import safe_image_url
 
     cards, shops, seen_shops = [], [], set()
+    categories, seen_categories = [], set()
+
     for product in products:
         profile = getattr(product.vendor, 'vendor_profile', None)
         shop_name = getattr(profile, 'shop_name', '') or 'Icyuzi seller'
+        handle = getattr(profile, 'handle', '') or (str(profile.pk) if profile else '')
+        shop_url = f'{FRONTEND_URL}/@{handle}' if handle else f'{FRONTEND_URL}/shops'
 
         image_url = ''
         images = list(product.images.all())
@@ -384,6 +388,9 @@ def _new_arrival_cards(products):
         original = product.original_price
         # Only show a struck-through price when it is genuinely higher.
         show_original = original is not None and float(original) > float(product.price)
+        discount_percent = 0
+        if show_original:
+            discount_percent = int(round((1 - float(product.price) / float(original)) * 100))
 
         cards.append({
             'name': product.name_en or product.name_rw,
@@ -391,15 +398,36 @@ def _new_arrival_cards(products):
             'image_url': image_url,
             'price_label': _money(product.price),
             'original_price_label': _money(original) if show_original else '',
+            'discount_percent': discount_percent,
             'shop_name': shop_name,
+            'shop_url': shop_url,
+            'in_stock': (product.stock or 0) > 0,
         })
 
         if profile and profile.pk not in seen_shops:
             seen_shops.add(profile.pk)
-            handle = profile.handle or str(profile.pk)
-            shops.append({'name': shop_name, 'url': f'{FRONTEND_URL}/@{handle}'})
+            shops.append({
+                'name': shop_name,
+                'url': shop_url,
+                # First letter stands in for a logo — remote <img> in email is
+                # unreliable, and a coloured initial always renders.
+                'initial': (shop_name or '?')[0].upper(),
+                'product_count': sum(
+                    1 for p in products
+                    if getattr(getattr(p.vendor, 'vendor_profile', None), 'pk', None) == profile.pk
+                ),
+            })
 
-    return cards, shops
+        category = getattr(product, 'category', None)
+        if category and category.pk not in seen_categories:
+            seen_categories.add(category.pk)
+            slug = getattr(category, 'slug', '') or ''
+            categories.append({
+                'name': category.name_en or category.name_rw,
+                'url': f'{FRONTEND_URL}/products?category={slug}' if slug else f'{FRONTEND_URL}/products',
+            })
+
+    return cards, shops, categories
 
 
 def _run_new_arrivals(emails, subject, message, shop_ids, days, limit):
@@ -414,7 +442,7 @@ def _run_new_arrivals(emails, subject, message, shop_ids, days, limit):
         print('[broadcast-email] new_arrivals: no products matched — nothing sent.')
         return
 
-    cards, shops = _new_arrival_cards(products)
+    cards, shops, categories = _new_arrival_cards(products)
     window_label = f'Last {days} days' if days else ''
 
     html = render_to_string('notifications/new_arrivals_email.html', {
@@ -422,9 +450,12 @@ def _run_new_arrivals(emails, subject, message, shop_ids, days, limit):
         'message': message,
         'products': cards,
         'shops': shops,
+        'categories': categories,
         'browse_url': f'{FRONTEND_URL}/products',
+        'shops_url': f'{FRONTEND_URL}/shops',
         'frontend_url': FRONTEND_URL,
         'window_label': window_label,
+        'product_count': len(cards),
     })
 
     text_lines = ['New arrivals on Icyuzi Market', '']
@@ -561,7 +592,9 @@ class BroadcastEmailView(APIView):
     # Campaigns that address arbitrary accounts rather than VendorProfiles.
     AUDIENCE_CAMPAIGNS = ('standard', 'new_arrivals')
 
-    DEFAULT_DAYS = 14
+    # 30 rather than 14: at current listing rates a fortnight often yields two
+    # or three products, which makes for a thin-looking digest.
+    DEFAULT_DAYS = 30
     DEFAULT_MAX_PRODUCTS = 8
 
     @staticmethod
