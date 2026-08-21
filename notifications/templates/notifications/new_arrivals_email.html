@@ -7,88 +7,126 @@
 </head>
 {#
   New-arrivals showcase — a marketplace digest in the style of the big
-  cross-border marketplaces: a headline, then a grid of real product cards
-  pulled from selected shops, each linking straight to its product page.
+  cross-border marketplaces: a headline, a grid of real product cards with
+  images and prices, a per-product call to action, the shops behind them, and
+  the categories they sit in.
 
   Built with nested tables and inline styles on purpose. Gmail, Outlook and
   the Rwandan mobile mail clients strip <style> blocks and ignore flexbox and
   grid, so a two-column table is the only layout that survives everywhere.
-  Widths are fixed at 600px with percentage inner cells so it still collapses
-  to something readable on a phone.
+  Buttons are table cells with a background colour rather than <button> or a
+  styled <div>, for the same reason.
 
-  Context: recipient_name, message, products[], shops[], browse_url,
-           frontend_url, window_label
+  Shop "logos" are coloured initials, not remote images: many clients block
+  remote images by default, and a blocked logo leaves a broken box where a
+  letter would always have rendered.
+
+  Context: recipient_name, message, products[], shops[], categories[],
+           browse_url, shops_url, frontend_url, window_label, product_count
 #}
 <body style="margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f9;padding:32px 0;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f9;padding:24px 0;">
   <tr><td align="center">
     <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 
-      <!-- Header -->
-      <tr><td style="background:#1a56db;border-radius:8px 8px 0 0;padding:26px 40px;text-align:center;">
-        <span style="color:#fff;font-size:26px;font-weight:700;letter-spacing:1px;">Icyuzi</span>
-        <span style="color:#93c5fd;font-size:14px;display:block;margin-top:4px;">Market</span>
+      <!-- Brand bar -->
+      <tr><td style="background:#1a56db;border-radius:10px 10px 0 0;padding:20px 28px;">
+        <table width="100%" cellpadding="0" cellspacing="0"><tr>
+          <td align="left">
+            <span style="color:#fff;font-size:24px;font-weight:700;letter-spacing:.5px;">Icyuzi</span>
+            <span style="color:#93c5fd;font-size:13px;">&nbsp;Market</span>
+          </td>
+          <td align="right">
+            <a href="{{ browse_url }}" style="color:#dbeafe;font-size:13px;text-decoration:none;">Shop now &rarr;</a>
+          </td>
+        </tr></table>
       </td></tr>
 
       <!-- Hero -->
-      <tr><td style="background:#eff6ff;padding:28px 40px;text-align:center;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
-        <p style="margin:0 0 6px;font-size:12px;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:1px;">
-          Just In{% if window_label %} &middot; {{ window_label }}{% endif %}
+      <tr><td style="background:#eff6ff;padding:26px 28px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <p style="margin:0 0 6px;font-size:11px;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:1.2px;">
+          New arrivals{% if window_label %} &middot; {{ window_label }}{% endif %}
         </p>
-        <h1 style="margin:0;font-size:24px;color:#111827;line-height:1.3;">
-          New arrivals from our sellers
+        <h1 style="margin:0 0 6px;font-size:25px;color:#0f172a;line-height:1.25;">
+          {{ product_count }} new item{{ product_count|pluralize }} just listed
         </h1>
-        <p style="margin:8px 0 0;font-size:15px;color:#4b5563;">
+        <p style="margin:0;font-size:14px;color:#475569;">
           Ibicuruzwa bishya biraboneka ku Icyuzi
         </p>
       </td></tr>
 
       <!-- Intro / admin note -->
-      <tr><td style="background:#fff;padding:28px 40px 8px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
-        <p style="margin:0 0 4px;font-size:16px;color:#111827;font-weight:600;">Hello{% if recipient_name %} {{ recipient_name }}{% endif %},</p>
-        {% if message %}
-          <p style="margin:0 0 8px;font-size:15px;color:#374151;line-height:1.7;">{{ message }}</p>
-        {% else %}
-          <p style="margin:0 0 8px;font-size:15px;color:#374151;line-height:1.7;">
-            Here is what sellers have just added to the marketplace. Tap any item to see it in the shop.
-          </p>
-        {% endif %}
+      <tr><td style="background:#fff;padding:22px 28px 4px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <p style="margin:0 0 4px;font-size:15px;color:#0f172a;font-weight:600;">Hello{% if recipient_name %} {{ recipient_name }}{% endif %},</p>
+        <p style="margin:0;font-size:14px;color:#475569;line-height:1.65;">
+          {% if message %}{{ message }}{% else %}Here is what our sellers have just added. Tap any item to see it in the shop.{% endif %}
+        </p>
       </td></tr>
 
       <!-- Product grid: two cards per row -->
-      <tr><td style="background:#fff;padding:12px 28px 8px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+      <tr><td style="background:#fff;padding:16px 20px 4px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
         <table width="100%" cellpadding="0" cellspacing="0">
           <tr>
           {% for product in products %}
             <td width="50%" valign="top" style="padding:8px;">
               <table width="100%" cellpadding="0" cellspacing="0"
-                     style="border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;">
-                <tr><td style="padding:0;">
-                  <a href="{{ product.url }}" style="text-decoration:none;">
+                     style="border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;background:#fff;">
+
+                <!-- Image -->
+                <tr><td style="padding:0;position:relative;">
+                  <a href="{{ product.url }}" style="text-decoration:none;display:block;">
                     {% if product.image_url %}
-                      <img src="{{ product.image_url }}" alt="{{ product.name }}" width="252"
-                           style="display:block;width:100%;max-width:252px;height:auto;border:0;background:#f3f4f6;">
+                      <img src="{{ product.image_url }}" alt="{{ product.name }}" width="264"
+                           style="display:block;width:100%;max-width:264px;height:auto;border:0;background:#f1f5f9;">
                     {% else %}
-                      <div style="height:120px;background:#f3f4f6;"></div>
+                      <div style="height:150px;background:#f1f5f9;"></div>
                     {% endif %}
                   </a>
                 </td></tr>
-                <tr><td style="padding:12px 14px 14px;">
+
+                <!-- Badges -->
+                {% if product.discount_percent or not product.in_stock %}
+                <tr><td style="padding:10px 12px 0;">
+                  {% if product.discount_percent %}
+                    <span style="display:inline-block;background:#fef2f2;color:#dc2626;font-size:11px;font-weight:700;padding:3px 8px;border-radius:4px;">
+                      -{{ product.discount_percent }}%
+                    </span>
+                  {% endif %}
+                  {% if not product.in_stock %}
+                    <span style="display:inline-block;background:#f1f5f9;color:#64748b;font-size:11px;font-weight:600;padding:3px 8px;border-radius:4px;">
+                      Out of stock
+                    </span>
+                  {% endif %}
+                </td></tr>
+                {% endif %}
+
+                <!-- Details -->
+                <tr><td style="padding:10px 12px 12px;">
                   <a href="{{ product.url }}"
-                     style="display:block;margin:0 0 6px;font-size:14px;font-weight:600;color:#111827;text-decoration:none;line-height:1.4;">
+                     style="display:block;margin:0 0 8px;font-size:14px;font-weight:600;color:#0f172a;text-decoration:none;line-height:1.35;">
                     {{ product.name }}
                   </a>
-                  <p style="margin:0 0 2px;font-size:16px;font-weight:700;color:#1a56db;">
-                    {{ product.price_label }}
-                  </p>
+
+                  <p style="margin:0;font-size:17px;font-weight:700;color:#1a56db;">{{ product.price_label }}</p>
                   {% if product.original_price_label %}
-                    <p style="margin:0 0 6px;font-size:12px;color:#9ca3af;text-decoration:line-through;">
+                    <p style="margin:2px 0 0;font-size:12px;color:#94a3b8;text-decoration:line-through;">
                       {{ product.original_price_label }}
                     </p>
                   {% endif %}
-                  <p style="margin:6px 0 0;font-size:12px;color:#6b7280;">
-                    {{ product.shop_name }}
+
+                  <p style="margin:8px 0 10px;font-size:12px;color:#64748b;">
+                    <a href="{{ product.shop_url }}" style="color:#64748b;text-decoration:none;">{{ product.shop_name }}</a>
                   </p>
+
+                  <!-- Per-product CTA -->
+                  <table width="100%" cellpadding="0" cellspacing="0"><tr>
+                    <td style="background:#1a56db;border-radius:6px;text-align:center;">
+                      <a href="{{ product.url }}"
+                         style="display:block;padding:9px 0;color:#fff;font-size:13px;font-weight:600;text-decoration:none;">
+                        View item
+                      </a>
+                    </td>
+                  </tr></table>
                 </td></tr>
               </table>
             </td>
@@ -102,40 +140,90 @@
       </td></tr>
 
       <!-- Primary CTA -->
-      <tr><td style="background:#fff;padding:20px 40px 8px;text-align:center;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
-        <table cellpadding="0" cellspacing="0" style="margin:0 auto;">
-          <tr><td style="background:#1a56db;border-radius:6px;text-align:center;">
-            <a href="{{ browse_url }}" style="display:inline-block;padding:14px 36px;color:#fff;font-size:15px;font-weight:600;text-decoration:none;">
-              Browse all new arrivals &rarr;
+      <tr><td style="background:#fff;padding:18px 28px 6px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <table width="100%" cellpadding="0" cellspacing="0"><tr>
+          <td style="background:#f97316;border-radius:8px;text-align:center;">
+            <a href="{{ browse_url }}" style="display:block;padding:15px 0;color:#fff;font-size:15px;font-weight:700;text-decoration:none;">
+              View more new products
             </a>
-          </td></tr>
-        </table>
+          </td>
+        </tr></table>
       </td></tr>
 
-      <!-- Featured shops -->
+      <!-- Categories -->
+      {% if categories %}
+      <tr><td style="background:#fff;padding:24px 28px 4px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <p style="margin:0 0 12px;font-size:15px;font-weight:700;color:#0f172a;">Browse by category</p>
+        <table cellpadding="0" cellspacing="0"><tr>
+          {% for category in categories %}
+            <td style="padding:0 8px 8px 0;">
+              <table cellpadding="0" cellspacing="0"><tr>
+                <td style="background:#f1f5f9;border-radius:20px;">
+                  <a href="{{ category.url }}" style="display:inline-block;padding:8px 16px;color:#334155;font-size:13px;font-weight:600;text-decoration:none;">
+                    {{ category.name }}
+                  </a>
+                </td>
+              </tr></table>
+            </td>
+            {% if forloop.counter|divisibleby:3 and not forloop.last %}</tr><tr>{% endif %}
+          {% endfor %}
+        </tr></table>
+      </td></tr>
+      {% endif %}
+
+      <!-- Shops -->
       {% if shops %}
-      <tr><td style="background:#fff;padding:24px 40px 8px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
-        <p style="margin:0 0 12px;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">
-          Shops in this email
-        </p>
+      <tr><td style="background:#fff;padding:22px 28px 8px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
+        <p style="margin:0 0 12px;font-size:15px;font-weight:700;color:#0f172a;">Shops in this email</p>
         <table width="100%" cellpadding="0" cellspacing="0">
           {% for shop in shops %}
-          <tr><td style="padding:6px 0;border-bottom:1px solid #f3f4f6;">
-            <a href="{{ shop.url }}" style="color:#1a56db;font-size:14px;font-weight:600;text-decoration:none;">
-              {{ shop.name }}
-            </a>
+          <tr><td style="padding:10px 0;border-bottom:1px solid #f1f5f9;">
+            <table width="100%" cellpadding="0" cellspacing="0"><tr>
+              <td width="40" valign="middle">
+                <table cellpadding="0" cellspacing="0"><tr>
+                  <td width="36" height="36" align="center" valign="middle"
+                      style="background:#1a56db;border-radius:18px;color:#fff;font-size:15px;font-weight:700;">
+                    {{ shop.initial }}
+                  </td>
+                </tr></table>
+              </td>
+              <td valign="middle" style="padding-left:12px;">
+                <a href="{{ shop.url }}" style="color:#0f172a;font-size:14px;font-weight:600;text-decoration:none;">{{ shop.name }}</a>
+                <p style="margin:2px 0 0;font-size:12px;color:#94a3b8;">
+                  {{ shop.product_count }} new item{{ shop.product_count|pluralize }}
+                </p>
+              </td>
+              <td valign="middle" align="right">
+                <table cellpadding="0" cellspacing="0"><tr>
+                  <td style="border:1px solid #1a56db;border-radius:6px;">
+                    <a href="{{ shop.url }}" style="display:inline-block;padding:7px 14px;color:#1a56db;font-size:12px;font-weight:600;text-decoration:none;">
+                      Visit shop
+                    </a>
+                  </td>
+                </tr></table>
+              </td>
+            </tr></table>
           </td></tr>
           {% endfor %}
         </table>
+
+        <table cellpadding="0" cellspacing="0" style="margin:14px auto 0;"><tr>
+          <td style="border:1px solid #cbd5e1;border-radius:6px;">
+            <a href="{{ shops_url }}" style="display:inline-block;padding:10px 22px;color:#475569;font-size:13px;font-weight:600;text-decoration:none;">
+              See all shops
+            </a>
+          </td>
+        </tr></table>
       </td></tr>
       {% endif %}
 
       <!-- Footer -->
-      <tr><td style="background:#fff;padding:28px 40px 32px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;border-radius:0 0 8px 8px;border-bottom:1px solid #e5e7eb;">
-        <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;text-align:center;">
+      <tr><td style="background:#fff;padding:24px 28px 28px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;border-radius:0 0 10px 10px;">
+        <p style="margin:0 0 8px;font-size:12px;color:#94a3b8;line-height:1.6;text-align:center;">
           You are receiving this because you have an account on
-          <a href="{{ frontend_url }}" style="color:#6b7280;text-decoration:underline;">Icyuzi Market</a>.
+          <a href="{{ frontend_url }}" style="color:#64748b;text-decoration:underline;">Icyuzi Market</a>.
         </p>
+        <p style="margin:0;font-size:12px;color:#cbd5e1;text-align:center;">&copy; Icyuzi Market</p>
       </td></tr>
 
     </table>

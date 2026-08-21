@@ -255,6 +255,45 @@ class NewArrivalsCampaignTests(InlineSendMixin, APITestCase):
         self._post(message='Hand-picked for you this week.')
         self.assertIn('Hand-picked for you this week.', mail.outbox[0].alternatives[0][0])
 
+    def test_the_html_part_carries_the_product_image(self):
+        """The whole point of the rich version — text-only had no pictures."""
+        self._post()
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn('<img', html)
+        self.assertIn('products/x.jpg', html)
+
+    def test_each_product_gets_its_own_call_to_action(self):
+        _product(self.vendor_user, self.category, 'Second Phone')
+        self._post()
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertEqual(html.count('View item'), 2)
+
+    def test_the_shop_row_links_to_the_storefront(self):
+        self._post()
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn(f'/@{self.shop.handle}', html)
+        self.assertIn('Visit shop', html)
+
+    def test_categories_are_offered_as_browse_links(self):
+        self._post()
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn('Browse by category', html)
+        self.assertIn(f'category={self.category.slug}', html)
+
+    def test_a_discount_is_shown_as_a_percentage_badge(self):
+        product = Product.objects.get(pk=self.product.pk)
+        product.original_price = 500000       # price is 250000
+        product.save()
+
+        self._post()
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn('-50%', html)
+        self.assertIn('500,000 RWF', html)
+
+    def test_no_discount_badge_when_the_original_price_is_not_higher(self):
+        self._post()
+        self.assertNotIn('%<', mail.outbox[0].alternatives[0][0])
+
     def test_products_from_invisible_shops_are_excluded(self):
         """An unapproved, out-of-trial shop is not public and must not feature."""
         hidden_user, hidden_shop = _vendor('h@test.rw', 'Hidden Shop', 'hidden', approved=False)

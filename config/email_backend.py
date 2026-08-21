@@ -58,11 +58,25 @@ class ResendEmailBackend(BaseEmailBackend):
             'subject': message.subject,
         }
 
-        # Determine content type
+        # Determine content type.
+        #
+        # EmailMultiAlternatives keeps the plain-text body on `.body` and the
+        # HTML in `.alternatives`. Sending only `.body` is why every templated
+        # email — order confirmations, shop links, performance reports, the
+        # new-arrivals digest — arrived as plain text with no images: the HTML
+        # part was built, attached, and then dropped here.
+        #
+        # Send both when both exist. Resend picks the right part per client,
+        # and the text part is what plain-text readers and spam scoring want.
         if hasattr(message, 'content_subtype') and message.content_subtype == 'html':
             payload['html'] = message.body
         else:
             payload['text'] = message.body
+
+        for content, mimetype in getattr(message, 'alternatives', None) or []:
+            if mimetype == 'text/html':
+                payload['html'] = content
+                break
 
         # CC / BCC
         if message.cc:
