@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import PlatformSettings
+from .models import PlatformSettings, TeamMember
 
 
 @admin.register(PlatformSettings)
@@ -16,3 +16,13 @@ class PlatformSettingsAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(TeamMember)
+class TeamMemberAdmin(admin.ModelAdmin):
+    list_display = ('order', 'name', 'role_en', 'is_active', 'updated_at')
+    list_display_links = ('name',)
+    list_editable = ('order', 'is_active')
+    list_filter = ('is_active',)
+    search_fields = ('name', 'role_en', 'role_rw')
+    readonly_fields = ('created_at', 'updated_at')
