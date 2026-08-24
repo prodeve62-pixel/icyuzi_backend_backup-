@@ -45,12 +45,14 @@ from users.models import (
 )
 from users.serializers import VendorProfileSerializer, VendorSocialLinkSerializer
 from users.storefront_serializers import (
+    VendorAnnouncementSerializer,
     VendorBusinessHourSerializer,
     VendorFaqSerializer,
     VendorGalleryImageSerializer,
     VendorHighlightSerializer,
     VendorPolicySerializer,
     VendorPromotionSerializer,
+    subscription_status_for,
 )
 
 from .models import Product, VendorReview
@@ -328,6 +330,15 @@ def _related_stores(shop, request):
             'category_name_rw': s.category.name_rw if s.category_id else None,
             'district_name_en': s.district.name_en if s.district_id else None,
             'is_verified': bool(s.user.is_verified) if s.user_id else False,
+            # Openness, so a client's shop card can render the same
+            # open/closed treatment it uses in its own shop list. Every row
+            # here already passed _public_shop_q(), so these are always an
+            # open store today — but a card that defaults to "closed" when
+            # the fields are missing would mark the whole rail closed, which
+            # is what the mobile app hit. Both read columns already loaded:
+            # no extra query.
+            'is_approved': bool(s.is_approved),
+            'subscription_status': subscription_status_for(s),
         }
         for s in ranked
     ]
@@ -434,7 +445,7 @@ def _build_storefront(shop, request):
     highlights = VendorHighlightSerializer(shop.highlights.all(), many=True).data
     faqs = VendorFaqSerializer(shop.faqs.all(), many=True).data
     policies = VendorPolicySerializer(shop.policies.all(), many=True).data
-    announcements = VendorPromotionSerializer(
+    announcements = VendorAnnouncementSerializer(
         _live_promotions(shop, VendorPromotion.PLACEMENT_ANNOUNCEMENT), many=True,
         context={'request': request},
     ).data

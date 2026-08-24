@@ -15,6 +15,7 @@ from users.models import (
     VendorBusinessHour, VendorFaq, VendorFollower, VendorHighlight,
     VendorPolicy, VendorProfile, VendorPromotion, VendorSocialLink,
 )
+from products.storefront_cache import invalidate_storefront
 
 User = get_user_model()
 
@@ -385,3 +386,125 @@ class StorefrontTests(APITestCase):
         self.assertEqual(res.status_code, 200)
         promo.refresh_from_db()
         self.assertTrue(promo.image.name)
+
+
+class StorefrontMobileContractTests(APITestCase):
+    """Fields the mobile client reads that the web client does not.
+
+    Both defects here were found by pointing a second client at the same
+    payload: the web app happens not to read these, so nothing caught them.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.vendor = User.objects.create_user(
+            username='mobowner', email='mv@x.rw', password='pw', role='VENDOR')
+        self.cat = Category.objects.create(name_en='Shoes', name_rw='Inkweto', slug='shoes')
+        self.shop = VendorProfile.objects.create(
+            user=self.vendor, shop_name='Kigali Kicks', handle='kigalikicks',
+            is_approved=True, subscription_expiry=date.today() + timedelta(days=30),
+            category=self.cat,
+        )
+        # A sibling store so related_stores is non-empty.
+        self.other_vendor = User.objects.create_user(
+            username='sibling', email='sib@x.rw', password='pw', role='VENDOR')
+        self.sibling = VendorProfile.objects.create(
+            user=self.other_vendor, shop_name='Nyabugogo Kicks', handle='nyabugogokicks',
+            is_approved=True, subscription_expiry=date.today() + timedelta(days=30),
+            category=self.cat,
+        )
+
+    def _payload(self):
+        res = self.client.get(f'/api/shops/{self.shop.pk}/storefront/')
+        self.assertEqual(res.status_code, 200)
+        return res.json()
+
+    # ── related stores carry their openness ──────────────────────────
+    def test_related_store_rows_say_whether_they_are_open(self):
+        """Without these a client that defaults to "closed" marks the whole
+        rail closed — every row here has already passed _public_shop_q()."""
+        rows = self._payload()['related_stores']
+        self.assertTrue(rows, 'expected a sibling store')
+        row = rows[0]
+        self.assertIn('is_approved', row)
+        self.assertIn('subscription_status', row)
+        self.assertTrue(row['is_approved'])
+        self.assertEqual(row['subscription_status'], 'Active')
+
+    def test_related_store_openness_costs_no_extra_query(self):
+        """The two fields must read columns already loaded. If this starts
+        scaling with the number of related stores, an N+1 has crept in."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self.client.get(f'/api/shops/{self.shop.pk}/storefront/')  # warm the cache path
+        invalidate_storefront(self.shop.pk)
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(f'/api/shops/{self.shop.pk}/storefront/')
+
+        for i in range(5):
+            user = User.objects.create_user(
+                username=f'sib{i}', email=f'sib{i}@x.rw', password='pw', role='VENDOR')
+            VendorProfile.objects.create(
+                user=user, shop_name=f'Store {i}', handle=f'store{i}',
+                is_approved=True, subscription_expiry=date.today() + timedelta(days=30),
+                category=self.cat)
+        invalidate_storefront(self.shop.pk)
+        with CaptureQueriesContext(connection) as many:
+            body = self.client.get(f'/api/shops/{self.shop.pk}/storefront/').json()
+
+        self.assertGreater(len(body['related_stores']), 1)
+        self.assertLessEqual(
+            len(many.captured_queries), len(few.captured_queries) + 2,
+            'related-store openness is querying per row',
+        )
+
+    def test_subscription_status_matches_the_profile_serializer(self):
+        """One visibility rule, two readers. If they diverge, a store reads
+        open in one payload and closed in the other."""
+        from users.serializers import VendorProfileSerializer
+
+        row = next(r for r in self._payload()['related_stores'] if r['id'] == self.sibling.pk)
+        self.assertEqual(
+            row['subscription_status'],
+            VendorProfileSerializer(self.sibling).data['subscription_status'],
+        )
+
+    # ── announcements carry the names the client reads ───────────────
+    def test_announcement_exposes_message_and_link_aliases(self):
+        VendorPromotion.objects.create(
+            vendor=self.shop, placement='ANNOUNCEMENT',
+            title_en='Free delivery this week', title_rw='Ubwikorezi ku buntu',
+            cta_url='https://icyuzi.rw/shops',
+        )
+        invalidate_storefront(self.shop.pk)
+        announcements = self._payload()['announcements']
+        self.assertEqual(len(announcements), 1)
+        row = announcements[0]
+        # The aliases the mobile client reads …
+        self.assertEqual(row['message_en'], 'Free delivery this week')
+        self.assertEqual(row['message_rw'], 'Ubwikorezi ku buntu')
+        self.assertEqual(row['link'], 'https://icyuzi.rw/shops')
+        # … alongside the original names the web client and editor use.
+        self.assertEqual(row['title_en'], 'Free delivery this week')
+        self.assertEqual(row['cta_url'], 'https://icyuzi.rw/shops')
+
+    def test_promo_banners_are_not_padded_with_announcement_aliases(self):
+        """The aliases exist for one placement; a banner has no use for them."""
+        VendorPromotion.objects.create(
+            vendor=self.shop, placement='BANNER', title_en='20% off')
+        invalidate_storefront(self.shop.pk)
+        banner = self._payload()['promotions'][0]
+        self.assertNotIn('message_en', banner)
+        self.assertNotIn('link', banner)
+
+    # ── things the brief asked us to confirm ─────────────────────────
+    def test_open_now_is_null_when_the_shop_set_no_hours(self):
+        """Not False — a client showing a Closed pill for every shop that
+        never configured hours would be lying about most of the catalogue."""
+        self.assertIsNone(self._payload()['open_now'])
+
+    def test_storefront_is_readable_anonymously(self):
+        self.client.force_authenticate(user=None)
+        self.assertEqual(
+            self.client.get(f'/api/shops/{self.shop.pk}/storefront/').status_code, 200)

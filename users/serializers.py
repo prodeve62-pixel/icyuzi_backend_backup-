@@ -7,6 +7,7 @@ from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import DatabaseError, OperationalError
+from .storefront_serializers import subscription_status_for
 from .models import (
     VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink,
     UserSettings, VendorFollower,
@@ -786,25 +787,14 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         return value
 
     def get_subscription_status(self, obj):
+        """Three-state label that mirrors _public_shop_q() exactly.
+
+        The rule itself lives in users.storefront_serializers so the storefront
+        payload can label related-store rows with the same answer without
+        importing this module's serializer graph. Two copies of a visibility
+        rule drift; one does not.
         """
-        Three-state label that mirrors _public_shop_q() exactly:
-          'Active'       — is_approved=True and subscription_expiry >= today
-          'Grace Period' — is_approved=False and within the 24-hour trial window
-          'Expired'      — everything else (lapsed subscription, trial over, etc.)
-        Intentionally ignores the model's get_subscription_status() which
-        returns 'no_subscription' for brand-new vendors and misses the trial check.
-        """
-        try:
-            from django.utils import timezone
-            from datetime import timedelta
-            today = timezone.now().date()
-            if obj.is_approved and obj.subscription_expiry and obj.subscription_expiry >= today:
-                return 'Active'
-            if not obj.is_approved and obj.created_at and obj.created_at >= timezone.now() - timedelta(hours=24):
-                return 'Grace Period'
-            return 'Expired'
-        except Exception:
-            return 'Expired'
+        return subscription_status_for(obj)
 
     def get_grace_period_hours_left(self, obj):
         """
