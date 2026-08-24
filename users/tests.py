@@ -16,7 +16,7 @@ class AuthTests(TestCase):
             'email': 'test@example.com',
             'password': 'testpassword123',
             'role': 'CUSTOMER',
-            'phone_number': '1234567890'
+            'phone_number': '0788123456'
         }
 
     def test_registration(self):
@@ -27,8 +27,13 @@ class AuthTests(TestCase):
 
     def test_login(self):
         self.client.post(self.register_url, self.user_data)
+        # Registration sends a verification email and login is gated on it —
+        # correct production behaviour, so the fixture clears the gate rather
+        # than the endpoint dropping it. The gate is `email_verified`;
+        # `is_verified` is a different flag (the shop's blue check).
+        User.objects.filter(email='test@example.com').update(email_verified=True)
         response = self.client.post(self.login_url, {
-            'username': 'testuser',
+            'email': 'test@example.com',
             'password': 'testpassword123'
         })
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -54,7 +59,7 @@ class SubscriptionStatusMobileContractTests(TestCase):
         self.client = APIClient()
         self.vendor = User.objects.create_user(
             username='trial_vendor', password='pw',
-            email='trial@v.com', role='VENDOR',
+            email='trial@v.com', role='VENDOR', email_verified=True,
         )
         # Minimal VendorProfile — created_at defaults to now() so the
         # 24h trial window is wide open.
@@ -63,7 +68,7 @@ class SubscriptionStatusMobileContractTests(TestCase):
         )
         resp = self.client.post(
             reverse('token_obtain_pair'),
-            {'username': 'trial_vendor', 'password': 'pw'},
+            {'email': 'trial@v.com', 'password': 'pw'},
         )
         self.client.credentials(HTTP_AUTHORIZATION='Bearer ' + resp.data['access'])
 

@@ -14,6 +14,38 @@ from rest_framework import serializers
 
 from config.image_utils import safe_image_url
 
+
+def subscription_status_for(profile):
+    """Three-state visibility label for a VendorProfile.
+
+    Mirrors ``products.views._public_shop_q()`` exactly:
+
+      'Active'       — is_approved and subscription_expiry >= today
+      'Grace Period' — not approved, still inside the 24-hour trial window
+      'Expired'      — everything else
+
+    Lives here rather than on ``VendorProfileSerializer`` because the
+    storefront payload needs the same answer for related-store rows, and
+    ``products/storefront.py`` cannot import the auth serializer graph. Reads
+    only columns already on the row, so it costs no extra query.
+
+    Deliberately not the model's own ``get_subscription_status()``, which
+    answers 'no_subscription' for a brand-new vendor and skips the trial check.
+    """
+    try:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        today = timezone.now().date()
+        if profile.is_approved and profile.subscription_expiry and profile.subscription_expiry >= today:
+            return 'Active'
+        if (not profile.is_approved) and profile.created_at and profile.created_at >= timezone.now() - timedelta(hours=24):
+            return 'Grace Period'
+        return 'Expired'
+    except Exception:
+        return 'Expired'
+
 from .models import (
     VendorBusinessHour,
     VendorFaq,
@@ -99,3 +131,29 @@ class VendorPromotionSerializer(serializers.ModelSerializer):
 
     def get_image(self, obj):
         return safe_image_url(obj.image, self.context.get('request')) if obj.image else None
+
+
+class VendorAnnouncementSerializer(VendorPromotionSerializer):
+    """A promotion row with PLACEMENT_ANNOUNCEMENT, plus compatibility aliases.
+
+    An announcement is a VendorPromotion, so its text lives in `title_*` and
+    its link in `cta_url`. The mobile client reads `message_en` / `message_rw`
+    and `link` instead, and a field it cannot find renders as an empty bar —
+    which is what shipped.
+
+    Rather than wait for an app release, the same three values go out under
+    both names. Read-only aliases, so the editor still writes one field. This
+    is the same reasoning as the maintenance endpoint returning `enabled` and
+    `maintenance_mode`: the two sides deploy independently, so the payload
+    carries both spellings until they don't need to.
+
+    Kept as a subclass so ordinary promo banners are not padded with keys no
+    banner reads.
+    """
+
+    message_en = serializers.CharField(source='title_en', read_only=True)
+    message_rw = serializers.CharField(source='title_rw', read_only=True)
+    link = serializers.CharField(source='cta_url', read_only=True, allow_blank=True)
+
+    class Meta(VendorPromotionSerializer.Meta):
+        fields = VendorPromotionSerializer.Meta.fields + ['message_en', 'message_rw', 'link']
