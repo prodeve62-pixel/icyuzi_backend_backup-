@@ -344,3 +344,50 @@ class SidebarCountsView(APIView):
             'drivers': new_drivers,
             'server_time': timezone.now().isoformat(),
         })
+
+
+class PlatformStatsView(APIView):
+    """Headline totals for the public About page.
+
+    GET /api/analytics/platform-stats/ — public and unauthenticated.
+
+    This deliberately counts EVERY vendor and EVERY product, including shops
+    whose subscription has lapsed and shops still waiting on approval.
+    ``_public_shop_q()`` answers "what may a shopper browse?"; this answers
+    "how big is the platform?", and they are not the same question. Running
+    the About page off the browse-filtered endpoints understated the
+    marketplace — the page advertised 59 sellers when far more had signed up.
+
+    Only aggregate numbers are returned, never rows, so counting shops that
+    are hidden from the catalogue does not expose them. Do not add a list
+    endpoint alongside this one.
+    """
+    permission_classes = [AllowAny]
+
+    CACHE_KEY = 'platform_stats_v1'
+    CACHE_TTL = 300  # 5 minutes — a public page, and the numbers move slowly.
+
+    def get(self, request):
+        cached = cache.get(self.CACHE_KEY)
+        if cached is not None:
+            return Response(cached)
+
+        from products.models import Product
+
+        vendors = VendorProfile.objects.count()
+        products = Product.objects.count()
+        districts = (
+            VendorProfile.objects
+            .filter(district__isnull=False)
+            .values('district_id')
+            .distinct()
+            .count()
+        )
+
+        payload = {
+            'vendors': vendors,
+            'products': products,
+            'districts': districts,
+        }
+        cache.set(self.CACHE_KEY, payload, self.CACHE_TTL)
+        return Response(payload)
