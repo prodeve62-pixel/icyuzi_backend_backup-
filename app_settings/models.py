@@ -3,6 +3,73 @@ from django.db import models
 from django.utils import timezone
 
 
+class TeamMember(models.Model):
+    """A person on the "Meet Our Team" strip of the public About page.
+
+    This lived as a hardcoded `TEAM` array in the frontend's about/page.js, so
+    every joiner, leaver, job-title change or spelling fix was a code edit and a
+    deploy. It is data, not code — admins manage it from
+    /dashboard/admin/staff with no redeploy.
+
+    Deliberately NOT tied to `User`. Most of the team have no account on the
+    marketplace, and the two ideas diverge anyway: a staff account is about
+    permissions, this is about who the public sees. Linking them would mean
+    inventing dormant accounts just to appear on a web page.
+
+    A photo can arrive either way:
+      - `photo`      an upload, stored in R2 like every other image
+      - `photo_url`  an absolute URL, for the files already sitting in the
+                     media bucket under their original (messy) filenames
+    `photo_display` prefers the upload and falls back to the URL, so the
+    existing bucket links keep working untouched.
+    """
+
+    name = models.CharField(max_length=120)
+    role_en = models.CharField(max_length=120, help_text='Job title in English.')
+    role_rw = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text="Job title in Kinyarwanda. Falls back to the English title when blank.",
+    )
+    photo = models.ImageField(upload_to='team/', blank=True, null=True)
+    photo_url = models.URLField(
+        max_length=500, blank=True, default='',
+        help_text='Used when no photo is uploaded — e.g. a file already in the media bucket.',
+    )
+    order = models.PositiveIntegerField(
+        default=0,
+        help_text='Lowest first. The CEO is 0; ties fall back to name.',
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text='Unticked hides the person from the About page without deleting them.',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Team Member'
+        verbose_name_plural = 'Team Members'
+
+    def __str__(self):
+        return f'{self.name} — {self.role_en}'
+
+    @property
+    def photo_display(self):
+        """The URL the About page should render, or '' when there is none.
+
+        An uploaded file wins over the pasted URL. Touching `.url` on an
+        ImageField whose backing file has gone raises, so a missing file
+        degrades to the URL rather than 500-ing the whole team endpoint.
+        """
+        if self.photo:
+            try:
+                return self.photo.url
+            except Exception:
+                pass
+        return self.photo_url or ''
+
+
 class PlatformSettings(models.Model):
     """
     Singleton model — only one row should ever exist (pk=1).

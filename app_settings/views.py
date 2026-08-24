@@ -12,13 +12,14 @@ No file uploads. No Cloudinary. The admin pastes a URL (e.g. Google Drive)
 into the frontend dashboard, which sends it here as plain JSON.
 """
 from rest_framework import status
-from rest_framework.parsers import JSONParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from users.permissions import IsAdminRole
-from .models import PlatformSettings
+from .models import PlatformSettings, TeamMember
+from .serializers import TeamMemberSerializer
 
 
 class AppDownloadView(APIView):
@@ -139,3 +140,73 @@ class MaintenanceModeView(APIView):
             'Maintenance notice is OFF — the site is live.'
         )
         return Response(payload)
+
+
+# ── Team members (public About page + admin management) ─────────────────────
+#
+# GET    /api/settings/team/           public — active members, ordered
+# POST   /api/settings/team/           admin  — add a member (JSON or multipart)
+# PATCH  /api/settings/team/<pk>/      admin  — edit one
+# DELETE /api/settings/team/<pk>/      admin  — remove one
+#
+# The public GET is unauthenticated on purpose: the About page is a marketing
+# page served to anonymous visitors. It returns only active members so hiding
+# someone is a tick-box rather than a delete.
+
+class TeamMemberListView(APIView):
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAuthenticated(), IsAdminRole()]
+        return [AllowAny()]
+
+    def get(self, request):
+        qs = TeamMember.objects.all()
+        # Admins managing the page need to see hidden members too; the public
+        # page must never receive them.
+        user = getattr(request, 'user', None)
+        wants_all = str(request.query_params.get('all', '')).lower() in ('1', 'true', 'yes')
+        is_admin = bool(
+            user and user.is_authenticated
+            and (user.is_superuser or getattr(user, 'role', '') == 'ADMIN')
+        )
+        if not (wants_all and is_admin):
+            qs = qs.filter(is_active=True)
+        return Response(TeamMemberSerializer(qs, many=True).data)
+
+    def post(self, request):
+        serializer = TeamMemberSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class TeamMemberDetailView(APIView):
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def _get_object(self, pk):
+        try:
+            return TeamMember.objects.get(pk=pk)
+        except TeamMember.DoesNotExist:
+            return None
+
+    def patch(self, request, pk):
+        member = self._get_object(pk)
+        if member is None:
+            return Response({'error': 'No such team member.'}, status=status.HTTP_404_NOT_FOUND)
+        serializer = TeamMemberSerializer(member, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def put(self, request, pk):
+        return self.patch(request, pk)
+
+    def delete(self, request, pk):
+        member = self._get_object(pk)
+        if member is None:
+            return Response({'error': 'No such team member.'}, status=status.HTTP_404_NOT_FOUND)
+        member.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
