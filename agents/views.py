@@ -9,6 +9,7 @@ from django.db import IntegrityError
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
 from django.conf import settings
+from users.handles import handle_problem, normalize_handle, shop_url as build_shop_url
 
 from users.models import VendorProfile, VendorSubscription
 from users.serializers import VendorProfileSerializer
@@ -41,7 +42,7 @@ def _send_welcome_email(vendor_email, full_name, shop_name, handle, password):
     Fire-and-forget welcome email sent in a daemon thread so it never blocks
     the HTTP response.  Uses the project's configured email backend.
     """
-    shop_url = f'https://icyuzi.rw/@{handle}'
+    shop_url = build_shop_url(handle)
     subject = "Welcome to Icyuzi Market - Your Shop is Ready!"
     body = (
         f"Dear {full_name},\n\n"
@@ -212,7 +213,7 @@ def _register_vendor(request):
       • User is created with role=VENDOR
       • VendorProfile is created with onboarded_by = request.user (the agent)
       • A welcome email is dispatched in a background thread containing the
-        shop URL (https://icyuzi.rw/@{handle}) and the plaintext password so
+        shop URL (https://{handle}.icyuzi.rw) and the plaintext password so
         the vendor can log in for the first time.
 
     Returns 400 with a field-keyed error dict if validation fails.
@@ -223,7 +224,7 @@ def _register_vendor(request):
     password    = (request.data.get('password')     or '')
     phone       = (request.data.get('phone')        or '').strip()
     shop_name   = (request.data.get('shop_name')    or '').strip()
-    handle      = (request.data.get('handle')       or '').strip().lower().lstrip('@')
+    handle      = normalize_handle(request.data.get('handle'))
     address     = (request.data.get('address')      or '').strip()
     category_raw = request.data.get('category')
 
@@ -260,6 +261,9 @@ def _register_vendor(request):
         errors['shop_name'] = 'Shop name is required.'
     if not handle:
         errors['handle'] = 'Shop handle (@ username) is required.'
+    elif handle_problem(handle):
+        # The handle becomes the shop's subdomain — see users/handles.py.
+        errors['handle'] = handle_problem(handle)
     if not address:
         errors['address'] = 'Address is required.'
     if errors:

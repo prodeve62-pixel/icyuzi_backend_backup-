@@ -50,6 +50,9 @@ if not SECRET_KEY:
 # in production. Local dev must explicitly set DEBUG=True in .env.
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
+# '*' already admits the shop subdomains (<handle>.icyuzi.rw) and api.icyuzi.rw.
+# If this is ever narrowed, keep '.icyuzi.rw' (leading dot = every subdomain)
+# plus the Railway host and 'healthcheck.railway.app' in the list.
 ALLOWED_HOSTS = ['*']
 
 
@@ -334,6 +337,12 @@ CORS_ALLOWED_ORIGINS = [
     # browser clients — but the web preview build does.
     "http://localhost:8081",
 ]
+# Every shop storefront is its own origin (https://<handle>.icyuzi.rw), and
+# the storefront calls this API with credentials, so the shop subdomains are
+# allowed by pattern. One DNS label only — `a.b.icyuzi.rw` is not a shop.
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r'^https://[a-z0-9-]+\.icyuzi\.rw$',
+]
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_METHODS = [
     "DELETE",
@@ -453,6 +462,8 @@ CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
     "https://icyuzi-frontend.vercel.app",
     "https://icyuzi-backend-production.up.railway.app",
+    # Shop storefronts at https://<handle>.icyuzi.rw (Django ≥ 4 wildcard).
+    "https://*.icyuzi.rw",
 ]
 
 # CSRF cookie config — needs to be readable by JS so the frontend can
@@ -471,6 +482,14 @@ CSRF_COOKIE_SECURE = not DEBUG
 # domain, or api.icyuzi.rw if a custom domain is configured). Setting
 # Domain=.icyuzi.rw causes browsers to reject the Set-Cookie when the
 # response host isn't under .icyuzi.rw.
+#
+# So the parent domain is opt-in by env, for when the API is served from
+# api.icyuzi.rw: set CSRF_COOKIE_DOMAIN=.icyuzi.rw (and SESSION_COOKIE_DOMAIN
+# for the Django session) and the cookie becomes readable on icyuzi.rw and
+# every shop subdomain. Never set it while the frontend still talks to the
+# Railway host — the browser would drop every csrftoken Set-Cookie.
+CSRF_COOKIE_DOMAIN = os.environ.get('CSRF_COOKIE_DOMAIN') or None
+SESSION_COOKIE_DOMAIN = os.environ.get('SESSION_COOKIE_DOMAIN') or None
 
 # ============================================================================
 # JWT COOKIE AUTH (Phase 1 of the localStorage → HttpOnly migration)
@@ -537,6 +556,8 @@ EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Icyuzi <info@icyuzi.rw>')
 EMAIL_TIMEOUT = 5  # seconds – prevents SMTP hangs from blocking gunicorn workers
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://www.icyuzi.rw')
+# Shops live at https://<handle>.<SHOP_ROOT_DOMAIN>. See users/handles.py.
+SHOP_ROOT_DOMAIN = os.environ.get('SHOP_ROOT_DOMAIN', 'icyuzi.rw')
 
 # ============================================================================
 # END EMAIL CONFIGURATION

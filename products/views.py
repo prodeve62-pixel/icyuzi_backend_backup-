@@ -7,6 +7,7 @@ from rest_framework import viewsets, permissions, filters, status, generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from users.permissions import IsOwnerOrReadOnly, IsAdminOrCatalogManager
 from users.throttles import ProductFeedAnonThrottle
+from users.handles import shop_url as build_shop_url
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -800,6 +801,7 @@ class ShopViewSet(viewsets.ModelViewSet):
                 'id': s.id,
                 'shop_name': s.shop_name,
                 'handle': s.handle,
+                'shop_url': build_shop_url(s.handle),
                 'username': s.user.username,
                 'profile_image': (
                     request.build_absolute_uri(s.profile_image.url)
