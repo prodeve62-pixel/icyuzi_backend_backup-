@@ -46,6 +46,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from users.handles import shop_url as build_shop_url
 from users.models import VendorProfile
 from users.permissions import IsAdminRole
 from products.models import Product
@@ -54,6 +55,12 @@ from orders.models import OrderItem
 User = get_user_model()
 
 FRONTEND_URL = getattr(settings, 'FRONTEND_URL', 'https://www.icyuzi.rw')
+
+
+def _shop_url_for(vp):
+    """https://<handle>.icyuzi.rw, or the numeric /shop/<id> page when the
+    shop never picked a handle."""
+    return build_shop_url(vp.handle) or f'{FRONTEND_URL}/shop/{vp.pk}'
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -249,8 +256,7 @@ def _run_shop_links(vendors, subject, message):
         email = vp.user.email
         if not email:
             continue
-        handle = vp.handle or str(vp.pk)
-        shop_url = f'{FRONTEND_URL}/@{handle}'
+        shop_url = _shop_url_for(vp)
         html = render_to_string('notifications/shop_links_email.html', {
             'vendor': vp,
             'shop_url': shop_url,
@@ -276,8 +282,7 @@ def _run_subscription_renewal(vendors, subject, message):
         if not email:
             continue
 
-        handle = vp.handle or str(vp.pk)
-        shop_url = f'{FRONTEND_URL}/@{handle}'
+        shop_url = _shop_url_for(vp)
         subscription_url = f'{FRONTEND_URL}/dashboard/vendor/subscription'
         dashboard_url = f'{FRONTEND_URL}/dashboard/vendor'
 
@@ -377,8 +382,7 @@ def _new_arrival_cards(products):
     for product in products:
         profile = getattr(product.vendor, 'vendor_profile', None)
         shop_name = getattr(profile, 'shop_name', '') or 'Icyuzi seller'
-        handle = getattr(profile, 'handle', '') or (str(profile.pk) if profile else '')
-        shop_url = f'{FRONTEND_URL}/@{handle}' if handle else f'{FRONTEND_URL}/shops'
+        shop_url = _shop_url_for(profile) if profile else f'{FRONTEND_URL}/shops'
 
         image_url = ''
         images = list(product.images.all())
@@ -511,8 +515,7 @@ def _run_performance_report(vendors, subject, start_dt, end_dt):
 
         top_products = list(_top_products(vp.user))
 
-        handle = vp.handle or str(vp.pk)
-        shop_url = f'{FRONTEND_URL}/@{handle}'
+        shop_url = _shop_url_for(vp)
         dashboard_url = f'{FRONTEND_URL}/dashboard/studio'
 
         html = render_to_string('notifications/performance_report_email.html', {

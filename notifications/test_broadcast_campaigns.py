@@ -294,7 +294,7 @@ class NewArrivalsCampaignTests(InlineSendMixin, APITestCase):
     def test_the_shop_row_links_to_the_storefront(self):
         self._post()
         html = mail.outbox[0].alternatives[0][0]
-        self.assertIn(f'/@{self.shop.handle}', html)
+        self.assertIn(f'https://{self.shop.handle}.icyuzi.rw', html)
         self.assertIn('Visit shop', html)
 
     def test_categories_are_offered_as_browse_links(self):

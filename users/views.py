@@ -31,6 +31,7 @@ from config.image_utils import safe_image_url
 from .permissions import IsAdminRole, IsStaffRole, IsFinanceOrAdmin, IsSupportOrAdmin, IsModeratorOrAdmin, IsAdminOrCatalogManager, require_role
 from .throttles import AuthRateThrottle
 from .cookies import set_jwt_cookies, clear_jwt_cookies
+from .handles import shop_url as build_shop_url
 
 User = get_user_model()
 
@@ -2699,8 +2700,7 @@ def remind_vendor_renewal(request, vendor_id):
     frontend_url = getattr(settings, 'FRONTEND_URL', 'https://www.icyuzi.rw')
     subscription_url = f'{frontend_url}/dashboard/vendor/subscription'
     dashboard_url = f'{frontend_url}/dashboard/vendor'
-    handle = vendor.handle or str(vendor.pk)
-    shop_url = f'{frontend_url}/@{handle}'
+    shop_url = build_shop_url(vendor.handle) or f'{frontend_url}/shop/{vendor.pk}'
 
     today = timezone.now().date()
     days_expired = None

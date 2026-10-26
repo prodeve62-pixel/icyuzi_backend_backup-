@@ -12,6 +12,7 @@ import json
 import re
 
 from config.image_utils import safe_image_url
+from users.handles import shop_url as build_shop_url
 
 
 # Words that describe "a shop" rather than what it sells — noise in a shop
@@ -218,7 +219,7 @@ def _vendor_to_dict(profile, request=None):
         "profile_image": image_url,
         "category": profile.category.name_en if profile.category else None,
         "district": profile.district.name_en if profile.district else None,
-        "url": f"https://icyuzi.rw/@{profile.handle}" if profile.handle else None,
+        "url": build_shop_url(profile.handle),
         # Vendor trust signals — frontend renders matching icons
         "is_verified": is_verified,
         "vendor_tier": getattr(profile, 'vendor_tier', None),

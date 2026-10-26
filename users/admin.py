@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from .models import (
@@ -5,6 +6,7 @@ from .models import (
     UserSettings, VendorGalleryImage, VendorFaq, VendorHighlight, VendorBusinessHour,
     VendorPolicy, VendorPromotion, VendorFollower, VendorNewsletterSubscriber,
 )
+from .handles import handle_problem, normalize_handle
 
 
 class VendorSocialLinkInline(admin.TabularInline):
@@ -162,8 +164,31 @@ class VendorSubscriptionAdmin(admin.ModelAdmin):
     reject_subscriptions.short_description = "Reject selected subscriptions"
 
 
+class VendorProfileAdminForm(forms.ModelForm):
+    """The handle is the shop's subdomain, so admin edits get the same DNS
+    check as the API (users/handles.py). An unchanged legacy handle is let
+    through so other fields on an old shop can still be saved."""
+
+    class Meta:
+        model = VendorProfile
+        fields = '__all__'
+
+    def clean_handle(self):
+        value = self.cleaned_data.get('handle')
+        if not value:
+            return None
+        if self.instance.pk and value == self.instance.handle:
+            return value
+        value = normalize_handle(value)
+        problem = handle_problem(value)
+        if problem:
+            raise forms.ValidationError(problem)
+        return value
+
+
 @admin.register(VendorProfile)
 class VendorProfileAdmin(admin.ModelAdmin):
+    form = VendorProfileAdminForm
     list_display = ('shop_name', 'user', 'shop_type', 'business_type', 'vendor_tier', 'is_approved', 'phone_number')
     list_filter = ('is_approved', 'shop_type', 'vendor_tier', 'business_type')
     list_editable = ('is_approved',)

@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import DatabaseError, OperationalError
 from .storefront_serializers import subscription_status_for
+from .handles import handle_problem, normalize_handle, shop_url
 from .models import (
     VendorProfile, VendorSubscription, TargetedPremiumBrand, VendorSocialLink,
     UserSettings, VendorFollower,
@@ -315,6 +316,9 @@ class VendorProfileSerializer(serializers.ModelSerializer):
     video_thumbnail = serializers.SerializerMethodField()
     follower_count = serializers.SerializerMethodField()
     is_following = serializers.SerializerMethodField()
+    # https://<handle>.icyuzi.rw — built server-side so the web, mobile and
+    # email clients never assemble shop links themselves.
+    shop_url = serializers.SerializerMethodField()
 
     class Meta:
         model = VendorProfile
@@ -325,7 +329,7 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'address', 'tin_number', 'tin_file', 'description_en', 'description_rw',
             'is_approved', 'is_featured', 'is_verified', 'subscription_expiry', 'vendor_tier',
             'shop_type', 'is_wholesale', 'does_retail', 'does_wholesale',
-            'handle', 'view_count', 'product_count', 'total_views',
+            'handle', 'shop_url', 'view_count', 'product_count', 'total_views',
             'total_visits', 'visit_breakdown',
             'created_at', 'trial_expiry', 'is_active_subscription',
             'has_accepted_kinyarwanda_terms', 'has_accepted_terms',
@@ -769,15 +773,22 @@ class VendorProfileSerializer(serializers.ModelSerializer):
         except Exception:
             return {'direct': 0, 'shop_views': 0, 'product_views': 0, 'whatsapp': 0, 'total': 0}
 
+    def get_shop_url(self, obj):
+        return shop_url(obj.handle)
+
     def validate_handle(self, value):
-        import re
         if value in (None, ''):
             return value
-        # Enforce lowercase letters, digits, hyphens, underscores — no spaces
-        if not re.match(r'^[a-z0-9_-]+$', value):
-            raise serializers.ValidationError(
-                'Handle must be lowercase and contain only letters, numbers, hyphens, or underscores.'
-            )
+        # A handle is the shop's subdomain (<handle>.icyuzi.rw), so it must be
+        # a DNS label — see users/handles.py. A handle saved under the old,
+        # looser rule is grandfathered: re-sending it unchanged (the profile
+        # form PATCHes every field) must not block the rest of the save.
+        if self.instance and value == self.instance.handle:
+            return value
+        value = normalize_handle(value)
+        problem = handle_problem(value)
+        if problem:
+            raise serializers.ValidationError(problem)
         # Uniqueness check — exclude current instance on update
         qs = VendorProfile.objects.filter(handle=value)
         if self.instance:
@@ -994,7 +1005,7 @@ class ProductCardVendorProfileSerializer(VendorProfileSerializer):
             'is_approved', 'is_featured', 'is_verified',
             'subscription_expiry', 'vendor_tier',
             'shop_type', 'is_wholesale', 'does_retail', 'does_wholesale',
-            'handle', 'view_count', 'product_count', 'total_views',
+            'handle', 'shop_url', 'view_count', 'product_count', 'total_views',
             'created_at', 'trial_expiry', 'is_active_subscription',
             'has_accepted_kinyarwanda_terms', 'has_accepted_terms',
             'category', 'category_name_en', 'category_name_rw', 'category_slug',

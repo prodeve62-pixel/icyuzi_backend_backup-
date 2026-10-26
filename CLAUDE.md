@@ -120,6 +120,38 @@ Expired shops (`is_approved=True`, lapsed subscription) never re-enter the trial
 
 ---
 
+## Shop Handles & Subdomains (`users/handles.py`)
+
+Every shop lives at `https://<handle>.icyuzi.rw`. **Build every shop link with
+`users.handles.shop_url(handle)`** — emails, the AI assistant's shop cards and the
+`shop_url` field on `VendorProfileSerializer` / storefront related-store rows all do.
+Never write `f'{FRONTEND_URL}/@{handle}'` again.
+
+- A handle is a DNS label: lowercase a–z, 0–9, hyphen, 3–63 chars, no leading or
+  trailing hyphen, no `--` in places 3–4 (`xn--`), not in `RESERVED_HANDLES`.
+  `handle_problem()` says why one fails. The frontend mirrors the list in
+  `src/lib/shopUrl.js` — keep both identical.
+- Enforced on every write path: `VendorProfileSerializer.validate_handle`, the agent
+  `register_vendor` view, and the Django admin form. **Not** as a model-field
+  validator — that would block admins from saving any other field on a legacy shop.
+- **Grandfathered handles** (saved under the old `^[a-z0-9_-]+$` rule) still work:
+  re-sending the unchanged value passes validation, and `shop_url()` falls back to
+  `<FRONTEND_URL>/store/<handle>` for them. List them with
+  `python manage.py report_unsafe_handles [--csv]` (read-only, suggests unique
+  DNS-safe replacements).
+- Shop subdomains call this API cross-origin with credentials:
+  `CORS_ALLOWED_ORIGIN_REGEXES = [r'^https://[a-z0-9-]+\.icyuzi\.rw$']` and
+  `CSRF_TRUSTED_ORIGINS` has `https://*.icyuzi.rw`. `ALLOWED_HOSTS` is already `*`.
+- `CSRF_COOKIE_DOMAIN` / `SESSION_COOKIE_DOMAIN` are env-driven and unset by default.
+  Set them to `.icyuzi.rw` **only** once the frontend talks to `api.icyuzi.rw` — from
+  the Railway host the browser would drop every Set-Cookie. JWT cookies already widen
+  to `.icyuzi.rw` per request (`users/cookies.py`).
+- `SHOP_ROOT_DOMAIN` (default `icyuzi.rw`) — override for a staging zone.
+
+Tests: `users/test_handles.py`.
+
+---
+
 ## Storefront API (`products/storefront.py`)
 
 The public shop-details page is a **headless storefront**: the frontend assumes
@@ -432,4 +464,5 @@ python manage.py collectstatic --noinput
 | `GET /api/settings/maintenance/` being public | The frontend middleware calls it anonymously on the edge for every visitor. Putting auth on it makes every lookup fail, and the middleware fails open — the maintenance notice would silently stop working. |
 | The `sections` map in `products/storefront.py` | The frontend builds its storefront nav tabs from it and gates every section on it. Dropping a key silently removes that section from the live page. |
 | Id-aware sync in `storefront_content` | Reverting to delete-and-recreate mints new PKs on every save and orphans promotion banner images. |
+| `users/handles.py` rule + `RESERVED_HANDLES` | A handle is a hostname now. Loosening the regex lets a vendor save a handle no browser can resolve; the frontend copy in `src/lib/shopUrl.js` must change in step. |
 | `_shop_products_qs()` excluding imageless products | Keeps the Featured / New Arrivals rails consistent with the product grid's `?require_images=true`. Removing it puts blank cards on live storefronts. |

@@ -43,6 +43,7 @@ from users.models import (
     VendorPromotion,
     VendorSocialLink,
 )
+from users.handles import shop_url as build_shop_url
 from users.serializers import VendorProfileSerializer, VendorSocialLinkSerializer
 from users.storefront_serializers import (
     VendorAnnouncementSerializer,
@@ -323,6 +324,7 @@ def _related_stores(shop, request):
             'id': s.pk,
             'shop_name': s.shop_name,
             'handle': s.handle,
+            'shop_url': build_shop_url(s.handle),
             'username': s.user.username if s.user_id else None,
             'profile_image': safe_image_url(s.profile_image, request) if s.profile_image else None,
             'cover_image': safe_image_url(s.cover_image, request) if s.cover_image else None,
