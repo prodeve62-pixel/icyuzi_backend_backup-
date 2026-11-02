@@ -15,6 +15,7 @@ from users.models import (
     VendorBusinessHour, VendorFaq, VendorFollower, VendorHighlight,
     VendorPolicy, VendorProfile, VendorPromotion, VendorSocialLink,
 )
+from products.storefront import SHOP_TZ, compute_open_now
 from products.storefront_cache import invalidate_storefront
 
 User = get_user_model()
@@ -83,8 +84,8 @@ class StorefrontTests(APITestCase):
         VendorPolicy.objects.create(vendor=self.shop, kind='RETURNS', title_en='7 days')
         VendorSocialLink.objects.create(vendor=self.shop, platform='INSTAGRAM', url='https://ig/x')
         VendorBusinessHour.objects.create(
-            vendor=self.shop, day=timezone.localtime().weekday(),
-            opens_at=time(0, 1), closes_at=time(23, 59))
+            vendor=self.shop, day=timezone.now().astimezone(SHOP_TZ).weekday(),
+            opens_at=time(0, 0), closes_at=time(0, 0))  # open around the clock
         VendorPromotion.objects.create(
             vendor=self.shop, placement='BANNER', title_en='20% OFF',
             ends_at=timezone.now() + timedelta(days=2))
@@ -508,3 +509,51 @@ class StorefrontMobileContractTests(APITestCase):
         self.client.force_authenticate(user=None)
         self.assertEqual(
             self.client.get(f'/api/shops/{self.shop.pk}/storefront/').status_code, 200)
+
+
+class ComputeOpenNowTests(APITestCase):
+    """Opening hours are Kigali wall-clock times; the server runs on UTC."""
+
+    WEEK = [{'day': d, 'opens_at': '08:00:00', 'closes_at': '18:00:00', 'is_closed': False}
+            for d in range(7)]
+
+    @staticmethod
+    def utc(day, hour, minute=0):
+        # 2026-11-02 is a Monday; Kigali is UTC+2.
+        from datetime import datetime, timezone as tz
+        return datetime(2026, 11, 2 + day, hour, minute, tzinfo=tz.utc)
+
+    def test_opening_hour_uses_kigali_time(self):
+        # 08:30 in Kigali is 06:30 UTC — a UTC clock would still say closed.
+        self.assertTrue(compute_open_now(self.WEEK, self.utc(0, 6, 30)))
+        # 07:30 in Kigali: not open yet.
+        self.assertFalse(compute_open_now(self.WEEK, self.utc(0, 5, 30)))
+
+    def test_closing_hour_uses_kigali_time(self):
+        # 18:30 in Kigali is 16:30 UTC — a UTC clock would still say open.
+        self.assertFalse(compute_open_now(self.WEEK, self.utc(0, 16, 30)))
+        self.assertTrue(compute_open_now(self.WEEK, self.utc(0, 15, 30)))
+
+    def test_closed_day(self):
+        week = [dict(r, is_closed=(r['day'] == 0)) for r in self.WEEK]
+        self.assertFalse(compute_open_now(week, self.utc(0, 10)))
+
+    def test_day_without_a_row_is_unknown_not_closed(self):
+        week = [r for r in self.WEEK if r['day'] != 0]
+        self.assertIsNone(compute_open_now(week, self.utc(0, 10)))
+
+    def test_window_crossing_midnight(self):
+        bar = [{'day': d, 'opens_at': '18:00', 'closes_at': '02:00', 'is_closed': False}
+               for d in range(7)]
+        self.assertTrue(compute_open_now(bar, self.utc(0, 21)))      # Mon 23:00
+        self.assertTrue(compute_open_now(bar, self.utc(0, 23, 30)))  # Tue 01:30
+        self.assertFalse(compute_open_now(bar, self.utc(1, 1)))      # Tue 03:00
+
+    def test_kigali_weekday_differs_from_utc_late_at_night(self):
+        # 23:00 UTC Sunday is 01:00 Monday in Kigali; only Monday is closed.
+        week = [dict(r, is_closed=(r['day'] == 0), opens_at='00:00', closes_at='00:00')
+                for r in self.WEEK]
+        self.assertFalse(compute_open_now(week, self.utc(-1, 23)))
+
+    def test_no_hours(self):
+        self.assertIsNone(compute_open_now([], self.utc(0, 10)))

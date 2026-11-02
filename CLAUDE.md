@@ -203,7 +203,18 @@ Featured / New Arrivals are suppressed below `MIN_PRODUCTS_FOR_RAILS` (4), and
 Featured is capped at half the catalogue so New Arrivals still has something
 left. New Arrivals excludes anything already featured.
 
-Tests: `products/test_storefront.py` (22). The class sets a temp `MEDIA_ROOT` —
+### Opening hours and `open_now`
+
+Vendors type **Kigali wall-clock** hours, but `TIME_ZONE` is UTC.
+`compute_open_now()` shifts "now" to `SHOP_TZ` (fixed UTC+2 — Rwanda has no
+DST) before comparing, handles windows that cross midnight and the Kigali
+weekday rolling over two hours before UTC's. It runs on the serialised rows,
+so `_storefront_payload` recomputes it on **every read** — the page cache
+would otherwise freeze it for `CACHE_TTL`. None (not False) when the vendor
+set no hours for today. The storefront frontend computes the same status
+client-side in Kigali time and refreshes it every minute.
+
+Tests: `products/test_storefront.py` (36). The class sets a temp `MEDIA_ROOT` —
 keep it, or upload tests write into the repo's `media/`.
 
 ---
