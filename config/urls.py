@@ -61,6 +61,7 @@ urlpatterns = [
     path('api/finance/subscriptions/<int:vendor_id>/remind/', remind_vendor_renewal, name='finance_remind_renewal'),
     # Finance — OpEx ledger (BusinessExpense CRUD + monthly summary)
     path('api/finance/', include('finance.urls')),
+    path('api/', include('store_templates.urls')),
     path('api/', include('products.urls')),
     path('api/', include('orders.urls')),
     path('api/', include('locations.urls')),

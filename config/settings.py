@@ -90,6 +90,7 @@ INSTALLED_APPS = [
     'finance',
     'audit',
     'assistant',
+    'store_templates',
 ]
 
 MIDDLEWARE = [

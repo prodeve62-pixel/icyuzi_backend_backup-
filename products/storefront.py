@@ -57,6 +57,8 @@ from users.storefront_serializers import (
 )
 
 from .models import Product, VendorReview
+from store_templates.services import effective_template_slug
+
 from .storefront_cache import (
     CACHE_TTL, invalidate_storefront, storefront_cache_key,
 )
@@ -622,6 +624,9 @@ def _storefront_payload(shop, request):
     # open_now depends on the clock, not on the shop — recompute it on every
     # read so a cached page can't keep saying "Closed" after opening time.
     payload['open_now'] = compute_open_now(payload.get('business_hours'))
+    # Which website design to draw — outside the cache like open_now, so an
+    # Apply or an admin assignment shows on the very next request.
+    payload['template'] = effective_template_slug(shop)
     following = _is_following(shop, request)
     payload['is_following'] = following
     if isinstance(payload.get('shop'), dict):
