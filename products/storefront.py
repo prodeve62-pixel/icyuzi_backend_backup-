@@ -18,7 +18,7 @@ Section presence is reported in ``sections`` so the frontend can build its
 sticky nav tabs without re-deriving emptiness rules from every collection.
 """
 
-from datetime import timedelta
+from datetime import time as dt_time, timedelta, timezone as dt_timezone
 
 from django.core.cache import cache
 from django.db.models import Avg, Count, F, Q
@@ -57,6 +57,8 @@ from users.storefront_serializers import (
 )
 
 from .models import Product, VendorReview
+from store_templates.services import effective_template_slug
+
 from .storefront_cache import (
     CACHE_TTL, invalidate_storefront, storefront_cache_key,
 )
@@ -190,29 +192,75 @@ def _shop_products_qs(shop):
     )
 
 
-def _business_hours_payload(shop):
-    """Weekday rows plus a derived open/closed flag for right now.
+# Shops are in Rwanda and vendors type Kigali wall-clock hours. The project
+# runs on UTC (settings.TIME_ZONE), so "now" must be shifted before it is
+# compared with them — otherwise an 08:00–18:00 shop reads as closed until
+# 10:00 and open until 20:00. Rwanda is UTC+2 all year (no DST), so a fixed
+# offset is exact and needs no tz database on the host.
+SHOP_TZ = dt_timezone(timedelta(hours=2), 'CAT')
 
-    ``open_now`` is None when the vendor has not configured hours at all —
-    the frontend then shows no status pill rather than guessing.
+
+def _parse_hour(value):
+    if not value:
+        return None
+    if isinstance(value, dt_time):
+        return value
+    try:
+        return dt_time.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _window(row):
+    """(opens, closes) for an open day, None for a closed or unset one."""
+    if not row or row.get('is_closed'):
+        return None
+    opens, closes = _parse_hour(row.get('opens_at')), _parse_hour(row.get('closes_at'))
+    if opens is None or closes is None:
+        return None
+    return opens, closes
+
+
+def compute_open_now(hours, now=None):
+    """Is the shop open right now, in Kigali time?
+
+    ``hours`` is the serialised ``business_hours`` list, so this also runs on
+    a cached payload — the cache would otherwise freeze the flag. Returns None
+    when the vendor set no hours, or none for today (the frontend then shows
+    no badge rather than a guessed "Closed").
     """
+    if not hours:
+        return None
+    now = (now or timezone.now()).astimezone(SHOP_TZ)
+    by_day = {row.get('day'): row for row in hours}
+    current = now.time().replace(second=0, microsecond=0)
+    today = now.weekday()
+
+    # Still inside last night's window that crosses midnight (18:00 → 02:00)?
+    yesterday = _window(by_day.get((today - 1) % 7))
+    if yesterday and yesterday[1] < yesterday[0] and current < yesterday[1]:
+        return True
+
+    if today not in by_day:
+        return None
+    window = _window(by_day[today])
+    if window is None:
+        return False
+    opens, closes = window
+    if opens == closes:
+        return True  # open around the clock
+    if closes > opens:
+        return opens <= current < closes
+    return current >= opens  # opens tonight, closes after midnight
+
+
+def _business_hours_payload(shop):
+    """Weekday rows plus a derived open/closed flag for right now."""
     rows = list(shop.business_hours.all())
     if not rows:
         return [], None
-    now = timezone.localtime()
-    today = next((r for r in rows if r.day == now.weekday()), None)
-    open_now = None
-    if today is not None:
-        if today.is_closed or not (today.opens_at and today.closes_at):
-            open_now = False
-        else:
-            current = now.time()
-            if today.closes_at > today.opens_at:
-                open_now = today.opens_at <= current <= today.closes_at
-            else:
-                # Window crosses midnight (e.g. 18:00 → 02:00).
-                open_now = current >= today.opens_at or current <= today.closes_at
-    return VendorBusinessHourSerializer(rows, many=True).data, open_now
+    data = VendorBusinessHourSerializer(rows, many=True).data
+    return data, compute_open_now(data)
 
 
 def _store_categories(shop, request):
@@ -573,6 +621,12 @@ def _storefront_payload(shop, request):
 
     # Django's cache backends deserialise on read, so this mutates our own
     # copy rather than the cached object.
+    # open_now depends on the clock, not on the shop — recompute it on every
+    # read so a cached page can't keep saying "Closed" after opening time.
+    payload['open_now'] = compute_open_now(payload.get('business_hours'))
+    # Which website design to draw — outside the cache like open_now, so an
+    # Apply or an admin assignment shows on the very next request.
+    payload['template'] = effective_template_slug(shop)
     following = _is_following(shop, request)
     payload['is_following'] = following
     if isinstance(payload.get('shop'), dict):

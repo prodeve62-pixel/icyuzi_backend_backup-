@@ -44,6 +44,7 @@ Agent context for Claude Code. Read this before touching any file.
 | `shares` | Social share event tracking |
 | `reports` | User-submitted content reports |
 | `app_settings` | Dynamic site-wide settings managed from admin — APK download link + the runtime maintenance switch |
+| `store_templates` | Website design per shop (`<handle>.icyuzi.rw`): template catalogue, per-shop assignment + admin lock |
 | `config` | Django settings, root URLs, WSGI, R2 storage backend, image utils |
 
 ---
@@ -203,8 +204,53 @@ Featured / New Arrivals are suppressed below `MIN_PRODUCTS_FOR_RAILS` (4), and
 Featured is capped at half the catalogue so New Arrivals still has something
 left. New Arrivals excludes anything already featured.
 
-Tests: `products/test_storefront.py` (22). The class sets a temp `MEDIA_ROOT` —
+### Opening hours and `open_now`
+
+Vendors type **Kigali wall-clock** hours, but `TIME_ZONE` is UTC.
+`compute_open_now()` shifts "now" to `SHOP_TZ` (fixed UTC+2 — Rwanda has no
+DST) before comparing, handles windows that cross midnight and the Kigali
+weekday rolling over two hours before UTC's. It runs on the serialised rows,
+so `_storefront_payload` recomputes it on **every read** — the page cache
+would otherwise freeze it for `CACHE_TTL`. None (not False) when the vendor
+set no hours for today. The storefront frontend computes the same status
+client-side in Kigali time and refreshes it every minute.
+
+Tests: `products/test_storefront.py` (36). The class sets a temp `MEDIA_ROOT` —
 keep it, or upload tests write into the repo's `media/`.
+
+---
+
+## Store Website Templates (`store_templates/`)
+
+A shop's own website can use one of several designs; the designs are frontend
+code (`src/components/shop-templates/`), this app stores which exist and who
+uses which. The marketplace page (`/@handle`) never uses one.
+
+- `StoreTemplate` (slug, name, description, best_for, preview_image,
+  is_active, is_default — exactly one, sort_order). `default` = the existing
+  storefront design: it can't be disabled and is the fallback.
+- `ShopTemplateAssignment` — one per shop: template, `is_locked`, assigned_by.
+  **No row = standard design.** A separate table, so VendorProfile is unchanged.
+- `services.effective_template_slug(shop)` is the only resolver: missing row
+  or disabled template → `default`. The storefront payload's `template` key is
+  computed outside the page cache (like `open_now`).
+- New shops get the default template via a `post_save` signal on VendorProfile.
+- Catalogue: `store_templates/catalog.py`, seeded by migration 0002 and
+  `manage.py sync_store_templates` (creates/refreshes text, never touches
+  is_active / is_default).
+
+```
+GET  /api/store-templates/                     active templates (public)
+GET  /api/shops/handle/<h>/template/           a website's design (public)
+GET/PUT /api/vendor/store-template/            own shop only; 403 code=template_locked
+GET  /api/admin/store-templates/               all + shop_count          (IsAdminRole)
+PATCH /api/admin/store-templates/<slug>/       is_active / is_default / text
+GET  /api/admin/store-templates/shops/         ?search= ?template= ?locked=
+PUT  /api/admin/store-templates/shops/<pk>/    {"template"?, "is_locked"?}
+```
+
+Tests: `store_templates/tests.py` (20). Tests skip migrations, so test classes
+call `seed_store_templates()` themselves.
 
 ---
 
