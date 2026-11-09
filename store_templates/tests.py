@@ -43,8 +43,20 @@ class SeedTests(SeededTestCase):
     def test_six_templates_registered_and_standard_is_default(self):
         slugs = set(StoreTemplate.objects.values_list('slug', flat=True))
         self.assertTrue({'default', 'classic-marketplace', 'modern-minimal', 'fashion-boutique',
-                         'premium-brand', 'supermarket-wholesale'} <= slugs)
+                         'premium-brand', 'supermarket-wholesale',
+                         'restaurant-cafe', 'pharmacy-health', 'tech-gadgets',
+                         'beauty-glow', 'imigongo-artisan', 'street-bold'} <= slugs)
+        self.assertEqual(len(slugs), 12)
         self.assertEqual(StoreTemplate.objects.get(is_default=True).slug, LEGACY_SLUG)
+
+    def test_reseeding_keeps_admin_choices(self):
+        StoreTemplate.objects.filter(slug='street-bold').update(is_active=False)
+        tpl = StoreTemplate.objects.get(slug='tech-gadgets')
+        tpl.is_default = True
+        tpl.save()
+        self.assertEqual(seed_store_templates(StoreTemplate), 0)
+        self.assertFalse(StoreTemplate.objects.get(slug='street-bold').is_active)
+        self.assertEqual(StoreTemplate.objects.get(is_default=True).slug, 'tech-gadgets')
 
 
 class ResolutionTests(SeededTestCase):

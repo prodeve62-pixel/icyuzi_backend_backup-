@@ -235,7 +235,7 @@ uses which. The marketplace page (`/@handle`) never uses one.
   or disabled template → `default`. The storefront payload's `template` key is
   computed outside the page cache (like `open_now`).
 - New shops get the default template via a `post_save` signal on VendorProfile.
-- Catalogue: `store_templates/catalog.py`, seeded by migration 0002 and
+- Catalogue: `store_templates/catalog.py` (12 templates), seeded by migrations 0002 + 0003 and
   `manage.py sync_store_templates` (creates/refreshes text, never touches
   is_active / is_default).
 
@@ -249,7 +249,7 @@ GET  /api/admin/store-templates/shops/         ?search= ?template= ?locked=
 PUT  /api/admin/store-templates/shops/<pk>/    {"template"?, "is_locked"?}
 ```
 
-Tests: `store_templates/tests.py` (20). Tests skip migrations, so test classes
+Tests: `store_templates/tests.py` (21). Tests skip migrations, so test classes
 call `seed_store_templates()` themselves.
 
 ---
