@@ -326,3 +326,50 @@ class NewArrivalsCampaignTests(InlineSendMixin, APITestCase):
 
         self._post()
         self.assertNotIn('Hidden Item', mail.outbox[0].alternatives[0][0])
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+                   SHOP_ROOT_DOMAIN='icyuzi.rw')
+class ShopWebsiteReminderTests(InlineSendMixin, APITestCase):
+    """`shop_links`: remind each vendor of their own <handle>.icyuzi.rw site."""
+
+    def setUp(self):
+        super().setUp()
+        self.admin = User.objects.create_superuser(
+            username='root@test.rw', email='root@test.rw', password='pw-12345',
+            role='ADMIN')
+        self.client.force_authenticate(self.admin)
+
+    def _send(self, **extra):
+        body = {'campaign_type': 'shop_links',
+                'subject': 'Your shop has its own website: {website}'}
+        body.update(extra)
+        res = self.client.post(URL, body, format='json')
+        self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+        return {m.to[0]: m for m in mail.outbox}
+
+    def test_dns_safe_handle_gets_its_subdomain(self):
+        _vendor('a@test.rw', 'Kigali Shoes', 'kigali-shoes')
+        msg = self._send()['a@test.rw']
+        html = msg.alternatives[0][0]
+        self.assertEqual(msg.subject, 'Your shop has its own website: kigali-shoes.icyuzi.rw')
+        self.assertIn('https://kigali-shoes.icyuzi.rw', html)
+        self.assertIn('kigali-shoes.icyuzi.rw', msg.body)
+        self.assertIn('Start using it today', html)
+        self.assertIn('Mu Kinyarwanda', html)
+        self.assertNotIn('Choose my shop handle', html)
+
+    def test_grandfathered_handle_is_asked_to_choose_one(self):
+        _vendor('b@test.rw', 'Old Shop', 'old_shop')   # underscore: not a hostname
+        msg = self._send()['b@test.rw']
+        html = msg.alternatives[0][0]
+        self.assertIn('Choose my shop handle', html)
+        self.assertIn('/dashboard/vendor/profile', html)
+        self.assertNotIn('old_shop.icyuzi.rw', html)
+        self.assertNotIn('old_shop.icyuzi.rw', msg.subject)
+
+    def test_optional_admin_note_is_included(self):
+        _vendor('c@test.rw', 'Note Shop', 'note-shop')
+        msg = self._send(message='Thanks for selling with us!')['c@test.rw']
+        self.assertIn('Thanks for selling with us!', msg.alternatives[0][0])
+        self.assertIn('Thanks for selling with us!', msg.body)

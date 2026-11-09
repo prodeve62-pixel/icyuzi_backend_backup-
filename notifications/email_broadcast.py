@@ -10,7 +10,7 @@ timeout even when sending to hundreds of vendors.
 Campaign types
 --------------
 standard           Plain text/HTML email to the target group
-shop_links         Per-vendor email with their personalised shop URL
+shop_links         Reminder: "your shop now has its own website, <handle>.icyuzi.rw"
 performance_report Per-vendor HTML report with view counts, top products,
                    order stats, and WhatsApp click metrics
 new_arrivals       Marketplace digest showing products recently added by
@@ -46,6 +46,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from users.handles import is_dns_safe_handle, normalize_handle, shop_root_domain
 from users.handles import shop_url as build_shop_url
 from users.models import VendorProfile
 from users.permissions import IsAdminRole
@@ -251,20 +252,69 @@ def _run_standard(vendors, subject, message):
         _send_email(subject, message, personalised, email)
 
 
+def _shop_website(vp):
+    """(has_website, host) — host is "<handle>.icyuzi.rw" for a DNS-safe
+    handle; a missing or grandfathered handle has no website yet."""
+    handle = normalize_handle(vp.handle)
+    if handle and is_dns_safe_handle(handle):
+        return True, f'{handle}.{shop_root_domain()}'
+    return False, ''
+
+
 def _run_shop_links(vendors, subject, message):
+    """Reminder that each shop now has its own website, <handle>.icyuzi.rw.
+
+    Shops whose handle can't be a hostname (none set, or grandfathered) get
+    a version asking them to choose one instead of a link that isn't theirs.
+    `{website}` in the subject is replaced per vendor.
+    """
+    profile_url = f'{FRONTEND_URL}/dashboard/vendor/profile'
+    year = timezone.now().year
     for vp in vendors:
         email = vp.user.email
         if not email:
             continue
         shop_url = _shop_url_for(vp)
+        has_website, website_host = _shop_website(vp)
         html = render_to_string('notifications/shop_links_email.html', {
             'vendor': vp,
             'shop_url': shop_url,
+            'has_website': has_website,
+            'website_host': website_host,
+            'profile_url': profile_url,
             'message': message,
             'frontend_url': FRONTEND_URL,
+            'year': year,
         })
-        text = f'Hello {vp.shop_name},\n\n{message}\n\nYour shop: {shop_url}'
-        _send_email(subject, text, html, email)
+        intro = f'{message}\n\n' if message else ''
+        if has_website:
+            text = (
+                f'Hello {vp.shop_name},\n\n{intro}'
+                f'Your shop now has its own website: {website_host}\n{shop_url}\n\n'
+                'It shows only your shop and your products, and customers can order from it directly.\n\n'
+                'Start using it today:\n'
+                f'1. Open {website_host} and check your products, logo and contacts.\n'
+                '2. Put it in your WhatsApp status and business profile, your Instagram / TikTok / Facebook bio, '
+                'and on your business cards.\n'
+                '3. Send this one link to customers instead of photos one by one.\n\n'
+                'Your old shop links keep working.\n\n'
+                f'Mu Kinyarwanda: iduka ryawe ubu rifite urubuga rwaryo bwite: {website_host}. '
+                'Tangira kurukoresha uyu munsi: rushyire kuri status ya WhatsApp no muri bio zawe, '
+                'kandi uruhe abakiriya bawe.\n\n'
+                'Need help? support@icyuzi.rw\n\nThe Icyuzi Team'
+            )
+        else:
+            text = (
+                f'Hello {vp.shop_name},\n\n{intro}'
+                'Every shop on Icyuzi can now have its own web address like yourshop.icyuzi.rw. '
+                "Yours doesn't have one yet: choose a shop handle (lowercase letters, numbers and hyphens, "
+                f'3-63 characters) at {profile_url} and it is ready instantly.\n\n'
+                f'Until then your shop stays at {shop_url}\n\n'
+                "Mu Kinyarwanda: hitamo izina ry'iduka (handle) kugira ngo ubone aderesi yawe bwite.\n\n"
+                'Need help? support@icyuzi.rw\n\nThe Icyuzi Team'
+            )
+        vendor_subject = subject.replace('{website}', website_host or 'icyuzi.rw')
+        _send_email(vendor_subject, text, html, email)
 
 
 def _run_subscription_renewal(vendors, subject, message):
