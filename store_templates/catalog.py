@@ -50,6 +50,50 @@ TEMPLATES = [
                        'dense product grid with clear prices, stock and quantities, and deals.',
         'best_for': 'Supermarkets, wholesalers, pharmacies, general merchandise',
     },
+    {
+        'slug': 'restaurant-cafe', 'sort_order': 60,
+        'name': 'Restaurant & Café',
+        'description': 'A printed-menu look: warm dark header, today\'s opening status up front, '
+                       'the catalogue laid out as menu sections with dotted price lines, and '
+                       'one-tap ordering on WhatsApp.',
+        'best_for': 'Restaurants, cafés, bakeries, juice bars, caterers',
+    },
+    {
+        'slug': 'pharmacy-health', 'sort_order': 70,
+        'name': 'Pharmacy & Health',
+        'description': 'Clean, calm and trustworthy: a search-first teal header, clear stock and '
+                       'availability on every item, category pills and a "talk to us" consultation '
+                       'panel.',
+        'best_for': 'Pharmacies, clinics, health shops, opticians, medical supplies',
+    },
+    {
+        'slug': 'tech-gadgets', 'sort_order': 80,
+        'name': 'Tech & Gadgets',
+        'description': 'Dark and electric: a neon-accented hero, horizontal product rails per '
+                       'category and spec-style cards with sharp prices.',
+        'best_for': 'Phones, computers, accessories, electronics repair',
+    },
+    {
+        'slug': 'beauty-glow', 'sort_order': 90,
+        'name': 'Beauty Glow',
+        'description': 'Soft blush tones and round shapes: story-style category bubbles, a '
+                       'dreamy arch-framed hero and gentle rounded product cards with round add-to-bag buttons.',
+        'best_for': 'Cosmetics, skincare, salons, perfume, hair and nails',
+    },
+    {
+        'slug': 'imigongo-artisan', 'sort_order': 100,
+        'name': 'Imigongo Artisan',
+        'description': 'Inspired by Rwanda\'s Imigongo art: earthy terracotta and black with '
+                       'geometric zigzag bands, a story-first layout and a gallery-like product wall.',
+        'best_for': 'Handmade crafts, art, décor, tailoring, agaseke baskets, local brands',
+    },
+    {
+        'slug': 'street-bold', 'sort_order': 110,
+        'name': 'Street Bold',
+        'description': 'Loud and confident neo-brutalist design: thick black borders, bright '
+                       'yellow, giant uppercase type, sticker labels and offset shadows.',
+        'best_for': 'Streetwear, sneakers, youth brands, music and events',
+    },
 ]
 
 
