@@ -94,6 +94,54 @@ TEMPLATES = [
                        'yellow, giant uppercase type, sticker labels and offset shadows.',
         'best_for': 'Streetwear, sneakers, youth brands, music and events',
     },
+    {
+        'slug': 'farm-fresh', 'sort_order': 120,
+        'name': 'Farm Fresh',
+        'description': 'Earthy greens and harvest tones: a market-stall hero, produce shelves by category, clear prices per unit with quantity steppers for bulk buyers, and weekly ordering on WhatsApp.',
+        'best_for': 'Farms, fresh produce, butchers, dairies, cooperatives, agro-dealers',
+    },
+    {
+        'slug': 'electro-showroom', 'sort_order': 130,
+        'name': 'Electronics Showroom',
+        'description': 'A bright, clean showroom: one spotlight product with its full description, brand-style category tabs and comparison-friendly cards with key details, stock and price side by side.',
+        'best_for': 'Electronics, appliances, phones, solar and computer stores',
+    },
+    {
+        'slug': 'service-pro', 'sort_order': 140,
+        'name': 'Service Pro',
+        'description': 'Built for people who sell their time: a trust-first hero with hours and phone, services listed with starting prices and "Request this service" buttons, a three-step how-it-works and FAQs.',
+        'best_for': 'Cleaners, plumbers, salons, mechanics, consultants, photographers, tutors',
+    },
+    {
+        'slug': 'hotel-stay', 'sort_order': 150,
+        'name': 'Hotel & Lodge',
+        'description': 'Calm and welcoming: a full-screen hero with a booking request bar (dates and guests), rooms and packages as elegant cards with per-night prices, amenities, gallery and location.',
+        'best_for': 'Hotels, lodges, guesthouses, apartments, event venues',
+    },
+    {
+        'slug': 'tour-safari', 'sort_order': 160,
+        'name': 'Tours & Safari',
+        'description': 'Adventurous and photo-led: a sunset-toned hero, trips as postcard cards with per-person prices and "Enquire" buttons, a photo gallery, FAQs and a planning call-to-action.',
+        'best_for': 'Tour operators, safari and gorilla trekking, travel agents, transport, experiences',
+    },
+    {
+        'slug': 'auto-hardware', 'sort_order': 170,
+        'name': 'Auto & Hardware',
+        'description': 'Industrial and practical: a parts-counter search, category quick-links, a dense list view with prices and stock for fast scanning, and a "send us the part you need" WhatsApp panel.',
+        'best_for': 'Spare parts, garages, hardware, building materials, tools',
+    },
+    {
+        'slug': 'home-living', 'sort_order': 180,
+        'name': 'Home & Living',
+        'description': 'Light, warm and Scandinavian: room-style hero, room-by-room categories, airy product cards on soft linen tones and a "styled for you" inspiration strip.',
+        'best_for': 'Furniture, décor, kitchenware, bedding, interior design',
+    },
+    {
+        'slug': 'kids-play', 'sort_order': 190,
+        'name': 'Kids & School',
+        'description': 'Playful and friendly: bright rounded shapes, colourful category blobs, chunky product cards and big friendly buttons that are easy on a phone.',
+        'best_for': 'Toys, baby shops, school supplies, kids fashion, bookshops',
+    },
 ]
 
 
