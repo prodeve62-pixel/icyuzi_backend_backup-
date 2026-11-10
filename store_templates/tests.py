@@ -45,8 +45,10 @@ class SeedTests(SeededTestCase):
         self.assertTrue({'default', 'classic-marketplace', 'modern-minimal', 'fashion-boutique',
                          'premium-brand', 'supermarket-wholesale',
                          'restaurant-cafe', 'pharmacy-health', 'tech-gadgets',
-                         'beauty-glow', 'imigongo-artisan', 'street-bold'} <= slugs)
-        self.assertEqual(len(slugs), 12)
+                         'beauty-glow', 'imigongo-artisan', 'street-bold',
+                         'farm-fresh', 'electro-showroom', 'service-pro', 'hotel-stay',
+                         'tour-safari', 'auto-hardware', 'home-living', 'kids-play'} <= slugs)
+        self.assertEqual(len(slugs), 20)
         self.assertEqual(StoreTemplate.objects.get(is_default=True).slug, LEGACY_SLUG)
 
     def test_reseeding_keeps_admin_choices(self):
