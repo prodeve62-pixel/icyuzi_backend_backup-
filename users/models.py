@@ -215,6 +215,14 @@ class VendorProfile(models.Model):
     delivery_coverage_rw = models.TextField(blank=True, default='')
     # Opt-in: renders the newsletter subscribe box at the bottom of the storefront.
     newsletter_enabled = models.BooleanField(default=False)
+    # Shop website checkout (<handle>.icyuzi.rw/checkout). MoMo is always
+    # offered there; cash on delivery only when the vendor opts in, because the
+    # vendor carries the risk of a buyer who orders and never pays. Off by
+    # default. Enforced in OrderSerializer.create() for website orders.
+    accepts_pay_on_delivery = models.BooleanField(
+        default=False,
+        help_text='Offer "Pay on delivery" at checkout on the shop website.',
+    )
 
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
