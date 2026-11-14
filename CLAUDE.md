@@ -148,6 +148,12 @@ Never write `f'{FRONTEND_URL}/@{handle}'` again.
   the Railway host the browser would drop every Set-Cookie. JWT cookies already widen
   to `.icyuzi.rw` per request (`users/cookies.py`).
 - `SHOP_ROOT_DOMAIN` (default `icyuzi.rw`) — override for a staging zone.
+- **Shop website checkout.** `<handle>.icyuzi.rw/checkout` posts to `POST /api/orders/` with
+  `checkout_channel: 'shop_website'`. For those orders (or any whose `Origin` is a shop
+  subdomain — `users.handles.shop_handle_from_origin`), `pay_on_delivery` is rejected unless
+  `VendorProfile.accepts_pay_on_delivery` is true (default **False**, vendor-editable via
+  `PATCH /api/shops/<id>/`). `pay_now` (MoMo to the vendor's number) is always accepted.
+  Marketplace orders are unaffected. Tests: `orders/test_shop_website_checkout.py` (9).
 
 Tests: `users/test_handles.py`.
 

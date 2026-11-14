@@ -196,6 +196,14 @@ class OrderSerializer(serializers.ModelSerializer):
     #   MANUAL   — admin-created order
     # Surfaced read-only so the admin UI can group / filter by source.
     order_source = serializers.CharField(read_only=True)
+    # Where checkout happened. `shop_website` = the shop's own site
+    # (<handle>.icyuzi.rw/checkout), where the vendor decides whether cash on
+    # delivery is offered. The browser's Origin header is checked too, so a
+    # website order can't dodge the rule by leaving this out.
+    checkout_channel = serializers.ChoiceField(
+        choices=(('marketplace', 'Marketplace'), ('shop_website', 'Shop website')),
+        write_only=True, required=False,
+    )
     # MoMo Pay payload returned only when payment_method=='pay_now', so the
     # mobile app can open the dialer with the pre-filled USSD code (no card
     # gateway yet — vendors collect via MTN MoMo Pay merchant 99470).
@@ -216,7 +224,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'payment_method', 'payment_method_display', 'payment_status',
             'payment_status_display', 'payment_phone', 'payment_reference',
             'created_at', 'updated_at', 'items',
-            'items_write', 'guest_customer',
+            'items_write', 'guest_customer', 'checkout_channel',
             # New: source + guest-flag for the admin UI
             'order_source', 'is_guest_order',
             'guest_name', 'guest_email', 'guest_phone',
@@ -615,12 +623,21 @@ class OrderSerializer(serializers.ModelSerializer):
                 })
         return attrs
 
+    @staticmethod
+    def _is_shop_website_order(request, checkout_channel):
+        if checkout_channel == 'shop_website':
+            return True
+        from users.handles import shop_handle_from_origin
+        origin = request.META.get('HTTP_ORIGIN', '') if request is not None else ''
+        return shop_handle_from_origin(origin) is not None
+
     def create(self, validated_data):
         """Create order with items"""
         try:
             items_data = validated_data.pop('items_write', [])
             guest_data = validated_data.pop('guest_customer', None)
             request = self.context.get('request')
+            checkout_channel = validated_data.pop('checkout_channel', None)
 
             # Single-vendor rule: an Icyuzi order is fulfilled by ONE shop over
             # WhatsApp. Reject carts mixing products from multiple vendors so a
@@ -636,6 +653,24 @@ class OrderSerializer(serializers.ModelSerializer):
                     'items_write': 'An order can only contain items from one shop. '
                                    'Please place a separate order for each shop.'
                 })
+
+            # ── Cash on delivery on a shop website is the vendor's call ──
+            # MoMo is always available there; pay on delivery only when the
+            # shop opted in (VendorProfile.accepts_pay_on_delivery, off by
+            # default). Marketplace checkout is unchanged.
+            payment_method = validated_data.get('payment_method', 'pay_on_delivery')
+            if payment_method != 'pay_now' and vendor_ids and self._is_shop_website_order(
+                request, checkout_channel,
+            ):
+                from users.models import VendorProfile
+                accepts = VendorProfile.objects.filter(
+                    user_id__in=vendor_ids,
+                ).values_list('accepts_pay_on_delivery', flat=True).first()
+                if not accepts:
+                    raise serializers.ValidationError({
+                        'payment_method': 'This shop does not accept pay on delivery. '
+                                          'Please pay with Mobile Money.',
+                    })
 
             # ── Wholesale minimum-order-quantity gate ──────────────────
             # Each Product carries minimum_order_quantity (default 1).

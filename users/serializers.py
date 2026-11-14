@@ -359,6 +359,8 @@ class VendorProfileSerializer(serializers.ModelSerializer):
             'video_url', 'video_title_en', 'video_title_rw', 'video_thumbnail',
             'payment_methods', 'delivery_coverage_en', 'delivery_coverage_rw',
             'newsletter_enabled',
+            # Shop website checkout: offer cash on delivery (off by default).
+            'accepts_pay_on_delivery',
             'follower_count', 'is_following',
         ]
         read_only_fields = [

@@ -90,3 +90,24 @@ def shop_url(handle):
         return f'https://{clean}.{shop_root_domain()}'
     frontend = (getattr(settings, 'FRONTEND_URL', '') or 'https://www.icyuzi.rw').rstrip('/')
     return f'{frontend}/store/{handle}'
+
+
+def shop_handle_from_origin(origin):
+    """`https://sammy.icyuzi.rw` → `sammy`; anything else → None.
+
+    Used to tell an order placed on a shop's own website apart from one
+    placed on the marketplace, from the browser's Origin header.
+    """
+    raw = (origin or '').strip().lower()
+    if '://' in raw:
+        raw = raw.split('://', 1)[1]
+    host = raw.split('/', 1)[0]
+    root = shop_root_domain()
+    if ':' not in root:
+        host = host.split(':', 1)[0]
+    if not host.endswith(f'.{root}'):
+        return None
+    label = host[: -(len(root) + 1)]
+    if not label or '.' in label:
+        return None
+    return label if is_dns_safe_handle(label) else None
