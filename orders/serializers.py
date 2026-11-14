@@ -658,10 +658,9 @@ class OrderSerializer(serializers.ModelSerializer):
             # MoMo is always available there; pay on delivery only when the
             # shop opted in (VendorProfile.accepts_pay_on_delivery, off by
             # default). Marketplace checkout is unchanged.
+            on_shop_website = self._is_shop_website_order(request, checkout_channel)
             payment_method = validated_data.get('payment_method', 'pay_on_delivery')
-            if payment_method != 'pay_now' and vendor_ids and self._is_shop_website_order(
-                request, checkout_channel,
-            ):
+            if payment_method != 'pay_now' and vendor_ids and on_shop_website:
                 from users.models import VendorProfile
                 accepts = VendorProfile.objects.filter(
                     user_id__in=vendor_ids,
@@ -696,6 +695,13 @@ class OrderSerializer(serializers.ModelSerializer):
             user = None
             if request and hasattr(request, 'user') and request.user and request.user.is_authenticated:
                 user = request.user
+
+            # A shop website emails the customer their order confirmation, so
+            # a guest checking out there has to give an address to send it to.
+            if on_shop_website and user is None and not (guest_data or {}).get('email', '').strip():
+                raise serializers.ValidationError({
+                    'guest_customer': {'email': 'An email address is required for your order confirmation.'},
+                })
 
             total_amount = Decimal('0')
 
@@ -749,6 +755,8 @@ class OrderSerializer(serializers.ModelSerializer):
             order.total_amount = total_amount
             order.save()
 
+            # Read by the order view to brand the new-order emails as the shop's.
+            order.placed_on_shop_website = on_shop_website
             return order
         except Exception as e:
             print(f"Error creating order: {e}")

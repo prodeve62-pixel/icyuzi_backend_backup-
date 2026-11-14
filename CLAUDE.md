@@ -153,7 +153,14 @@ Never write `f'{FRONTEND_URL}/@{handle}'` again.
   subdomain — `users.handles.shop_handle_from_origin`), `pay_on_delivery` is rejected unless
   `VendorProfile.accepts_pay_on_delivery` is true (default **False**, vendor-editable via
   `PATCH /api/shops/<id>/`). `pay_now` (MoMo to the vendor's number) is always accepted.
-  Marketplace orders are unaffected. Tests: `orders/test_shop_website_checkout.py` (9).
+  Marketplace orders are unaffected. A website guest must give an email (400 otherwise).
+- **New-order emails** (`orders/emails.py → send_order_placed_emails`): right after
+  `POST /api/orders/` the view sends, through Django's mail backend (Resend in production),
+  an "order received" email to the customer (items, total, MoMo number + dial code or
+  pay-on-delivery note) and a "new order" email to the vendor (customer contact, items, link
+  to `/dashboard/vendor/orders/<id>`). Website orders are branded as the shop's and the
+  customer's reply goes to the shop. These no longer go through the frontend's `/api/email`
+  route. Tests: `orders/test_shop_website_checkout.py` (15).
 
 Tests: `users/test_handles.py`.
 
