@@ -15,8 +15,13 @@ builder = "nixpacks"
 # data backfill, etc.), set a Custom Start Command in the Railway
 # dashboard that drops the migrate step, deploy, then run migrations
 # interactively via the Railway shell:
-#   source /opt/venv/bin/activate && python manage.py migrate
-startCommand = "python manage.py wait_for_db && python manage.py migrate --noinput && python manage.py createcachetable && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --timeout 120 --workers 3 --max-requests 500 --max-requests-jitter 50 --access-logfile - --error-logfile -"
+# source /opt/venv/bin/activate && python manage.py migrate
+#
+# Gunicorn: gthread workers (3 x 4 threads = 12 concurrent requests) so a
+# few slow requests can't starve the whole API. No --access-logfile:
+# Railway's Network Logs already record every request, and the duplicate
+# stdout lines helped fill the log pipe until workers blocked on write().
+startCommand = "python manage.py wait_for_db && python manage.py migrate --noinput && python manage.py createcachetable && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --worker-class gthread --workers 3 --threads 4 --timeout 60 --graceful-timeout 30 --max-requests 500 --max-requests-jitter 50 --error-logfile - --log-level warning"
 healthcheckPath = "/api/health/"
 healthcheckTimeout = 300
 restartPolicyType = "on_failure"
