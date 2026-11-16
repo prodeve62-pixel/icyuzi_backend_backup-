@@ -3,6 +3,7 @@ no-login confirm link, the reminder email and last_seen_at."""
 from datetime import date, timedelta
 from decimal import Decimal
 from io import StringIO
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core import mail
@@ -202,3 +203,94 @@ class PriceFreshnessTests(TestCase):
         self.client.get('/api/vendor/prices/')          # within 15 min → not rewritten
         self.vendor.refresh_from_db()
         self.assertEqual(self.vendor.last_seen_at, first)
+
+
+class _InlineThread:
+    """Runs the admin send 'in the background' immediately, so tests can check the outbox."""
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+        self._target, self._args, self._kwargs = target, args, kwargs or {}
+
+    def start(self):
+        self._target(*self._args, **self._kwargs)
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+                   DEFAULT_FROM_EMAIL='Icyuzi <info@icyuzi.rw>')
+class AdminPriceReminderTests(TestCase):
+    """The Broadcast page's "Price reminders" panel: preview, then send now."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.cat = Category.objects.create(name_en='Shoes', name_rw='Inkweto', slug='shoes')
+        self.admin = User.objects.create_user(username='admin', password='x', role='ADMIN')
+        self.shops = []
+        for i in range(2):
+            vendor = User.objects.create_user(username=f'v{i}', email=f'v{i}@x.rw', password='x', role='VENDOR')
+            shop = VendorProfile.objects.create(
+                user=vendor, shop_name=f'Shop {i}', payment_phone='0788', address='x', handle=f'shopno{i}',
+                is_approved=True, subscription_expiry=date.today() + timedelta(days=30))
+            p = Product.objects.create(vendor=vendor, category=self.cat, name_en=f'P{i}', name_rw=f'P{i}', price=100, stock=1)
+            Product.objects.filter(pk=p.pk).update(price_confirmed_at=timezone.now() - timedelta(days=40))
+            self.shops.append(shop)
+
+    def _send(self, body=None):
+        with mock.patch('products.price_admin_views.threading.Thread', _InlineThread):
+            return self.client.post('/api/admin/price-reminders/send/', body or {}, format='json')
+
+    def test_admin_only(self):
+        vendor = self.shops[0].user
+        self.client.force_authenticate(vendor)
+        self.assertEqual(self.client.get('/api/admin/price-reminders/').status_code, 403)
+        self.assertEqual(self.client.post('/api/admin/price-reminders/send/', {}, format='json').status_code, 403)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_preview_lists_due_shops(self):
+        self.client.force_authenticate(self.admin)
+        res = self.client.get('/api/admin/price-reminders/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual({r['shop_name'] for r in res.data['due']}, {'Shop 0', 'Shop 1'})
+        row = res.data['due'][0]
+        self.assertEqual(row['stale_count'], 1)
+        self.assertEqual(row['oldest_days'], 40)
+        self.assertEqual(res.data['waiting'], [])
+        self.assertEqual(len(mail.outbox), 0)                         # preview never sends
+
+    def test_send_now_then_nothing_twice(self):
+        self.client.force_authenticate(self.admin)
+        res = self._send()
+        self.assertEqual(res.status_code, 202)
+        self.assertEqual(res.data['queued'], 2)
+        self.assertEqual(sorted(m.to[0] for m in mail.outbox), ['v0@x.rw', 'v1@x.rw'])
+        # A second click (or the scheduled job) finds nobody due.
+        res = self._send()
+        self.assertEqual(res.data['queued'], 0)
+        self.assertEqual(len(mail.outbox), 2)
+        # …and the preview now shows both as waiting out the gap.
+        preview = self.client.get('/api/admin/price-reminders/').data
+        self.assertEqual(preview['due'], [])
+        self.assertEqual(len(preview['waiting']), 2)
+        self.assertIsNotNone(preview['waiting'][0]['next_reminder_at'])
+
+    def test_send_to_chosen_shops_only(self):
+        self.client.force_authenticate(self.admin)
+        res = self._send({'shop_ids': [self.shops[1].pk]})
+        self.assertEqual(res.data['queued'], 1)
+        self.assertEqual([m.to[0] for m in mail.outbox], ['v1@x.rw'])
+
+    def test_bad_shop_ids(self):
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self._send({'shop_ids': 'all'}).status_code, 400)
+        self.assertEqual(self._send({'shop_ids': []}).status_code, 400)
+
+    def test_claim_blocks_a_double_send(self):
+        from products.price_reminders import claim
+        now = timezone.now()
+        self.assertTrue(claim(self.shops[0], now))
+        self.assertFalse(claim(self.shops[0], now))                   # second sender loses
+
+    def test_failed_send_gives_the_slot_back(self):
+        from products.price_reminders import send_reminder
+        with mock.patch('products.price_reminders.EmailMultiAlternatives.send', side_effect=OSError('down')):
+            self.assertEqual(send_reminder(self.shops[0]), 'failed')
+        self.shops[0].refresh_from_db()
+        self.assertIsNone(self.shops[0].price_reminder_sent_at)      # still due next time
