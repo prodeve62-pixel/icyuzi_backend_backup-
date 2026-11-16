@@ -255,12 +255,19 @@ actually change (compared by value), and when the vendor confirms. Unlike
   **Schedule it daily on Railway:** new service from this repo → Settings → Cron
   Schedule `0 7 * * *` (09:00 Kigali), start command
   `python manage.py send_price_reminders`, same env vars as the API.
+- **Admin "Send now"** — the Broadcast page's "Price reminders" option:
+  `GET /api/admin/price-reminders/` (due shops + shops waiting out the gap) and
+  `POST /api/admin/price-reminders/send/` `{shop_ids?}` → 202, sends in a thread
+  (`products/price_admin_views.py`). It and the command share `products/price_reminders.py`:
+  `send_reminder()` first **claims** the shop with a conditional UPDATE on
+  `price_reminder_sent_at`, so two senders never email a shop twice; a failed send
+  releases the claim.
 - `User.last_seen_at` — last signed-in request, written by `JWTCookieAuthentication`
   at most every `LAST_SEEN_EVERY_MINUTES` (15) from the row it already loaded.
   `last_login` can't answer "when did this vendor last open the dashboard": token
   logins don't update it and a refresh token keeps them signed in for a week.
 
-Tests: `products/test_price_freshness.py` (15).
+Tests: `products/test_price_freshness.py` (22).
 
 ---
 
