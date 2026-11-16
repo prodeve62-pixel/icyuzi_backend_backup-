@@ -71,15 +71,18 @@ class VendorProfileInline(admin.StackedInline):
 
 class CustomUserAdmin(UserAdmin):
     inlines = (VendorProfileInline,)
-    list_display = ('username', 'email', 'role', 'is_verified', 'is_staff')
+    list_display = ('username', 'email', 'role', 'is_verified', 'is_staff', 'last_seen_at')
     list_filter = ('role', 'is_verified', 'is_staff')
+    # last_seen_at: last signed-in request (users/auth.py) — the only reliable
+    # "when did this vendor last open their dashboard". Recorded, not edited.
+    readonly_fields = ('last_seen_at',)
     # Inject is_verified and role into the Personal info fieldset so staff
     # can toggle the Verified badge and change a user's role from the edit form.
     fieldsets = (
         (None, {'fields': ('username', 'password')}),
         ('Personal info', {'fields': ('first_name', 'last_name', 'email', 'role', 'phone_number', 'payment_number', 'is_verified')}),
         ('Permissions', {'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions')}),
-        ('Important dates', {'fields': ('last_login', 'date_joined')}),
+        ('Important dates', {'fields': ('last_login', 'last_seen_at', 'date_joined')}),
     )
 
     # ── Add-user form (Add User → /admin/users/user/add/) ───────────────

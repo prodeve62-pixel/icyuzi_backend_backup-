@@ -560,6 +560,17 @@ FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://www.icyuzi.rw')
 # Shops live at https://<handle>.<SHOP_ROOT_DOMAIN>. See users/handles.py.
 SHOP_ROOT_DOMAIN = os.environ.get('SHOP_ROOT_DOMAIN', 'icyuzi.rw')
 
+# Price freshness (products/price_freshness.py). A price unconfirmed for
+# AGING days gets a "check with the seller" note and a reminder email; STALE
+# days makes the note stronger. Reminders go at most every REMINDER_EVERY days
+# per shop; the email's one-click confirm link lasts CONFIRM_LINK days.
+PRICE_AGING_DAYS = int(os.environ.get('PRICE_AGING_DAYS', 30))
+PRICE_STALE_DAYS = int(os.environ.get('PRICE_STALE_DAYS', 60))
+PRICE_REMINDER_EVERY_DAYS = int(os.environ.get('PRICE_REMINDER_EVERY_DAYS', 14))
+PRICE_CONFIRM_LINK_DAYS = int(os.environ.get('PRICE_CONFIRM_LINK_DAYS', 21))
+# How often a signed-in request refreshes User.last_seen_at.
+LAST_SEEN_EVERY_MINUTES = int(os.environ.get('LAST_SEEN_EVERY_MINUTES', 15))
+
 # ============================================================================
 # END EMAIL CONFIGURATION
 # ============================================================================
