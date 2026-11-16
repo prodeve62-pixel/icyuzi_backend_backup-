@@ -392,6 +392,20 @@ Returns 202 immediately; emails send in a daemon thread (`threading.Thread(daemo
 
 ---
 
+## Admin People Panels (`users/admin_people_views.py`)
+
+```
+GET /api/users/admin/users/<id>/   (alias /api/admin/users/<id>/)   one user: contact, account, shop, orders summary
+GET /api/admin/orders/<id>/customer/                                 who placed an order
+```
+
+`IsStaffRole`. The order form returns `{type: 'registered', user}` or, for a guest,
+`{type: 'guest', guest}` — the order's contact details plus every other guest order
+with the same email (case-insensitive) or phone, since a guest has no other identity.
+`orders.total_spent` excludes cancelled orders. Tests: `users/test_admin_people.py` (7).
+
+---
+
 ## Maintenance Switch
 
 `GET /api/settings/maintenance/` — **public and unauthenticated on purpose**: the

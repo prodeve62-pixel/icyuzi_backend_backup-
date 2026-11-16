@@ -22,6 +22,7 @@ from django.http import JsonResponse
 from django.views.static import serve
 from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet, remind_vendor_renewal
+from users.admin_people_views import admin_order_customer, admin_user_detail
 from analytics.views import AnalyticsDashboardView, SidebarCountsView
 from analytics.admin_dashboard import (
     dashboard_overview,
@@ -57,6 +58,8 @@ urlpatterns = [
     path('api/vendor/accept-contract/', accept_vendor_contract, name='accept_vendor_contract'),
     # Frontend admin dashboard role-update endpoint
     path('api/admin/users/<int:user_id>/role/', update_staff_role, name='admin_user_role'),
+    path('api/admin/users/<int:user_id>/', admin_user_detail, name='admin_user_detail_v2'),
+    path('api/admin/orders/<int:order_id>/customer/', admin_order_customer, name='admin_order_customer'),
     # Finance — per-vendor subscription renewal reminder email
     path('api/finance/subscriptions/<int:vendor_id>/remind/', remind_vendor_renewal, name='finance_remind_renewal'),
     # Finance — OpEx ledger (BusinessExpense CRUD + monthly summary)
