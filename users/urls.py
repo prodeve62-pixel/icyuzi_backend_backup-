@@ -1,4 +1,5 @@
 from django.urls import path
+from .admin_people_views import admin_user_detail
 from .views import (
     RegisterView, UserProfileView, EmailTokenObtainPairView, google_login,
     checkout_account,
@@ -50,6 +51,7 @@ urlpatterns = [
     path('admin/subscriptions/', get_all_subscriptions, name='admin_subscriptions'),
     path('admin/stats/', get_admin_stats, name='admin_stats'),
     path('admin/users/', get_all_users, name='admin_users'),
+    path('admin/users/<int:user_id>/', admin_user_detail, name='admin_user_detail'),
     path('admin/vendors/', get_all_vendors, name='admin_vendors'),
     # Must stay above the <int:vendor_id> routes — 'bulk-action' isn't an int so
     # the converter wouldn't match it, but keeping it first documents intent.
