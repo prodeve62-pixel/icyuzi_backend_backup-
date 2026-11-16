@@ -22,6 +22,11 @@ class User(AbstractUser):
 
     role = models.CharField(max_length=15, choices=ROLE_CHOICES, default='CUSTOMER')
     phone_number = models.CharField(max_length=20, blank=True, null=True)
+    # Last time this user made any signed-in API request (dashboard included),
+    # recorded by JWTCookieAuthentication at most every LAST_SEEN_EVERY_MINUTES.
+    # last_login can't tell us this: token logins don't update it, and a
+    # refresh token keeps a vendor signed in for a week without logging in.
+    last_seen_at = models.DateTimeField(null=True, blank=True)
     payment_number = models.CharField(
         max_length=20, blank=True, null=True,
         help_text='MTN MoMo or Airtel Money number for commission payouts',
@@ -223,6 +228,9 @@ class VendorProfile(models.Model):
         default=False,
         help_text='Offer "Pay on delivery" at checkout on the shop website.',
     )
+    # Last "are your prices still right?" email (send_price_reminders), so a
+    # shop is reminded at most once per PRICE_REMINDER_EVERY_DAYS.
+    price_reminder_sent_at = models.DateTimeField(null=True, blank=True)
 
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')

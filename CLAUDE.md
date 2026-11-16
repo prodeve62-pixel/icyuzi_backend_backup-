@@ -233,6 +233,37 @@ keep it, or upload tests write into the repo's `media/`.
 
 ---
 
+## Price Freshness (`products/price_freshness.py`)
+
+Vendors leave prices untouched for months, so every product records
+`price_confirmed_at`: set by `Product.save()` when `price` / `original_price`
+actually change (compared by value), and when the vendor confirms. Unlike
+`updated_at`, a stock or description edit doesn't move it.
+
+- `price_status` on product payloads: `fresh` < `PRICE_AGING_DAYS` (30) ≤ `aging` <
+  `PRICE_STALE_DAYS` (60) ≤ `stale`. The frontend shows a "check with the seller" note
+  for aging/stale. **Nothing is hidden or demoted.**
+- `products/price_views.py`:
+  `GET|PATCH /api/vendor/prices/` (own products; bulk save; `?summary=1` = counts only),
+  `POST /api/vendor/prices/confirm/` (confirm all), and the public
+  `GET|POST /api/vendor/prices/confirm-link/` — the reminder email's signed link
+  (salt `price-confirm`, `PRICE_CONFIRM_LINK_DAYS`). The link can only **confirm**,
+  never change prices, so a forwarded email can't rewrite a catalogue.
+- `manage.py send_price_reminders [--dry-run] [--limit N]` — emails public shops with
+  at least one active product older than 30 days, at most every
+  `PRICE_REMINDER_EVERY_DAYS` (14) per shop (`VendorProfile.price_reminder_sent_at`).
+  **Schedule it daily on Railway:** new service from this repo → Settings → Cron
+  Schedule `0 7 * * *` (09:00 Kigali), start command
+  `python manage.py send_price_reminders`, same env vars as the API.
+- `User.last_seen_at` — last signed-in request, written by `JWTCookieAuthentication`
+  at most every `LAST_SEEN_EVERY_MINUTES` (15) from the row it already loaded.
+  `last_login` can't answer "when did this vendor last open the dashboard": token
+  logins don't update it and a refresh token keeps them signed in for a week.
+
+Tests: `products/test_price_freshness.py` (15).
+
+---
+
 ## Store Website Templates (`store_templates/`)
 
 A shop's own website can use one of several designs; the designs are frontend

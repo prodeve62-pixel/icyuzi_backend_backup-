@@ -40,6 +40,27 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 ACCESS_TOKEN_COOKIE = 'access_token'
 
 
+def _touch_last_seen(user):
+    """Record that this user is active — at most every few minutes.
+
+    get_user() has just loaded the row, so the current value is already in
+    hand: most requests cost nothing, and the occasional one is a single
+    UPDATE. Best-effort: activity tracking must never block a request.
+    """
+    try:
+        from datetime import timedelta
+        from django.conf import settings as dj_settings
+        from django.utils import timezone
+        every = timedelta(minutes=int(getattr(dj_settings, 'LAST_SEEN_EVERY_MINUTES', 15)))
+        now = timezone.now()
+        last = getattr(user, 'last_seen_at', None)
+        if last is None or now - last >= every:
+            type(user).objects.filter(pk=user.pk).update(last_seen_at=now)
+            user.last_seen_at = now
+    except Exception:
+        pass
+
+
 class JWTCookieAuthentication(JWTAuthentication):
     """JWT auth that reads from cookie when no Authorization header is sent."""
 
@@ -56,6 +77,7 @@ class JWTCookieAuthentication(JWTAuthentication):
 
         validated_token = self.get_validated_token(raw_token)
         user = self.get_user(validated_token)
+        _touch_last_seen(user)
         # Record the authenticated user for the audit trail. DRF resolves the
         # JWT user lazily inside the view, so Django's request.user is still
         # AnonymousUser at middleware time — this is the reliable attribution

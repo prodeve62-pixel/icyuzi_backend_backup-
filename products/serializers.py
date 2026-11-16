@@ -404,6 +404,11 @@ class ProductSerializer(serializers.ModelSerializer):
     packages_data   = _NestedListField(write_only=True, required=False)
     faqs_data       = _NestedListField(write_only=True, required=False)
     portfolio_data  = _NestedListField(write_only=True, required=False)
+    # How long ago the shop set or confirmed this price
+    # (products/price_freshness.py). The product page turns 'aging' / 'stale'
+    # into a "check with the seller" note.
+    price_age_days = serializers.SerializerMethodField()
+    price_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -415,6 +420,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'name_en', 'name_rw', 'description_en', 'description_rw',
             'tagline_en', 'tagline_rw', 'video_url',
             'price', 'original_price', 'discount_percentage',
+            'price_confirmed_at', 'price_age_days', 'price_status',
             'stock', 'minimum_order_quantity', 'is_wholesale',
             'is_active', 'created_at', 'view_count', 'sold_count',
             'images', 'uploaded_images', 'delete_images',
@@ -430,7 +436,16 @@ class ProductSerializer(serializers.ModelSerializer):
             'specs_data', 'highlights_data', 'languages_data', 'variants_data',
             'packages_data', 'faqs_data', 'portfolio_data',
         ]
-        read_only_fields = ['vendor', 'vendor_id', 'created_at', 'is_service', 'sold_count']
+        read_only_fields = ['vendor', 'vendor_id', 'created_at', 'is_service', 'sold_count',
+                            'price_confirmed_at']
+
+    def get_price_age_days(self, obj):
+        from products.price_freshness import price_age_days
+        return price_age_days(getattr(obj, 'price_confirmed_at', None))
+
+    def get_price_status(self, obj):
+        from products.price_freshness import price_status
+        return price_status(getattr(obj, 'price_confirmed_at', None))
 
     def get_sold_count(self, obj):
         """Distinct completed orders that contained this product. Used for

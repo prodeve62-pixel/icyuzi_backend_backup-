@@ -14,6 +14,17 @@ class Category(models.Model):
     def __str__(self):
         return self.name_en
 
+def _price_key(value):
+    """Compare prices by value, so 1000 and Decimal('1000.00') are the same price."""
+    from decimal import Decimal, InvalidOperation
+    if value is None or value == '':
+        return None
+    try:
+        return Decimal(str(value)).quantize(Decimal('0.01'))
+    except (InvalidOperation, ValueError):
+        return str(value)
+
+
 class Product(models.Model):
     KIND_PHYSICAL = 'PHYSICAL'
     KIND_SERVICE = 'SERVICE'
@@ -42,6 +53,10 @@ class Product(models.Model):
     like_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # When the shop last set or confirmed this price (products/price_freshness.py).
+    # Moves only when price / original_price change or the vendor confirms —
+    # unlike updated_at, which any save (stock, embedding…) bumps.
+    price_confirmed_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     # 768-dim semantic embedding (Gemini text-embedding-004) used by the AI
     # assistant's hybrid search. Backfilled by `manage.py embed_products`.
@@ -84,6 +99,29 @@ class Product(models.Model):
     @property
     def is_service(self):
         return self.kind == self.KIND_SERVICE
+
+    _PRICE_FIELDS = ('price', 'original_price')
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        # Remember the prices as loaded, so save() can tell a real price
+        # change from a save that only touched stock or the description.
+        instance._loaded_prices = tuple(getattr(instance, f, None) for f in cls._PRICE_FIELDS)
+        return instance
+
+    def save(self, *args, **kwargs):
+        from django.utils import timezone
+        current = tuple(getattr(self, f, None) for f in self._PRICE_FIELDS)
+        loaded = getattr(self, '_loaded_prices', None)
+        changed = loaded is None or tuple(map(_price_key, loaded)) != tuple(map(_price_key, current))
+        if changed or self.price_confirmed_at is None:
+            self.price_confirmed_at = timezone.now()
+            update_fields = kwargs.get('update_fields')
+            if update_fields is not None and 'price_confirmed_at' not in update_fields:
+                kwargs['update_fields'] = list(update_fields) + ['price_confirmed_at']
+        super().save(*args, **kwargs)
+        self._loaded_prices = current
 
     class Meta:
         ordering = ['-created_at']
