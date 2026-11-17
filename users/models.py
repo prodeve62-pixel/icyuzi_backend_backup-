@@ -231,6 +231,8 @@ class VendorProfile(models.Model):
     # Last "are your prices still right?" email (send_price_reminders), so a
     # shop is reminded at most once per PRICE_REMINDER_EVERY_DAYS.
     price_reminder_sent_at = models.DateTimeField(null=True, blank=True)
+    # Last "we haven't seen you on your dashboard" email (admin Seller Activity page).
+    activity_reminder_sent_at = models.DateTimeField(null=True, blank=True)
 
     # Field agent who onboarded / referred this vendor (nullable — most vendors self-register)
     onboarded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='onboarded_vendors')
