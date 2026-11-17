@@ -541,6 +541,11 @@ import os
 # When RESEND_API_KEY is set (production/Railway), use the Resend HTTP backend
 # which avoids the Railway outbound SMTP block (Errno 101 on port 587).
 # Falls back to SMTP for local dev where the env var is absent.
+# Cloudflare's own traffic numbers on the admin dashboard (analytics/cloudflare.py).
+# Token: Zone → Analytics → Read on icyuzi.rw. Unset = the card is hidden.
+CLOUDFLARE_API_TOKEN = os.environ.get('CLOUDFLARE_API_TOKEN', '')
+CLOUDFLARE_ZONE_ID = os.environ.get('CLOUDFLARE_ZONE_ID', '')
+
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 if RESEND_API_KEY:
     EMAIL_BACKEND = 'config.email_backend.ResendEmailBackend'
