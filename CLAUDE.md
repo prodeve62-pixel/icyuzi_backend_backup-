@@ -409,6 +409,15 @@ Env: `CLOUDFLARE_API_TOKEN` (Zone → Analytics → Read) and `CLOUDFLARE_ZONE_I
 The two numbers never match: Cloudflare counts IPs (bots included, shared IPs once), we count browsers.
 Tests: `analytics/test_visitors.py` (12).
 
+**KPI detail panels** — `GET /api/admin/dashboard/kpi/<metric>/?start_date&end_date[&group_by]`
+(`analytics/kpi_details.py`, IsAdminRole, 60 s cache). Metrics: revenue, orders, system_orders,
+whatsapp_orders, whatsapp_clicks, visitors, cloudflare, downloads, active_sellers, new_sellers,
+active_users. One shape for all: `{metric, title, unit, total, note, series{group_by, lines, points},
+stats[], breakdowns[{title, unit, kind?, rows[{label, value, sub?}]}], recent{title, rows}}` — the
+frontend renders every metric with one drawer, so keep the shape. Orders still count through
+OrderItem. Cloudflare's panel uses `cloudflare.fetch_details()` (series + countries + browser/bot
+families). Tests: `analytics/test_kpi_details.py` (6).
+
 ---
 
 ## Admin People Panels (`users/admin_people_views.py`)

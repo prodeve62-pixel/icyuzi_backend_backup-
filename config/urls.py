@@ -24,6 +24,7 @@ from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet, remind_vendor_renewal
 from users.admin_people_views import admin_order_customer, admin_user_detail
 from analytics.views import AnalyticsDashboardView, SidebarCountsView
+from analytics.kpi_details import kpi_detail
 from analytics.admin_dashboard import (
     dashboard_overview,
     dashboard_timeseries,
@@ -90,6 +91,7 @@ urlpatterns = [
     path('api/admin/sidebar-counts/', SidebarCountsView.as_view(), name='admin_sidebar_counts'),
     # New per-widget admin dashboard endpoints (BACKEND_ADMIN_DASHBOARD_SPEC.md)
     path('api/admin/dashboard/overview/',        dashboard_overview,        name='admin_dash_overview'),
+    path('api/admin/dashboard/kpi/<str:metric>/', kpi_detail,                name='admin_dash_kpi_detail'),
     path('api/admin/dashboard/timeseries/',      dashboard_timeseries,      name='admin_dash_timeseries'),
     path('api/admin/dashboard/order-status/',    dashboard_order_status,    name='admin_dash_order_status'),
     path('api/admin/dashboard/recent-vendors/',  dashboard_recent_vendors,  name='admin_dash_recent_vendors'),

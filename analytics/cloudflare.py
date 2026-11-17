@@ -113,3 +113,73 @@ def fetch_traffic(start, end, *, now=None):
     # to every dashboard load.
     cache.set(key, result or {}, CACHE_SECONDS if result else 60)
     return result
+
+
+def fetch_details(start, end, *, now=None):
+    """Per-day (or per-hour, for windows Cloudflare keeps hourly) series plus
+    top countries and browser families, for the dashboard's Cloudflare panel.
+
+    {series: [{date, unique_visitors, page_views, requests}], countries: [...],
+     browsers: [...], granularity} or None. Same never-raise / cache rules as
+    fetch_traffic().
+    """
+    token, zone = _config()
+    if not (token and zone):
+        return None
+    now = now or timezone.now()
+    end = min(end, now)
+    hourly = start >= now - HOURLY_RETENTION + timedelta(minutes=5) and (end - start) <= timedelta(days=2)
+    if hourly:
+        frm = _hour_floor(start).strftime('%Y-%m-%dT%H:%M:%SZ')
+        to = end.strftime('%Y-%m-%dT%H:%M:%SZ')
+        series_q = ('s: httpRequests1hGroups(limit:100, orderBy:[datetime_ASC], '
+                    'filter:{datetime_geq:"%s", datetime_lt:"%s"}) '
+                    '{ dimensions { t: datetime } uniq { uniques } sum { pageViews requests } }' % (frm, to))
+        maps_q = ('m: httpRequests1hGroups(limit:1, filter:{datetime_geq:"%s", datetime_lt:"%s"}) '
+                  '{ sum { countryMap { clientCountryName requests } browserMap { uaBrowserFamily pageViews } } }'
+                  % (frm, to))
+    else:
+        d1, d2 = start.date().isoformat(), end.date().isoformat()
+        series_q = ('s: httpRequests1dGroups(limit:400, orderBy:[date_ASC], '
+                    'filter:{date_geq:"%s", date_leq:"%s"}) '
+                    '{ dimensions { t: date } uniq { uniques } sum { pageViews requests } }' % (d1, d2))
+        maps_q = ('m: httpRequests1dGroups(limit:1, filter:{date_geq:"%s", date_leq:"%s"}) '
+                  '{ sum { countryMap { clientCountryName requests } browserMap { uaBrowserFamily pageViews } } }'
+                  % (d1, d2))
+    query = '{ viewer { zones(filter:{zoneTag:"%s"}) { %s %s } } }' % (zone, series_q, maps_q)
+    key = f'cf_details:{zone}:{hash(query)}'
+    cached = cache.get(key)
+    if cached is not None:
+        return cached or None
+
+    result = None
+    try:
+        resp = requests.post(GRAPHQL_URL, json={'query': query},
+                             headers={'Authorization': f'Bearer {token}'}, timeout=TIMEOUT_SECONDS)
+        body = resp.json()
+        if body.get('errors'):
+            log.warning('cloudflare details: %s', body['errors'][0].get('message'))
+        else:
+            z = body['data']['viewer']['zones'][0]
+            maps = (z.get('m') or [{}])[0].get('sum') or {}
+            result = {
+                'granularity': 'hourly' if hourly else 'daily',
+                'series': [{
+                    't': row['dimensions']['t'],
+                    'unique_visitors': int(row['uniq']['uniques'] or 0),
+                    'page_views': int(row['sum']['pageViews'] or 0),
+                    'requests': int(row['sum']['requests'] or 0),
+                } for row in z.get('s') or []],
+                'countries': sorted(
+                    ({'label': c['clientCountryName'], 'value': int(c['requests'] or 0)}
+                     for c in maps.get('countryMap') or []),
+                    key=lambda r: -r['value'])[:10],
+                'browsers': sorted(
+                    ({'label': b['uaBrowserFamily'], 'value': int(b['pageViews'] or 0)}
+                     for b in maps.get('browserMap') or []),
+                    key=lambda r: -r['value'])[:12],
+            }
+    except Exception as exc:
+        log.warning('cloudflare details failed: %s', exc)
+    cache.set(key, result or {}, CACHE_SECONDS if result else 60)
+    return result
