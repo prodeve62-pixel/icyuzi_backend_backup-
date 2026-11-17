@@ -8,6 +8,8 @@ Public
 Vendor (own shop only — resolved from the signed-in user, never from a URL id)
   GET  /api/vendor/store-template/              current template, lock, choices
   PUT  /api/vendor/store-template/              {"template": "<slug>"} — apply
+                                                403 code=subscription_required: not on a paid plan
+                                                403 code=premium_required: premium design, not VIP/Enterprise
 
 Admin (IsAdminRole)
   GET   /api/admin/store-templates/                     all templates + usage
@@ -36,7 +38,9 @@ from .serializers import (
     AdminShopTemplateSerializer, AdminStoreTemplateSerializer,
     StoreTemplateSerializer, shop_template_state,
 )
-from .services import assign_template, effective_template_slug, set_lock
+from .services import (
+    assign_template, effective_template_slug, set_lock, template_access, template_blocker,
+)
 
 
 def _active_templates():
@@ -100,10 +104,24 @@ def vendor_store_template(request):
         if template is None:
             return Response({'template': 'This template is not available.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        blocker = template_blocker(shop, template)
+        if blocker == 'premium_required':
+            return Response(
+                {'detail': f'"{template.name}" is a premium design. Upgrade to the VIP or '
+                           'Enterprise plan to use it on your website.',
+                 'code': 'premium_required'},
+                status=status.HTTP_403_FORBIDDEN)
+        if blocker == 'subscription_required':
+            return Response(
+                {'detail': 'Changing your website design is part of a paid plan. '
+                           'Subscribe to apply this design — you can keep previewing any of them.',
+                 'code': 'subscription_required'},
+                status=status.HTTP_403_FORBIDDEN)
         assign_template(shop, template, by=request.user)
         invalidate_storefront(shop.pk)
 
     data = shop_template_state(shop)
+    data['access'] = template_access(shop)
     data['templates'] = StoreTemplateSerializer(_active_templates(), many=True).data
     return Response(data)
 
@@ -152,7 +170,20 @@ def admin_template_detail(request, slug):
         if not template.is_active:
             return Response({'is_default': 'Enable this template before making it the default.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        if template.is_premium and not ('is_premium' in data and _parse_bool(data['is_premium']) is False):
+            return Response({'is_default': 'New shops start on the default design for free, so it cannot be '
+                                           'premium. Turn premium off first.'},
+                            status=status.HTTP_400_BAD_REQUEST)
         template.is_default = True
+
+    if 'is_premium' in data:
+        premium = _parse_bool(data['is_premium'])
+        if premium is None:
+            return Response({'is_premium': 'Must be true or false.'}, status=status.HTTP_400_BAD_REQUEST)
+        if premium and (template.is_legacy or template.is_default):
+            return Response({'is_premium': 'The free default design cannot be premium.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        template.is_premium = premium
 
     for field in ('name', 'description', 'best_for', 'preview_image'):
         if field in data:

@@ -1,7 +1,8 @@
 """Template resolution and assignment — the only place that decides which
-design a shop's website renders with."""
+design a shop's website renders with, and which designs a vendor may pick."""
 
 from django.core.exceptions import ObjectDoesNotExist
+from django.utils import timezone
 
 from .models import LEGACY_SLUG, ShopTemplateAssignment, StoreTemplate
 
@@ -62,3 +63,54 @@ def set_lock(shop, locked, *, by=None):
         assignment.assigned_by = by
     assignment.save(update_fields=['is_locked', 'assigned_by', 'updated_at'])
     return assignment
+
+
+# ── Who may pick which design ───────────────────────────────────────────────
+#
+# Previewing is free for everyone (the frontend renders any design with the
+# shop's own data, no API call). *Applying* one is a plan feature:
+#   standard design (the default)  → every shop, always
+#   other designs                  → any paid plan (Basic / VIP / Enterprise)
+#   premium designs (is_premium)   → VIP or Enterprise
+# A free trial is not a paid plan. Admins assigning a design are not checked.
+
+PAID_PACKAGES = {'STANDARD', 'PREMIUM', 'BUSINESS', 'BASIC'}
+PREMIUM_PACKAGES = {'PREMIUM', 'BUSINESS'}
+PLAN_LABELS = {'STANDARD': 'Basic', 'PREMIUM': 'VIP', 'BUSINESS': 'Enterprise',
+               'FREE_TRIAL': 'Free trial', 'BASIC': 'Basic (legacy)'}
+
+
+def current_package(shop):
+    """The package of the shop's running subscription, or None (expired,
+    never subscribed, or only the automatic first-day trial)."""
+    today = timezone.now().date()
+    if not (shop.is_approved and shop.subscription_expiry and shop.subscription_expiry >= today):
+        return None
+    latest = shop.subscriptions.filter(status='APPROVED').order_by('-created_at').first()
+    return latest.package if latest else None
+
+
+def template_access(shop):
+    package = current_package(shop)
+    return {
+        'plan': package,
+        'plan_label': PLAN_LABELS.get(package, package) if package else None,
+        'subscription_expiry': shop.subscription_expiry.isoformat() if shop.subscription_expiry else None,
+        'can_change': package in PAID_PACKAGES,
+        'can_use_premium': package in PREMIUM_PACKAGES,
+    }
+
+
+def is_free_template(template):
+    return template.slug == LEGACY_SLUG or template.is_default
+
+
+def template_blocker(shop, template, access=None):
+    """None if the vendor may apply `template`, else the reason code:
+    'subscription_required' or 'premium_required'."""
+    if is_free_template(template) or template.slug == effective_template_slug(shop):
+        return None   # the free design, or re-saving the one already live
+    access = access or template_access(shop)
+    if template.is_premium:
+        return None if access['can_use_premium'] else 'premium_required'
+    return None if access['can_change'] else 'subscription_required'

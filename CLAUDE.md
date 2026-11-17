@@ -300,7 +300,19 @@ GET  /api/admin/store-templates/shops/         ?search= ?template= ?locked=
 PUT  /api/admin/store-templates/shops/<pk>/    {"template"?, "is_locked"?}
 ```
 
-Tests: `store_templates/tests.py` (21). Tests skip migrations, so test classes
+**Plans decide who may *apply* a design** (`services.template_access` / `template_blocker`,
+enforced on `PUT /api/vendor/store-template/`). Previewing is free for everyone.
+- The standard/default design: always free (and re-saving the design already live is always allowed).
+- Any other design: a running paid plan (Basic/VIP/Enterprise; a FREE_TRIAL grant or the
+  first-day trial is not paid) → else 403 `code=subscription_required`.
+- `StoreTemplate.is_premium` designs: VIP or Enterprise → else 403 `code=premium_required`.
+  Six are premium by migration 0005 (premium-brand, beauty-glow, imigongo-artisan,
+  electro-showroom, hotel-stay, tour-safari); admins toggle it (`PATCH … {"is_premium"}`).
+  The default design can't be premium. Admin assignment is never plan-checked.
+- `GET /api/vendor/store-template/` returns `access {plan, plan_label, can_change, can_use_premium}`.
+  A shop whose plan lapses keeps the design it already has.
+
+Tests: `store_templates/tests.py` (29). Tests skip migrations, so test classes
 call `seed_store_templates()` themselves.
 
 ---

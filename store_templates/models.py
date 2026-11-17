@@ -51,6 +51,10 @@ class StoreTemplate(models.Model):
     is_default = models.BooleanField(
         default=False,
         help_text='The template new shops start with. Exactly one at a time.')
+    is_premium = models.BooleanField(
+        default=False,
+        help_text='Premium designs need a VIP or Enterprise plan. Other designs '
+                  'need any paid plan; the standard design is free for everyone.')
     sort_order = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
