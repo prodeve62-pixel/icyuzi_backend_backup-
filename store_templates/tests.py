@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 from store_templates.catalog import seed_store_templates
 from store_templates.models import LEGACY_SLUG, ShopTemplateAssignment, StoreTemplate
 from store_templates.services import effective_template_slug
-from users.models import VendorProfile
+from users.models import VendorProfile, VendorSubscription
 
 User = get_user_model()
 
@@ -25,7 +25,7 @@ class SeededTestCase(APITestCase):
         seed_store_templates(StoreTemplate)
 
 
-def make_vendor(email, handle, *, assign_default=True):
+def make_vendor(email, handle, *, assign_default=True, plan='STANDARD'):
     user = User.objects.create_user(username=email, email=email, password='pw-12345',
                                     role='VENDOR')
     shop, _ = VendorProfile.objects.get_or_create(user=user, defaults={'shop_name': handle})
@@ -34,6 +34,13 @@ def make_vendor(email, handle, *, assign_default=True):
     shop.is_approved = True
     shop.subscription_expiry = datetime.date.today() + datetime.timedelta(days=30)
     shop.save()
+    if plan:
+        VendorSubscription.objects.create(vendor=shop, package=plan, status='APPROVED', amount=0,
+                                          end_date=shop.subscription_expiry)
+    else:
+        shop.is_approved = False
+        shop.subscription_expiry = None
+        shop.save()
     if not assign_default:
         ShopTemplateAssignment.objects.filter(shop=shop).delete()
     return user, VendorProfile.objects.get(pk=shop.pk)
@@ -255,3 +262,79 @@ class AdminApiTests(SeededTestCase):
         slugs = [t['slug'] for t in self.client.get('/api/store-templates/').data]
         self.assertNotIn('premium-brand', slugs)
         self.assertIn('default', slugs)
+
+
+class PlanRuleTests(SeededTestCase):
+    """Previewing is free; applying a design is a plan feature."""
+    URL = '/api/vendor/store-template/'
+
+    def put_as(self, plan, slug, *, handle='p'):
+        user, shop = make_vendor(f'{handle}{plan}@test.rw', f'{handle}{(plan or "none").lower()}', plan=plan)
+        self.client.force_authenticate(user)
+        return self.client.put(self.URL, {'template': slug}, format='json'), shop
+
+    def test_free_vendor_must_subscribe_to_change_design(self):
+        res, shop = self.put_as(None, 'modern-minimal')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.data['code'], 'subscription_required')
+        self.assertEqual(effective_template_slug(shop), LEGACY_SLUG)
+        # …but the standard design stays free.
+        self.assertEqual(self.client.put(self.URL, {'template': LEGACY_SLUG}, format='json').status_code, 200)
+
+    def test_free_trial_is_not_a_paid_plan(self):
+        res, _ = self.put_as('FREE_TRIAL', 'modern-minimal')
+        self.assertEqual(res.data['code'], 'subscription_required')
+
+    def test_basic_plan_gets_regular_but_not_premium_designs(self):
+        res, shop = self.put_as('STANDARD', 'modern-minimal')
+        self.assertEqual(res.status_code, 200)
+        res = self.client.put(self.URL, {'template': 'premium-brand'}, format='json')
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.data['code'], 'premium_required')
+        self.assertEqual(effective_template_slug(shop), 'modern-minimal')
+
+    def test_vip_and_enterprise_get_premium(self):
+        for i, plan in enumerate(('PREMIUM', 'BUSINESS')):
+            res, shop = self.put_as(plan, 'premium-brand', handle=f'q{i}')
+            self.assertEqual(res.status_code, 200, plan)
+            self.assertEqual(effective_template_slug(shop), 'premium-brand')
+
+    def test_expired_plan_cannot_change(self):
+        user, shop = make_vendor('ex@test.rw', 'expired', plan='PREMIUM')
+        VendorProfile.objects.filter(pk=shop.pk).update(
+            subscription_expiry=datetime.date.today() - datetime.timedelta(days=1))
+        self.client.force_authenticate(user)
+        res = self.client.put(self.URL, {'template': 'modern-minimal'}, format='json')
+        self.assertEqual(res.data['code'], 'subscription_required')
+
+    def test_resaving_current_design_is_always_allowed(self):
+        user, shop = make_vendor('keep@test.rw', 'keep', plan=None)
+        ShopTemplateAssignment.objects.update_or_create(
+            shop=shop, defaults={'template': StoreTemplate.objects.get(slug='premium-brand')})
+        self.client.force_authenticate(user)
+        self.assertEqual(self.client.put(self.URL, {'template': 'premium-brand'}, format='json').status_code, 200)
+
+    def test_get_reports_access_and_premium_flags(self):
+        user, _ = make_vendor('g@test.rw', 'gshop', plan='STANDARD')
+        self.client.force_authenticate(user)
+        data = self.client.get(self.URL).data
+        self.assertEqual(data['access'], {
+            'plan': 'STANDARD', 'plan_label': 'Basic', 'can_change': True, 'can_use_premium': False,
+            'subscription_expiry': data['access']['subscription_expiry']})
+        premium = {t['slug'] for t in data['templates'] if t['is_premium']}
+        self.assertIn('premium-brand', premium)
+        self.assertNotIn(LEGACY_SLUG, premium)
+
+    def test_admin_toggles_premium_and_still_assigns_anything(self):
+        admin = User.objects.create_user(username='a@test.rw', email='a@test.rw', password='x', role='ADMIN')
+        self.client.force_authenticate(admin)
+        res = self.client.patch('/api/admin/store-templates/modern-minimal/', {'is_premium': True}, format='json')
+        self.assertTrue(res.data['is_premium'])
+        res = self.client.patch(f'/api/admin/store-templates/{LEGACY_SLUG}/', {'is_premium': True}, format='json')
+        self.assertEqual(res.status_code, 400)
+        res = self.client.patch('/api/admin/store-templates/premium-brand/', {'is_default': True}, format='json')
+        self.assertEqual(res.status_code, 400)        # a premium design can't be the free default
+        _, shop = make_vendor('free@test.rw', 'freeshop', plan=None)
+        res = self.client.put(f'/api/admin/store-templates/shops/{shop.pk}/', {'template': 'premium-brand'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(effective_template_slug(shop), 'premium-brand')

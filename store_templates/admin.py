@@ -5,8 +5,8 @@ from .models import ShopTemplateAssignment, StoreTemplate
 
 @admin.register(StoreTemplate)
 class StoreTemplateAdmin(admin.ModelAdmin):
-    list_display = ('name', 'slug', 'is_active', 'is_default', 'sort_order', 'updated_at')
-    list_editable = ('is_active', 'sort_order')
+    list_display = ('name', 'slug', 'is_active', 'is_default', 'is_premium', 'sort_order', 'updated_at')
+    list_editable = ('is_active', 'is_premium', 'sort_order')
     search_fields = ('name', 'slug')
     ordering = ('sort_order', 'name')
 

@@ -10,7 +10,7 @@ class StoreTemplateSerializer(serializers.ModelSerializer):
     class Meta:
         model = StoreTemplate
         fields = ['slug', 'name', 'description', 'best_for', 'preview_image',
-                  'is_active', 'is_default', 'sort_order']
+                  'is_active', 'is_default', 'is_premium', 'sort_order']
 
 
 class AdminStoreTemplateSerializer(StoreTemplateSerializer):

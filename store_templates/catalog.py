@@ -37,7 +37,7 @@ TEMPLATES = [
         'best_for': 'Fashion, clothing, shoes, beauty and cosmetics',
     },
     {
-        'slug': 'premium-brand', 'sort_order': 40,
+        'slug': 'premium-brand', 'is_premium': True, 'sort_order': 40,
         'name': 'Premium Brand Store',
         'description': 'Dark, luxurious and confident: full-width cinematic hero, serif '
                        'typography, curated collections and a refined footer.',
@@ -74,14 +74,14 @@ TEMPLATES = [
         'best_for': 'Phones, computers, accessories, electronics repair',
     },
     {
-        'slug': 'beauty-glow', 'sort_order': 90,
+        'slug': 'beauty-glow', 'is_premium': True, 'sort_order': 90,
         'name': 'Beauty Glow',
         'description': 'Soft blush tones and round shapes: story-style category bubbles, a '
                        'dreamy arch-framed hero and gentle rounded product cards with round add-to-bag buttons.',
         'best_for': 'Cosmetics, skincare, salons, perfume, hair and nails',
     },
     {
-        'slug': 'imigongo-artisan', 'sort_order': 100,
+        'slug': 'imigongo-artisan', 'is_premium': True, 'sort_order': 100,
         'name': 'Imigongo Artisan',
         'description': 'Inspired by Rwanda\'s Imigongo art: earthy terracotta and black with '
                        'geometric zigzag bands, a story-first layout and a gallery-like product wall.',
@@ -101,7 +101,7 @@ TEMPLATES = [
         'best_for': 'Farms, fresh produce, butchers, dairies, cooperatives, agro-dealers',
     },
     {
-        'slug': 'electro-showroom', 'sort_order': 130,
+        'slug': 'electro-showroom', 'is_premium': True, 'sort_order': 130,
         'name': 'Electronics Showroom',
         'description': 'A bright, clean showroom: one spotlight product with its full description, brand-style category tabs and comparison-friendly cards with key details, stock and price side by side.',
         'best_for': 'Electronics, appliances, phones, solar and computer stores',
@@ -113,13 +113,13 @@ TEMPLATES = [
         'best_for': 'Cleaners, plumbers, salons, mechanics, consultants, photographers, tutors',
     },
     {
-        'slug': 'hotel-stay', 'sort_order': 150,
+        'slug': 'hotel-stay', 'is_premium': True, 'sort_order': 150,
         'name': 'Hotel & Lodge',
         'description': 'Calm and welcoming: a full-screen hero with a booking request bar (dates and guests), rooms and packages as elegant cards with per-night prices, amenities, gallery and location.',
         'best_for': 'Hotels, lodges, guesthouses, apartments, event venues',
     },
     {
-        'slug': 'tour-safari', 'sort_order': 160,
+        'slug': 'tour-safari', 'is_premium': True, 'sort_order': 160,
         'name': 'Tours & Safari',
         'description': 'Adventurous and photo-led: a sunset-toned hero, trips as postcard cards with per-person prices and "Enquire" buttons, a photo gallery, FAQs and a planning call-to-action.',
         'best_for': 'Tour operators, safari and gorilla trekking, travel agents, transport, experiences',
@@ -152,10 +152,17 @@ def seed_store_templates(StoreTemplate):
     `is_default` is applied only when no template is the default yet.
     """
     has_default = StoreTemplate.objects.filter(is_default=True).exists()
+    has_premium_field = any(f.name == 'is_premium' for f in StoreTemplate._meta.get_fields())
     created = 0
     for row in TEMPLATES:
         text = {k: row[k] for k in ('name', 'description', 'best_for', 'sort_order')}
-        obj, was_created = StoreTemplate.objects.get_or_create(slug=row['slug'], defaults=text)
+        create = dict(text)
+        # Premium is set when a template is first created only — afterwards
+        # it is the admin's call, like is_active. Older migrations pass a
+        # historical model that has no is_premium column yet.
+        if has_premium_field:
+            create['is_premium'] = bool(row.get('is_premium'))
+        obj, was_created = StoreTemplate.objects.get_or_create(slug=row['slug'], defaults=create)
         if was_created:
             created += 1
         else:
