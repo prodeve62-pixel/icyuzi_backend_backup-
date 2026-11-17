@@ -392,6 +392,25 @@ Returns 202 immediately; emails send in a daemon thread (`threading.Thread(daemo
 
 ---
 
+## Web Visitors vs Cloudflare (`analytics/`)
+
+`POST /api/analytics/track-visit/` takes `{visitor_id, host, path}`. `visitor_id` is a random
+id the browser keeps in localStorage (`icyuzi_vid`); dedupe is per visitor_id for 30 min,
+falling back to IP only when it's missing. **Never go back to IP-only dedupe** — Rwandan
+carriers put thousands of phones behind a few public IPs (CGNAT), which made the dashboard
+show ~250 visitors when Cloudflare saw ~3,000. Obvious bot user agents (incl. HeadlessChrome)
+get a 204 and no row.
+
+Dashboard overview: `web_visitors` = distinct visitor_id (+ legacy rows with none),
+`web_visits` = rows, `cloudflare` = `analytics/cloudflare.py → fetch_traffic()`:
+Cloudflare GraphQL Analytics, no dimensions so `uniques` matches Cloudflare's own dashboard
+(hourly dataset ≤ 3 days back, daily beyond), cached 10 min, None on any error.
+Env: `CLOUDFLARE_API_TOKEN` (Zone → Analytics → Read) and `CLOUDFLARE_ZONE_ID`; unset = card hidden.
+The two numbers never match: Cloudflare counts IPs (bots included, shared IPs once), we count browsers.
+Tests: `analytics/test_visitors.py` (12).
+
+---
+
 ## Admin People Panels (`users/admin_people_views.py`)
 
 ```

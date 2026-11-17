@@ -30,6 +30,14 @@ class SiteVisit(models.Model):
     """
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     session_key = models.CharField(max_length=40, blank=True, default='')
+    # A random id the browser keeps in localStorage (one per device/browser).
+    # "Unique visitors" = distinct visitor_id. Rows written before it existed
+    # have '' and each counts as one visitor.
+    visitor_id = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    # Where the visit landed — host tells the marketplace from a shop website
+    # (<handle>.icyuzi.rw).
+    host = models.CharField(max_length=100, blank=True, default='')
+    path = models.CharField(max_length=255, blank=True, default='')
     timestamp = models.DateTimeField(auto_now_add=True)
 
     class Meta:

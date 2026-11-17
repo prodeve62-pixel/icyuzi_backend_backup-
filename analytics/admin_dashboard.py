@@ -26,6 +26,7 @@ from delivery.models import DeliveryDriver
 from orders.models import Order, OrderItem
 from users.models import VendorProfile, VendorSubscription
 from users.permissions import IsAdminRole
+from analytics.cloudflare import fetch_traffic as fetch_cloudflare_traffic
 from analytics.models import SiteVisit, AppDownloadRecord
 
 User = get_user_model()
@@ -131,10 +132,26 @@ def _subscription_revenue_in(start, end):
 
 
 def _visits_in(start, end):
-    """SiteVisit count (web visitors) in the window."""
+    """SiteVisit rows in the window — visits (a browser counts again after
+    30 minutes away)."""
     return SiteVisit.objects.filter(
         timestamp__gte=start, timestamp__lte=end,
     ).count()
+
+
+def _unique_visitors_in(start, end):
+    """Distinct browsers in the window.
+
+    Each browser keeps one random visitor_id, so this is people (well,
+    devices), not IP addresses. Rows from before visitor_id existed have ''
+    and each counts as one — the closest those old rows can get.
+    """
+    qs = SiteVisit.objects.filter(timestamp__gte=start, timestamp__lte=end)
+    with_id = (
+        qs.exclude(visitor_id='')
+        .aggregate(n=Count('visitor_id', distinct=True))['n'] or 0
+    )
+    return with_id + qs.filter(visitor_id='').count()
 
 
 def _downloads_in(start, end):
@@ -266,6 +283,8 @@ def dashboard_overview(request):
         wa_clicks = _whatsapp_clicks_total()
 
         # Web visitors — date-filtered SiteVisit count.
+        curr_visitors = _unique_visitors_in(curr_start, curr_end)
+        prev_visitors = _unique_visitors_in(prev_start, prev_end)
         curr_visits = _visits_in(curr_start, curr_end)
         prev_visits = _visits_in(prev_start, prev_end)
 
@@ -305,8 +324,15 @@ def dashboard_overview(request):
 
             'whatsapp_conversion_change': None,
 
-            'web_visitors': curr_visits,
-            'web_visitors_change': _pct_change(curr_visits, prev_visits),
+            # Unique browsers (was: raw rows, deduped per IP — see TrackVisitView).
+            'web_visitors': curr_visitors,
+            'web_visitors_change': _pct_change(curr_visitors, prev_visitors),
+            'web_visits': curr_visits,
+            'web_visits_change': _pct_change(curr_visits, prev_visits),
+
+            # Cloudflare's count for the same window (None when not configured
+            # or unreachable) — every IP that hit the zone, bots included.
+            'cloudflare': fetch_cloudflare_traffic(curr_start, curr_end),
 
             'app_downloads': curr_downloads,
             'app_downloads_change': _pct_change(curr_downloads, prev_downloads),

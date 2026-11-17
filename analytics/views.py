@@ -1,4 +1,5 @@
 from datetime import datetime, time
+import re
 import threading
 
 from django.core.cache import cache
@@ -19,13 +20,16 @@ from delivery.models import DeliveryDriver
 from .models import AppDownloadRecord, SiteVisit
 
 
-def _async_create_visit(ip, session_key):
+def _async_create_visit(ip, session_key, visitor_id='', host='', path=''):
     """Write SiteVisit on a daemon thread so the request never blocks
     on MySQL. Each thread owns its own connection."""
     try:
         SiteVisit.objects.create(
             ip_address=ip if ip and ip != 'noip' else None,
             session_key=session_key,
+            visitor_id=visitor_id,
+            host=host,
+            path=path,
         )
     except Exception:
         pass  # Analytics is non-critical — never propagate.
@@ -34,6 +38,24 @@ def _async_create_visit(ip, session_key):
             _db_connection.close()
         except Exception:
             pass
+
+
+# The browser's anonymous id (crypto.randomUUID() or a fallback) — never
+# trust it beyond "looks like an id".
+_VISITOR_ID_RE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
+
+# Crawlers that run JavaScript (Googlebot renders pages, so it fires the
+# beacon). Not exhaustive — Cloudflare's own bot score is the real filter —
+# but it keeps the obvious ones out of "visitors".
+_BOT_UA_RE = re.compile(
+    r'bot|crawl|spider|slurp|headless|lighthouse|pagespeed|preview|facebookexternalhit|'
+    r'whatsapp|telegram|bingpreview|python-requests|curl|wget|httpclient|monitor|uptime',
+    re.IGNORECASE,
+)
+
+
+def _clip(value, length):
+    return str(value or '').strip()[:length]
 
 
 class TrackDownloadView(APIView):
@@ -64,16 +86,28 @@ class TrackVisitView(APIView):
     DEDUPE_SECONDS = 30 * 60
 
     def post(self, request):
+        # A bot's visit is not a visitor. 204 so a crawler sees nothing odd.
+        if _BOT_UA_RE.search(request.META.get('HTTP_USER_AGENT', '') or ''):
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
         ip = (
             request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip()
             or request.META.get('REMOTE_ADDR')
             or 'noip'
         )
-        try:
-            session_key = (request.data.get('session_key') or '').strip()[:40]
-        except Exception:
-            session_key = ''
-        cache_key = f'sv:{session_key or "anon"}:{ip}'
+        data = request.data if isinstance(request.data, dict) else {}
+        session_key = _clip(data.get('session_key'), 40)
+        visitor_id = _clip(data.get('visitor_id'), 64)
+        if not _VISITOR_ID_RE.match(visitor_id):
+            visitor_id = ''
+        host = _clip(data.get('host'), 100).lower()
+        path = _clip(data.get('path'), 255)
+
+        # Dedupe per BROWSER when it sent its id. Keying on the IP alone
+        # counted a whole mobile network as one visitor: Rwandan carriers put
+        # thousands of phones behind a handful of public IPs (CGNAT), so the
+        # dashboard showed a fraction of the people Cloudflare saw.
+        cache_key = f'sv:v:{visitor_id}' if visitor_id else f'sv:{session_key or "anon"}:{ip}'
 
         # Cache fast path — most calls hit this branch.
         if cache.get(cache_key):
@@ -90,7 +124,7 @@ class TrackVisitView(APIView):
         try:
             threading.Thread(
                 target=_async_create_visit,
-                args=(ip, session_key),
+                args=(ip, session_key, visitor_id, host, path),
                 daemon=True,
             ).start()
         except Exception:
