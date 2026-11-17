@@ -269,6 +269,19 @@ actually change (compared by value), and when the vendor confirms. Unlike
 
 Tests: `products/test_price_freshness.py` (22).
 
+### Seller Activity (`products/seller_activity.py`, IsAdminRole)
+```
+GET  /api/admin/seller-activity/          summary + page of shops
+     ?status=all|active|inactive|never|stale|up_to_date|no_products  ?search=  ?ordering=last_seen|-last_seen|stale|last_price|-last_price
+POST /api/admin/seller-activity/remind/   {"kind": "prices"|"inactive", "shop_ids": [...]} → 202 {queued, skipped, every_days}
+```
+Per shop: last dashboard visit (`User.last_seen_at`), active products, out-of-date prices,
+last price confirmation, subscription, last reminders. `prices` reuses `price_reminders.send_reminder`
+(same 14-day claim). `inactive` = "we haven't seen you" email (new orders since last visit, stale
+prices, dashboard link), at most every `ACTIVITY_REMINDER_EVERY_DAYS` (7), claimed on
+`VendorProfile.activity_reminder_sent_at` (migration users/0052). Both send in a daemon thread.
+Tests: `products/test_seller_activity.py` (7).
+
 ---
 
 ## Store Website Templates (`store_templates/`)
