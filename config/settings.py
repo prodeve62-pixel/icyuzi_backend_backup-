@@ -103,6 +103,10 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # API host only: keep it out of search results (the admin login was
+    # indexed) and cap failed Django-admin logins. See config/security_middleware.py.
+    'config.security_middleware.NoIndexMiddleware',
+    'config.security_middleware.AdminLoginThrottleMiddleware',
     # Captures the acting user + IP for the audit trail (audit.signals).
     # After AuthenticationMiddleware so request.user is populated for
     # session (Django admin) writes.
@@ -110,6 +114,11 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = 'config.urls'
+
+# Failed Django-admin logins allowed per IP and per username before a
+# temporary 429 (config/security_middleware.py).
+ADMIN_LOGIN_MAX_FAILURES = int(os.environ.get('ADMIN_LOGIN_MAX_FAILURES', 5))
+ADMIN_LOGIN_WINDOW_SECONDS = int(os.environ.get('ADMIN_LOGIN_WINDOW_SECONDS', 15 * 60))
 
 TEMPLATES = [
     {

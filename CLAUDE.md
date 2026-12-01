@@ -55,6 +55,7 @@ Agent context for Claude Code. Read this before touching any file.
 |---|---|
 | `config/settings.py` | All settings. `SECRET_KEY` from env; fails at startup in production if missing. |
 | `config/urls.py` | Root URL conf. Admin is at `/icyuzi-secure-portal-77X/` (NOT `/admin/`). |
+| `config/security_middleware.py` | `NoIndexMiddleware` — `X-Robots-Tag: noindex, nofollow, noarchive` on every response (this host serves no public pages; Google had indexed the admin login). Don't swap it for robots.txt `Disallow: /` — that hides the noindex and keeps indexed URLs listed. `AdminLoginThrottleMiddleware` — 429 after `ADMIN_LOGIN_MAX_FAILURES` (5) failed admin logins per IP or per username within `ADMIN_LOGIN_WINDOW_SECONDS` (900). Tests: `config/test_security_middleware.py` (7). |
 | `config/storage.py` | `R2MediaStorage` — custom backend; `.url()` returns Cloudinary URLs unchanged. |
 | `users/models.py` | `User` (AbstractUser + role/2FA fields), `VendorProfile`, `VendorSubscription`, and the storefront content models (gallery, FAQs, highlights, hours, policies, promotions, followers, newsletter). |
 | `users/storefront_serializers.py` | Serializers for the storefront content models. Kept out of `users/serializers.py` so `products/storefront.py` can import them without the auth serializer graph. |
