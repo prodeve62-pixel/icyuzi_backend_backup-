@@ -142,6 +142,22 @@ TEMPLATES = [
         'description': 'Playful and friendly: bright rounded shapes, colourful category blobs, chunky product cards and big friendly buttons that are easy on a phone.',
         'best_for': 'Toys, baby shops, school supplies, kids fashion, bookshops',
     },
+    {
+        'slug': 'christmas-market', 'sort_order': 200,
+        'name': 'Christmas Market',
+        'description': 'A shop window wrapped for Christmas: cream paper, pine green and cranberry ribbon. '
+                       'The cover photo is tied like a parcel with a tag counting the days to Christmas, '
+                       'and every product hangs as a gift tag. Outside December it reads as a gift shop.',
+        'best_for': 'Gift shops, toys, fashion, cakes and bakeries, decorations, any shop selling for Christmas',
+    },
+    {
+        'slug': 'new-year-gala', 'sort_order': 210,
+        'name': 'New Year Celebration',
+        'description': 'An evening invitation: warm black, cream and champagne-gold hairlines. The new year '
+                       'is set large with a countdown to midnight, and products sit in a quiet grid like a '
+                       'printed menu. Outside the season it reads as an elegant evening store.',
+        'best_for': 'Party and event shops, drinks, fashion and beauty, jewellery, restaurants, celebration gifts',
+    },
 ]
 
 
