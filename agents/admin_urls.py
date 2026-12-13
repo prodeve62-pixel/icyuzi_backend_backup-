@@ -8,6 +8,7 @@ from .admin_views import (
 from .storage_views import StorageStatsView, StorageMigrateView, StorageAuditView
 from .backup_views import (
     BackupTablesView, BackupExportView, BackupExportAllView, BackupImportView,
+    BackupImportStatusView,
 )
 from notifications.email_broadcast import BroadcastEmailView
 from delivery.views import AdminDriverListView, AdminDriverStatusView
@@ -48,6 +49,8 @@ urlpatterns = [
     path('backup/export/', BackupExportView.as_view(), name='admin_backup_export'),
     path('backup/export-all/', BackupExportAllView.as_view(), name='admin_backup_export_all'),
     path('backup/import/', BackupImportView.as_view(), name='admin_backup_import'),
+    path('backup/import/<str:job_id>/', BackupImportStatusView.as_view(),
+         name='admin_backup_import_status'),
 
     # Email broadcast campaigns
     path('broadcast/email/', BroadcastEmailView.as_view(), name='admin_broadcast_email'),

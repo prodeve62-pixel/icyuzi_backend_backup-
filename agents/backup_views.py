@@ -7,6 +7,8 @@ GET  /api/admin/backup/tables/      — every backup-eligible table + row counts
 GET  /api/admin/backup/export/      — one table as a streamed CSV download
 GET  /api/admin/backup/export-all/  — all (or selected) tables as one zip
 POST /api/admin/backup/import/      — restore a CSV or a zip produced above
+                                      (background=true → 202 + job id)
+GET  /api/admin/backup/import/<id>/ — progress of a background restore
 
 Why this exists
 ---------------
@@ -47,6 +49,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import backup_core as core
+from . import backup_jobs as jobs
 
 logger = logging.getLogger('agents.backup')
 
@@ -65,9 +68,12 @@ class IsSuperuser(BasePermission):
         return bool(user and user.is_authenticated and user.is_superuser)
 
 
+def _truthy(value):
+    return str(value if value is not None else '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _wants_secrets(request):
-    raw = str(request.query_params.get('include_secrets', '')).strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    return _truthy(request.query_params.get('include_secrets', ''))
 
 
 def _expose_filename(response):
@@ -215,8 +221,11 @@ class BackupImportView(APIView):
             return Response({'error': f'Unknown mode "{mode}". Use one of: {", ".join(core.MODES)}.'},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        dry_run = str(request.data.get('dry_run', 'true')).strip().lower() in ('1', 'true', 'yes', 'on')
+        dry_run = _truthy(request.data.get('dry_run', 'true'))
         payload = upload.read()
+
+        if _truthy(request.data.get('background')):
+            return self._start_background(request, upload, payload, mode, dry_run)
 
         if zipfile.is_zipfile(io.BytesIO(payload)):
             results = self._import_zip(payload, mode, dry_run)
@@ -241,6 +250,40 @@ class BackupImportView(APIView):
         })
 
     # -- helpers ----------------------------------------------------------
+
+    def _start_background(self, request, upload, payload, mode, dry_run):
+        """Hand the restore to a detached process; the dashboard polls for it."""
+        table = None
+        if not zipfile.is_zipfile(io.BytesIO(payload)):
+            table = str(request.data.get('table', '')).strip()
+            if core.resolve_model(table) is None:
+                return Response(
+                    {'error': 'A single CSV needs a "table" field naming its model, '
+                              'for example "products.Product". Upload a backup zip to '
+                              'restore every table at once.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        running = jobs.active_job()
+        if running:
+            return Response(
+                {'error': 'Another restore is still running. Wait for it to finish.',
+                 'job_id': running, 'job': jobs.read_status(running)},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        job_id = jobs.start_job(
+            payload,
+            filename=getattr(upload, 'name', '') or '',
+            mode=mode,
+            dry_run=dry_run,
+            table=table,
+            requested_by=getattr(request.user, 'email', None) or str(request.user),
+        )
+        _audit(request, 'import (background)', job_id=job_id, mode=mode,
+               dry_run=dry_run, table=table)
+        return Response({'job_id': job_id, 'job': jobs.read_status(job_id)},
+                        status=status.HTTP_202_ACCEPTED)
 
     def _import_single(self, request, payload, mode, dry_run):
         label = str(request.data.get('table', '')).strip()
@@ -283,6 +326,19 @@ class BackupImportView(APIView):
                 })
 
         return results
+
+
+class BackupImportStatusView(APIView):
+    """GET — progress of a background restore started by BackupImportView."""
+
+    permission_classes = [IsSuperuser]
+
+    def get(self, request, job_id):
+        job = jobs.read_status(job_id)
+        if job is None:
+            return Response({'error': 'No such restore job.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response(job)
 
 
 def _decode(raw):

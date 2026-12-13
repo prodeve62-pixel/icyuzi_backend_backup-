@@ -297,7 +297,8 @@ MODE_SKIP_EXISTING = 'skip_existing'
 MODES = (MODE_UPSERT, MODE_SKIP_EXISTING)
 
 
-def import_csv(model, text, mode=MODE_UPSERT, dry_run=False, max_errors=50):
+def import_csv(model, text, mode=MODE_UPSERT, dry_run=False, max_errors=50,
+               progress=None, progress_every=100):
     """Load one CSV back into its table.
 
     ``upsert`` overwrites rows that already exist; ``skip_existing`` only fills
@@ -307,6 +308,10 @@ def import_csv(model, text, mode=MODE_UPSERT, dry_run=False, max_errors=50):
     Everything runs inside one transaction. A dry run rolls that transaction
     back at the end, so the caller gets the real per-row outcome — including
     foreign keys that would fail — without touching the data.
+
+    ``progress``, when given, is called with the number of data rows reached
+    every ``progress_every`` rows. The background restore uses it as a
+    heartbeat: the transaction hides the rows themselves until commit.
     """
     fields_by_column = {f.attname: f for f in export_columns(model)}
     pk_attname = model._meta.pk.attname
@@ -366,6 +371,8 @@ def import_csv(model, text, mode=MODE_UPSERT, dry_run=False, max_errors=50):
     try:
         with transaction.atomic():
             for line_no, row in enumerate(reader, start=2):
+                if progress is not None and (line_no - 1) % progress_every == 0:
+                    progress(line_no - 1)
                 if not any(cell.strip() for cell in row):
                     continue
                 try:
