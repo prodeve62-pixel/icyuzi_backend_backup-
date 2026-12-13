@@ -20,6 +20,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.http import JsonResponse
 from django.views.static import serve
+from django.views.generic import RedirectView
 from rest_framework.routers import DefaultRouter
 from users.views import my_shop, update_staff_role, accept_vendor_contract, TargetedBrandAdminViewSet, remind_vendor_renewal
 from users.admin_people_views import admin_order_customer, admin_user_detail
@@ -49,6 +50,7 @@ def health(_request):
 
 
 urlpatterns = [
+    path('', RedirectView.as_view(pattern_name='admin:index', permanent=False), name='root'),
     path('api/health/', health, name='health'),
     path('icyuzi-secure-portal-77X/', admin.site.urls),
     path('api/users/', include('users.urls')),
