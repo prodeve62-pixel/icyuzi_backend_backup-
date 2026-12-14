@@ -16,7 +16,7 @@ from rest_framework.test import APITestCase
 
 from agents import backup_core as core
 from agents import backup_jobs as jobs
-from products.models import Category
+from products.models import Category, Product
 
 User = get_user_model()
 
@@ -190,3 +190,62 @@ class ImportProgressTests(APITestCase):
                                  dry_run=True, progress=calls.append, progress_every=100)
         self.assertEqual(calls, [100, 200])
         self.assertEqual(result['created'], 250)
+
+
+@override_settings(BACKUP_JOBS_INLINE=True)
+class DryRunSeesEarlierTablesTests(APITestCase):
+    """A dry run of a whole backup must check children against the parents
+    the same run would create — not against an empty database."""
+
+    def setUp(self):
+        self.job_dir = tempfile.mkdtemp(prefix='restore-jobs-test-')
+        patcher = mock.patch.object(jobs, 'JOB_DIR', self.job_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, self.job_dir, ignore_errors=True)
+
+        self.superuser = User.objects.create_superuser(
+            username='root@test.rw', email='root@test.rw', password='pw-12345',
+        )
+        self.client.force_authenticate(self.superuser)
+        cat = Category.objects.create(name_en='Phones', name_rw='Telefoni', slug='phones')
+        vendor = User.objects.create_user(
+            username='vendor@test.rw', email='vendor@test.rw', password='pw-12345', role='VENDOR',
+        )
+        Product.objects.create(vendor=vendor, category=cat, name_en='Phone',
+                               name_rw='Telefoni', price=1000, stock=1)
+        res = self.client.get(reverse('admin_backup_export_all'),
+                              {'tables': 'users.User,products.Category,products.Product'})
+        self.payload = b''.join(res.streaming_content)
+        Product.objects.all().delete()
+        Category.objects.all().delete()
+        User.objects.exclude(pk=self.superuser.pk).delete()
+
+    def _post(self, **fields):
+        upload = io.BytesIO(self.payload)
+        upload.name = 'backup.zip'
+        return self.client.post(reverse('admin_backup_import'),
+                                {'file': upload, **fields}, format='multipart')
+
+    def _check(self, data):
+        by_table = {r['table']: r for r in data['results']}
+        self.assertEqual(by_table['products.Product']['failed'], 0,
+                         by_table['products.Product']['errors'])
+        self.assertEqual(by_table['products.Product']['created'], 1)
+        self.assertTrue(all(r['dry_run'] for r in data['results']))
+        # …and still nothing written.
+        self.assertEqual(Product.objects.count(), 0)
+        self.assertEqual(Category.objects.count(), 0)
+        self.assertFalse(User.objects.filter(username='vendor@test.rw').exists())
+
+    def test_sync_dry_run(self):
+        res = self._post(dry_run='true')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self._check(res.data)
+
+    def test_background_dry_run(self):
+        res = self._post(dry_run='true', background='true')
+        job = self.client.get(reverse('admin_backup_import_status',
+                                      args=[res.data['job_id']])).data
+        self.assertEqual(job['state'], 'done')
+        self._check(job)

@@ -32,6 +32,7 @@ What a CSV backup does NOT carry
   into tables that already exist.
 """
 
+import contextlib
 import csv
 import datetime
 import decimal
@@ -399,6 +400,40 @@ def import_csv(model, text, mode=MODE_UPSERT, dry_run=False, max_errors=50,
         pass
 
     return stats
+
+
+class _BatchRollback(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def batch_dry_run(dry_run):
+    """One transaction around a multi-table dry run, rolled back at the end.
+
+    Yields the ``dry_run`` flag to pass to each ``import_csv`` call. A dry run
+    of a whole backup must not roll each table back as it finishes: the next
+    table's foreign key checks would then look for parents that were just
+    erased, and every child row of a restore into an empty database would be
+    reported as failed. Inside this block each table really writes (as a
+    savepoint), later tables see earlier ones, and the single rollback on exit
+    leaves the database untouched. Results then say ``dry_run: True`` via
+    ``mark_dry_run``.
+    """
+    if not dry_run:
+        yield False
+        return
+    try:
+        with transaction.atomic():
+            yield False
+            raise _BatchRollback()
+    except _BatchRollback:
+        pass
+
+
+def mark_dry_run(results, dry_run):
+    for result in results:
+        result['dry_run'] = bool(dry_run)
+    return results
 
 
 def _check_foreign_keys(values, fk_columns, fk_cache):

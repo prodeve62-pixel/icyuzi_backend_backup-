@@ -312,9 +312,14 @@ class BackupImportView(APIView):
             ]
             handled = {core.csv_filename(m) for m in ordered}
 
-            for model in ordered:
-                text = _decode(archive.read(names[core.csv_filename(model)]))
-                results.append(core.import_csv(model, text, mode=mode, dry_run=dry_run))
+            # One transaction for a whole dry run, so later tables are checked
+            # against the parents this same run creates.
+            with core.batch_dry_run(dry_run) as per_table_dry_run:
+                for model in ordered:
+                    text = _decode(archive.read(names[core.csv_filename(model)]))
+                    results.append(core.import_csv(model, text, mode=mode,
+                                                   dry_run=per_table_dry_run))
+            core.mark_dry_run(results, dry_run)
 
             for leftover in sorted(set(names) - handled):
                 results.append({

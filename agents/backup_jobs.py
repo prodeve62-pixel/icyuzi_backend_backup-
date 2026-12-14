@@ -266,7 +266,7 @@ def run_job(job_id, close_connection=True):
     status.update(state='running', pid=os.getpid(), started_at=_now(), error=None)
     _write_status(job_id, status)
 
-    def restore(model, text):
+    def restore(model, text, table_dry_run=None):
         status.update(current_table=core.model_label(model), current_rows=0,
                       current_rows_total=_count_rows(text))
         _write_status(job_id, status)
@@ -275,7 +275,10 @@ def run_job(job_id, close_connection=True):
             status['current_rows'] = rows
             _write_status(job_id, status)
 
-        result = core.import_csv(model, text, mode=mode, dry_run=dry_run, progress=beat)
+        if table_dry_run is None:
+            table_dry_run = dry_run
+        result = core.import_csv(model, text, mode=mode, dry_run=table_dry_run,
+                                 progress=beat)
         status['current_rows'] = status['current_rows_total']
         status['results'].append(result)
         status['tables_done'] += 1
@@ -295,8 +298,13 @@ def run_job(job_id, close_connection=True):
                 status['tables_total'] = len(ordered) + len(leftovers)
                 _write_status(job_id, status)
 
-                for model in ordered:
-                    restore(model, _decode(archive.read(names[core.csv_filename(model)])))
+                # A dry run keeps every table in one transaction so later
+                # tables see the parents earlier ones created (see core).
+                with core.batch_dry_run(dry_run) as per_table_dry_run:
+                    for model in ordered:
+                        restore(model, _decode(archive.read(names[core.csv_filename(model)])),
+                                per_table_dry_run)
+                core.mark_dry_run(status['results'], dry_run)
 
                 for leftover in leftovers:
                     status['results'].append({

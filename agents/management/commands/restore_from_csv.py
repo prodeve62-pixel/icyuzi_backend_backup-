@@ -68,6 +68,21 @@ class Command(BaseCommand):
             ))
 
         totals = {'created': 0, 'updated': 0, 'skipped': 0, 'failed': 0}
+        # A dry run holds every table in one transaction, rolled back at the
+        # end, so children are checked against the parents this run creates.
+        with core.batch_dry_run(dry_run) as per_table_dry_run:
+            self._restore(ordered, files, mode, per_table_dry_run, totals)
+
+        summary = (f'\n{len(ordered)} tables — created {totals["created"]:,}, '
+                   f'updated {totals["updated"]:,}, skipped {totals["skipped"]:,}, '
+                   f'failed {totals["failed"]:,}')
+        style = self.style.ERROR if totals['failed'] else self.style.SUCCESS
+        self.stdout.write(style(summary))
+
+        if dry_run:
+            self.stdout.write(self.style.WARNING('Dry run — no changes were written.'))
+
+    def _restore(self, ordered, files, mode, dry_run, totals):
         for model in ordered:
             result = core.import_csv(
                 model, files[core.csv_filename(model)], mode=mode, dry_run=dry_run,
@@ -86,15 +101,6 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(
                     f'      ignored columns: {", ".join(result["unknown_columns"])}'
                 ))
-
-        summary = (f'\n{len(ordered)} tables — created {totals["created"]:,}, '
-                   f'updated {totals["updated"]:,}, skipped {totals["skipped"]:,}, '
-                   f'failed {totals["failed"]:,}')
-        style = self.style.ERROR if totals['failed'] else self.style.SUCCESS
-        self.stdout.write(style(summary))
-
-        if dry_run:
-            self.stdout.write(self.style.WARNING('Dry run — no changes were written.'))
 
     def _read_dir(self, source):
         return {
