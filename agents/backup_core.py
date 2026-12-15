@@ -43,7 +43,19 @@ import logging
 from django.apps import apps
 from django.db import models, transaction
 
+import contextvars
+
 logger = logging.getLogger('agents.backup')
+
+# True while a restore is writing rows. Signal handlers that would create
+# rows of their own for a "new" object (a default shop template, say) check
+# it: during a restore that row is in the backup too, and creating it here
+# would collide with it.
+_RESTORING = contextvars.ContextVar('icyuzi_restoring', default=False)
+
+
+def restore_in_progress():
+    return _RESTORING.get()
 
 # NULL vs empty string. Chosen to match the MySQL/PostgreSQL COPY convention
 # so the files stay readable by other tooling.
@@ -489,7 +501,11 @@ def _apply_row(model, header, row, fields_by_column, pk_attname,
         return
 
     instance = model(**{pk_attname: pk, **values})
-    instance.save(force_insert=True)
+    token = _RESTORING.set(True)
+    try:
+        instance.save(force_insert=True)
+    finally:
+        _RESTORING.reset(token)
 
     restore = {c: values[c] for c in auto_time_columns if c in values}
     if restore:

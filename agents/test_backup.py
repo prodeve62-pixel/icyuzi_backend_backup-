@@ -91,6 +91,35 @@ class BackupCoreTests(APITestCase):
         # auto_now_add must not be reset to "now" by the restore
         self.assertEqual(restored.created_at, created_at)
 
+    def test_restored_shop_keeps_its_own_template(self):
+        # A new shop normally gets the default design from a post_save signal.
+        # During a restore its real design row is in the backup, so the signal
+        # must stay out of the way or the two collide on the unique shop_id.
+        from store_templates.models import ShopTemplateAssignment, StoreTemplate
+        default = StoreTemplate.objects.create(
+            slug='plain', name='Plain', is_default=True, is_active=True)
+        chosen = StoreTemplate.objects.create(slug='bold', name='Bold', is_active=True)
+        ShopTemplateAssignment.objects.update_or_create(
+            shop=self.vendor, defaults={'template': chosen})
+        shops = core.export_to_string(VendorProfile)
+        designs = core.export_to_string(ShopTemplateAssignment)
+        VendorProfile.objects.all().delete()
+
+        r1 = core.import_csv(VendorProfile, shops)
+        r2 = core.import_csv(ShopTemplateAssignment, designs)
+        self.assertEqual((r1['failed'], r2['failed']), (0, 0), r2['errors'])
+
+        self.assertEqual(
+            ShopTemplateAssignment.objects.get(shop=self.vendor).template, chosen)
+        self.assertNotEqual(chosen, default)
+
+        # Outside a restore a new shop still starts on the default design.
+        other = User.objects.create_user(
+            username='v2@test.rw', email='v2@test.rw', password='pw-12345', role='VENDOR')
+        shop = VendorProfile.objects.get_or_create(
+            user=other, defaults={'shop_name': 'Two'})[0]
+        self.assertEqual(ShopTemplateAssignment.objects.get(shop=shop).template, default)
+
     def test_restore_preserves_null_versus_empty(self):
         self.product.tagline_en = ''
         self.product.original_price = None
